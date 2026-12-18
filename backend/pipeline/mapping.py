@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import collections
 import hashlib
+import os
 import re
 import threading
 import time
@@ -50,7 +51,7 @@ def _select_retriever(indicators, provisions, top_k, llm, log):
     log(f"[retrieval] using LightRAG graph-RAG ({len(provisions)} provisions)")
     return retrieval_lightrag.retrieve_all(indicators, provisions, top_k=top_k, llm=llm, log=log)
 
-SYSTEM = (
+_SYSTEM_HEAD = (
     "You are a legal-evidence grader for the UNESCAP RDTII 2.1 framework (Pillar 6 = "
     "cross-border data; Pillar 7 = domestic data protection). Decide whether ONE provision "
     "satisfies ONE TARGET indicator. The sibling indicators are close, so two errors are "
@@ -130,10 +131,18 @@ SYSTEM = (
     "relevant:bool, legal_match:0..1, scope_alignment:0..1, scope_flag:str|null, "
     "subsection:str|null, rationale:str}\n\n"
     "WORKED EXAMPLES (real RDTII items with verified answers — TARGET :: SNIPPET → JSON):\n"
-    # 0 — China, Personal Information Protection Law art.40 → 6.2 local storage. Placed FIRST,
-    # and left in the original Chinese on purpose: it DEMONSTRATES the language rule (reason in
-    # Chinese, answer in English) instead of only stating it. The answer is the panel's own —
-    # the RDTII Round-2 Database scores PIPL art.40 under 6.2.
+)
+
+# ── example 0: the Chinese-language demonstration, one per prompt version ──────────────────
+# It is placed FIRST and left in the original Chinese on purpose: it DEMONSTRATES the language
+# rule of step 8 (reason over the snippet as written, answer in English, never rewrite the
+# snippet) instead of only stating it.
+_EXAMPLE_ZH = {
+    # v1 — China, Personal Information Protection Law art.40 → 6.2 local storage. RETIRED from
+    # the default on 2026-12-19: it is a gold answer (the panel and the benchmark both cite PIPL
+    # art.40 under 6.2 and 6.4), so the prompt carried one of the answers it is scored on. Kept
+    # only so the old prompt can be re-run for ablation (GRADER_PROMPT_VERSION=v1).
+    "v1": (
     "P6-I2 :: '关键信息基础设施运营者和处理个人信息达到国家网信部门规定数量的个人信息处理者，"
     "应当将在中华人民共和国境内收集和产生的个人信息存储在境内。确需向境外提供的，应当通过国家"
     "网信部门组织的安全评估。' → {\"operative_rule\":\"Requires critical-information-"
@@ -145,6 +154,27 @@ SYSTEM = (
     "personal information collected in China to be stored within the territory. Maps to P6-I2 "
     "because the operative rule fixes the STORAGE location in-country; the export route it "
     "leaves open is separately a P6-I4 conditional flow.\"}\n"
+    ),
+    # v2 — China, Several Provisions on Automobile Data Security Management (Trial) 2021,
+    # art.11 → 6.2 local storage. Same teaching value as v1 — a Chinese snippet, a storage
+    # mandate with a security-assessment export route (the 6.2 + 6.4 overlap) — and checked on
+    # 2026-12-19 against both gold sources (`gold_items.load_gold_items("panel")` and
+    # `("benchmark")`, every economy, every indicator, law names and URLs): no gold item cites
+    # it. It also shows that the data need not be personal ("important data").
+    "v2": (
+    "P6-I2 :: '重要数据应当依法在境内存储，因业务需要确需向境外提供的，应当通过国家网信部门会同"
+    "国务院有关部门组织的安全评估。' → {\"operative_rule\":\"Requires important data to be "
+    "stored inside China, with export permitted only where business needs make it truly "
+    "necessary and after a state security assessment\",\"satisfies_target\":true,"
+    "\"better_sibling\":null,\"relevant\":true,\"legal_match\":1.0,\"scope_alignment\":1.0,"
+    "\"scope_flag\":null,\"subsection\":null,\"rationale\":\"This Article requires important "
+    "data to be stored within the territory. Maps to P6-I2 because the operative rule fixes the "
+    "STORAGE location in-country; the export route it leaves open is separately a P6-I4 "
+    "conditional flow.\"}\n"
+    ),
+}
+
+_EXAMPLES_REST = (
     # 1 — Armenia, Law on Protection of Personal Data 2015, Art.27 → 6.4 (NOT a ban)
     "P6-I4 :: 'Personal data may be transferred to other country by the data subject's consent... "
     "may be transferred to other state without the permission of the authorised body, where the "
@@ -229,6 +259,49 @@ SYSTEM = (
     "Section requires appointing a DPO and conducting a DPIA. Maps to P7-I4 because it imposes the "
     "DPO/DPIA accountability duties, distinct from the general framework (P7-I1).\"}"
 )
+
+# ── grading-prompt versions ───────────────────────────────────────────────────────────────
+# A version names one whole grading SYSTEM prompt (today: which example 0 it carries). It
+# exists so a change can be ablated by re-running the old version on the same regression set
+# (`tools/indicator_confusion.py grade --config v1`), and it is recorded on every mapping
+# (`retrieval_log`, "grader prompt vN") so a run JSON says which prompt produced it.
+#
+# The grade cache needs no separate bump: its key is the full SYSTEM and user text, so any
+# version that changes a word misses every verdict stored under another. Changing the version
+# constant without changing the text reuses verdicts — correctly, because they are the same
+# question.
+#
+# A wording change to a LEGAL TEST is not a prompt version: `Indicator.legal_test` also feeds
+# retrieval's BM25, dense and cross-encoder queries, whose parameters were swept against its
+# present wording. A grader-only wording change belongs here, as text the prompt adds, and
+# must be measured on `tools/indicator_confusion.py` first. None is kept as of 2026-12-19: the
+# wrong-indicator diagnosis found no pattern of five or more grader errors to justify one.
+PROMPT_VERSIONS: dict[str, dict] = {
+    "v1": {"example_zh": "v1"},     # the prompt as it stood until 2026-12-19
+    "v2": {"example_zh": "v2"},     # example 0 is no longer a gold answer
+}
+DEFAULT_GRADER_PROMPT_VERSION = "v2"
+
+
+def grader_prompt_version() -> str:
+    """The version in force: `GRADER_PROMPT_VERSION` in the environment (ablation), else the
+    default. An unknown name fails loudly — silently grading with another prompt would make an
+    ablation measure nothing."""
+    v = (os.environ.get("GRADER_PROMPT_VERSION") or DEFAULT_GRADER_PROMPT_VERSION).strip()
+    if v not in PROMPT_VERSIONS:
+        raise ValueError(f"unknown GRADER_PROMPT_VERSION {v!r}; known: {sorted(PROMPT_VERSIONS)}")
+    return v
+
+
+def grading_system(version: str | None = None) -> str:
+    """The grading SYSTEM prompt of `version` (default: the version in force)."""
+    cfg = PROMPT_VERSIONS[version or grader_prompt_version()]
+    return _SYSTEM_HEAD + _EXAMPLE_ZH[cfg["example_zh"]] + _EXAMPLES_REST
+
+
+#: The default prompt, for callers that import the constant (evaluation tools, bakeoffs). The
+#: pipeline itself calls `grading_system()` so the environment override reaches it.
+SYSTEM = grading_system(DEFAULT_GRADER_PROMPT_VERSION)
 
 
 def _diverse_shortlist(indicator_id, provisions, global_k, per_law_k, log):
@@ -435,7 +508,7 @@ def _crosscheck_rejection(ind, prov, xc, log) -> dict | None:
     primary_relevant = False
     user = _user_prompt(ind, prov)
     try:
-        g2 = second.complete_json(SYSTEM, user)
+        g2 = second.complete_json(grading_system(), user)
     except Exception:  # noqa: BLE001 — an opinion call must never crash the run
         return None
     if not g2 or g2.get("_parse_error") or second.model_version == primary_model:
@@ -448,7 +521,7 @@ def _crosscheck_rejection(ind, prov, xc, log) -> dict | None:
     if tiebreak is None or not budget.take():
         return None
     try:
-        g3 = tiebreak.complete_json(SYSTEM, user)
+        g3 = tiebreak.complete_json(grading_system(), user)
     except Exception:  # noqa: BLE001
         return None
     if not g3 or g3.get("_parse_error") or tiebreak.model_version in (primary_model,
@@ -780,6 +853,9 @@ def map_provisions(
     """
     llm = llm or get_llm_provider()
     checker = _checker_llm(llm, log)
+    prompt_version = grader_prompt_version()
+    system = grading_system(prompt_version)
+    log(f"[mapping] grading prompt {prompt_version}")
     source_texts = source_texts or {}
     doc_tags = doc_tags or {}
     mappings: list[EvidenceMapping] = []
@@ -877,12 +953,12 @@ def map_provisions(
         # and before the breaker's accounting, because a cache hit is neither a success nor a
         # failure of the provider — counting it as `ok` would let a fully-cached run hold the
         # breaker open on a dead endpoint.
-        cached = grade_cache.get(llm.model_version, SYSTEM, user, llm.name)
+        cached = grade_cache.get(llm.model_version, system, user, llm.name)
         if cached is not None:
             graded = cached
         else:
             try:
-                graded = llm.complete_json(SYSTEM, user)
+                graded = llm.complete_json(system, user)
             except LLMTerminalError as e:
                 # The provider has told us the NEXT call fails the same way. Stop the run's
                 # grading here rather than proving it 900 more times.
@@ -922,7 +998,7 @@ def map_provisions(
             # storing. Re-writing a hit would rewrite an identical file on every run.
             with breaker["lock"]:
                 breaker["ok"] += 1
-            grade_cache.put(llm.model_version, SYSTEM, user, graded, llm.name)
+            grade_cache.put(llm.model_version, system, user, graded, llm.name)
 
         # relevant = satisfies the target AND not a mislabel for a better sibling. Prefer the
         # model's explicit `relevant`; else derive it (real LLMs return satisfies_target/
@@ -1030,7 +1106,10 @@ def map_provisions(
             provision_id=prov.provision_id, source_pdf_path=prov.source_pdf_path,
             raw_context=r.raw_context, raw_context_before=ctx_before, raw_context_after=ctx_after,
             confidence=breakdown, ocr=prov.ocr, model_version=llm.model_version,
-            retrieval_log=[*r.log, f"shortlist rank={rank}"], scope_flag=scope_flag,
+            # "shortlist rank=" must stay LAST: the [rank] summary below and tools/stage_ledger
+            # read it from there.
+            retrieval_log=[*r.log, f"grader prompt {prompt_version}", f"shortlist rank={rank}"],
+            scope_flag=scope_flag,
         )
 
     _retr_secs = time.perf_counter() - _t_retr   # retrieval + shortlist/work-list build

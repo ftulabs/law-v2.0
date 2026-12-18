@@ -216,7 +216,7 @@ def test_system_prompt_forbids_translating_the_verbatim_snippet():
     assert "8. LANGUAGE" in SYSTEM
     assert "never rewrite it into English" in SYSTEM
     assert "must be written in ENGLISH" in SYSTEM          # but the OUTPUT is English
-    assert "关键信息基础设施" in SYSTEM                       # a worked example in Chinese
+    assert "重要数据应当依法在境内存储" in SYSTEM             # a worked example in Chinese
 
 
 def test_language_profiles_name_the_statutory_language():
