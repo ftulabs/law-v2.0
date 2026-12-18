@@ -4,6 +4,7 @@
     python -m backend.corpus.cli catalogue --economy MN --from-database   # eval corpus seed
     python -m backend.corpus.cli catalogue --economy SG --kinds Act SL
     python -m backend.corpus.cli build     --economy MY --limit 50
+    python -m backend.corpus.cli select    --economy MY [--pillar 6] [--k-mult 2]
     python -m backend.corpus.cli stats
 """
 from __future__ import annotations
@@ -36,6 +37,17 @@ def main(argv=None) -> int:
     b.add_argument("--ocr", default=None)
     b.add_argument("--workers", type=int, default=None)
 
+    sel = sub.add_parser("select", help="L4: retrieval shortlist per indicator over the "
+                                        "stored provisions (no LLM, no network)")
+    sel.add_argument("--economy", required=True)
+    sel.add_argument("--pillar", type=int, nargs="*", default=None,
+                     help="pillars to select for (default 6 7); any of 1-12")
+    sel.add_argument("--indicators", nargs="*", default=None, help="explicit indicator ids")
+    sel.add_argument("--k", type=int, default=None, help="override the shortlist depth")
+    sel.add_argument("--k-mult", type=float, default=1.0,
+                     help="scale the shipped per-economy budget (reach experiments only)")
+    sel.add_argument("--no-store", action="store_true", help="compute, do not write L4 rows")
+
     s = sub.add_parser("stats", help="what is in the corpus store")
     s.add_argument("--economy", default=None)
 
@@ -66,6 +78,19 @@ def main(argv=None) -> int:
         from .build import build
         print(json.dumps(build(a.economy, limit=a.limit, force=a.force,
                                ocr_provider_name=a.ocr, extract_workers=a.workers), indent=1))
+    elif a.cmd == "select":
+        from . import select as sel_mod
+        if a.indicators:
+            ids = a.indicators
+        else:
+            ids = [i for p in (a.pillar or [6, 7]) for i in sel_mod.indicator_ids_for(p)]
+        res = sel_mod.select_economy(a.economy, indicator_ids=ids, k=a.k, k_mult=a.k_mult,
+                                     store_result=not a.no_store,
+                                     log=lambda m: print(m, file=sys.stderr))
+        cands = res.pop("candidates")
+        res["n_candidates"] = {i: len(c) for i, c in cands.items()}
+        res["caches"] = sel_mod.cache_report()
+        print(json.dumps(res, indent=1))
     elif a.cmd == "stats":
         print(json.dumps(store.stats(a.economy.upper() if a.economy else None), indent=1))
     elif a.cmd == "freshness":

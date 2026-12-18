@@ -140,6 +140,97 @@ def test_linkage_ids_count_as_a_catalogue_match():
     assert sl.classify_corpus(k, v, ["Completely Different Wording"])[0] == sl.UNRANKED
 
 
+def test_dotted_clause_needs_its_label_in_a_parent_provisions_text():
+    """First real run (MY): a code of practice cut at PART level, whose only provision keyed
+    "3" was a table-of-contents line. Clause 3.1 must not count as present through it."""
+    k = sl.gold_key(_item(article="3.1"))
+    toc = frozenset()                                    # "3. Data Correction Request Form"
+    v = sl.CorpusView(laws=[_law("L1", "Data Shield Act 2001", "split")],
+                      sections={"L1": ["3", None]},
+                      clauses={"L1": [toc, frozenset({"3.1", "3.2"})]}, n_provisions=2)
+    st, ev, _ = sl.classify_corpus(k, v)
+    assert st == "not_split" and "not split at clause level" in ev
+    # the same parent WITH the clause in its text covers it (the scorecard's parent rule)
+    v.clauses = {"L1": [frozenset({"3.1"}), frozenset()]}
+    assert sl.classify_corpus(k, v)[0] == sl.UNRANKED
+    # an exact key or a child of the cited clause needs no text check
+    assert sl._covers_clause(k, "3.1", frozenset()) and sl._covers_clause(k, "3.1.2", frozenset())
+    # undotted citations keep the old rule (a section "26" covers "26(1)")
+    k26 = sl.gold_key(_item(article="26(1)"))
+    assert sl._covers_clause(k26, "26", frozenset())
+    # shortlist entries carry the labels too; a 2-tuple keeps the old behaviour
+    v.clauses = {"L1": [toc, frozenset({"3.1"})]}
+    v.sections = {"L1": ["3", "3.1"]}
+    v.shortlist, v.k = {"P6-I4": {"L1": [(1, "3", toc)]}}, {"P6-I4": 40}
+    assert sl.classify_corpus(k, v)[0] == "not_shortlisted"
+    v.shortlist = {"P6-I4": {"L1": [(1, "3", toc), (9, "3.1", frozenset())]}}
+    assert sl.classify_corpus(k, v)[0] == "graded_away"
+    assert sl._best_rank(k, v.shortlist["P6-I4"], ["L1"]) == 9
+
+
+def test_clause_labels():
+    got = sl.clause_labels("3. Data Correction Request Form\n3.1 Upon registration\n 4.10 x")
+    assert got == frozenset({"3.1", "4.10"})
+
+
+def test_catalogue_act_number_comes_from_the_number_field_only():
+    """'List of Compound Cases Under the ... Act 2010 (Act 709)' is not Act 709."""
+    k = sl.gold_key(_item(names=["Personal Data Protection Act (Act 709) 2010"]))
+    lst = sl.catalogue_ident({"law_id": "X", "title": "List of Compound Cases Under the "
+                              "Personal Data Protection Act 2010 (Act 709)"}, {}, "MY")
+    act = sl.catalogue_ident({"law_id": "A", "title": "PERSONAL DATA PROTECTION ACT 2010",
+                              "law_number": "709"}, {"state": "split"}, "MY")
+    assert sl.same_law(k, lst) == "" and sl.same_law(k, act) != ""
+    assert act["state"] == "split" and lst["act_nos"] == set()
+
+
+def test_corpus_reach_is_asked_of_every_item_and_reach_table():
+    k = sl.gold_key(_item())
+    v = sl.CorpusView(laws=[_law("L1", "Data Shield Act 2001", "split")],
+                      sections={"L1": ["26"]}, shortlist={"P6-I4": {"L1": [(7, "26")]}},
+                      k={"P6-I4": 40}, n_provisions=500)
+    v.extra["2x"] = ({"P6-I4": {"L1": [(5, "26")]}}, {"P6-I4": 80})
+    v.extra["rundocs"] = ({"P6-I4": {}}, {"P6-I4": 40})
+    r = sl.corpus_reach(k, v, ["Data Shield Act 2001"])
+    assert r == {"corpus_stage": "shortlisted", "corpus_evidence": r["corpus_evidence"],
+                 "rank_1x": 7, "rank_2x": 5, "rank_rundocs": None}
+    rows = sl.ledger_rows([_item()], runs={}, corpus={"XX": v},
+                          run_data={"XX": ([_row()], [], [sl._ident(["Data Shield Act 2001"])])})
+    assert rows[0]["stage"] == "hit" and rows[0]["corpus_stage"] == "shortlisted"
+    md = sl.reach_table(rows, {"XX": v})
+    assert "| XX | 1 | 1 | 1 | 1 | 1 (k=40) | 1 (k=80) | 0 (k=40) |" in md
+    assert sl.run_doc_law_ids(v, [sl._ident(["Data Shield Act 2001"])]) == {"L1"}
+
+
+def test_disagreeing_act_numbers_veto_a_name_match():
+    fsa = sl.catalogue_ident({"law_id": "F", "title": "FINANCIAL SERVICES ACT 2013",
+                              "law_number": "758"}, {}, "MY")
+    ifsa = sl._ident(["ISLAMIC FINANCIAL SERVICES ACT 2013"], ["759"])
+    assert sl.same_law(ifsa, fsa) == ""
+    assert sl.same_law(sl._ident(["FINANCIAL SERVICES ACT 2013"], ["758"]), fsa) != ""
+
+
+def test_series_number_needs_agreeing_instrument_kinds():
+    circ = sl._ident(["Circular Of Personal Data Protection Commissioner No. 1/2025"])
+    paper = sl._ident(["Public Consultation Paper No. 1/2025 Data Protection Impact Assessment"])
+    assert sl.same_law(circ, paper) == ""
+
+
+def test_run_doc_maps_to_a_catalogue_law_whose_upload_path_moved():
+    doc = sl._ident(["Personal Data Protection Standard 2015"], [],
+                    ["https://www.pdp.gov.my/ppdpv1/wp-content/uploads/2024/07/LatestStandard.pdf"])
+    cat = sl.catalogue_ident({"law_id": "S", "title": "Standard Perlindungan Data Peribadi 2015",
+                              "source_url": "https://www.pdp.gov.my/wp-content/uploads/2024/07/"
+                                            "LatestStandard.pdf"}, {"state": "split"}, "MY")
+    short = sl.catalogue_ident({"law_id": "X", "title": "Other",
+                                "source_url": "https://www.pdp.gov.my/a/A1.pdf"}, {}, "MY")
+    v = sl.CorpusView(laws=[cat, short], sections={})
+    assert sl.run_doc_law_ids(v, [doc]) == {"S"}
+    # a short generic file name is never enough
+    d2 = sl._ident(["Something"], [], ["https://www.pdp.gov.my/b/A1.pdf"])
+    assert sl.run_doc_law_ids(v, [d2]) == set()
+
+
 # ─────────────────────────── ledger + summary ───────────────────────────
 def test_no_corpus_is_unknown_never_guessed_and_run_side_is_recorded():
     items = [_item(item_id="a"), _item(item_id="b", names=["Never Seen Act"], article="5")]

@@ -16,7 +16,8 @@ pipeline order, and checks them top-down from the output end:
                     proven either by the run's own JSON (a QUARANTINED mapping: graded, set
                     aside), or by the stored corpus (in the current shortlist, not exported)
   not_shortlisted   the provision is in the stored corpus but not in retrieval's top-k for
-                    the gold indicator (current retrieval code, current per-economy budget)
+                    the gold indicator (L4 `backend/corpus/select.py`: the shipped selector
+                    over the WHOLE store, at the shipped per-economy budget)
   not_split         the law was fetched, but the cited article is not a provision (shell,
                     no headings, numbering the splitter missed)
   fetch_failed      the law is catalogued, its body never arrived
@@ -27,6 +28,12 @@ When the corpus store holds nothing for an economy, every item the output side c
 trace does hold: whether the cited law is among the documents that run fetched
 (`law_in_run_docs`) or not (`law_not_in_run_docs`: never discovered, or discovered and not
 fetched — the trace lists only fetched documents, so the two cannot be told apart from it).
+
+Reach columns (every item, whatever the run exported): `corpus_stage` is the corpus ladder
+asked of every item; `rank_1x` / `rank_2x` … are the best shortlist rank of the cited provision
+at multiples of the shipped budget (`--k-mult`); `rank_rundocs` re-selects from ONLY the
+catalogue laws that match the run's fetched documents, at the budget the shipped rule gives
+that smaller corpus — same extraction, same selector, only the document set differs.
 
 ⚠ Mixed evidence, stated once: the output-side stages describe the RUN (a live crawl on its
 date); the corpus-side stages describe the STORED CORPUS under TODAY's retrieval code. A
@@ -171,6 +178,16 @@ def _has_identity(k: dict) -> bool:
                 or k.get("inst"))
 
 
+def _kinds_agree(a: dict, b: dict) -> bool:
+    """False only when BOTH sides name an instrument kind and no kind is shared. A series
+    number such as "No. 1/2025" is reused by every series of a regulator: on the first real
+    corpus run a Commissioner's CIRCULAR No. 1/2025 matched the PUBLIC CONSULTATION PAPER
+    No. 1/2025 on the number alone."""
+    ka = {n.kind for n in a.get("names", ()) if getattr(n, "kind", None)}
+    kb = {n.kind for n in b.get("names", ()) if getattr(n, "kind", None)}
+    return not (ka and kb) or bool(ka & kb)
+
+
 def same_law(k: dict, ident: dict) -> str:
     """How `ident` (an output row, run document or catalogue law) is the gold law; '' if not.
 
@@ -184,11 +201,17 @@ def same_law(k: dict, ident: dict) -> str:
     dn = {n for n, _ in ident.get("nums", ())}
     if gn and dn and not li.numbers_match(k["nums"], ident["nums"]):
         return ""
+    # Act numbers on both sides that disagree are two Acts, however alike the names: on the
+    # first real corpus run "FINANCIAL SERVICES ACT 2013" (Act 758) name-contained into
+    # "ISLAMIC FINANCIAL SERVICES ACT 2013" (Act 759) and each matched the other.
+    ga, da = k["act_nos"], ident.get("act_nos", set())
+    if ga and da and not ga & da:
+        return ""
     if any(li.names_match(a, b) for a in k["names"] for b in ident.get("names", ())):
         return "name"
-    if k["act_nos"] & ident.get("act_nos", set()):
+    if ga & da:
         return "act_no"
-    if gn and dn or (k.get("plain", set()) & ident.get("plain", set())):
+    if gn and dn and _kinds_agree(k, ident) or (k.get("plain", set()) & ident.get("plain", set())):
         return "number"
     if k["urls"] & ident.get("urls", set()):
         return "url"
@@ -271,57 +294,177 @@ class CorpusView:
     """What the stored corpus says about one economy. Plain data so tests can build one."""
     laws: list[dict]                                # law_id, title, law_number, urls, state, error
     sections: dict[str, list[str]]                  # law_id → section keys of its provisions
+    # law_id → per provision (aligned with `sections`), the dotted clause labels its TEXT
+    # carries ("3.1", "4.10"). Empty = not computed (old behaviour: a parent covers any child).
+    clauses: dict[str, list[frozenset]] = field(default_factory=dict)
     shortlist: dict[str, dict[str, list[tuple[int, str | None]]]] | None = None
     #          indicator → law_id → [(rank, section key)]; None = not computed
     k: dict[str, int] = field(default_factory=dict)
     n_provisions: int = 0
     linked: dict[str, set[str]] = field(default_factory=dict)  # gold name → law_ids (linkage)
+    # Further shortlists, for REACH columns only (they never decide the stage):
+    # label ("2x", "rundocs" …) → (indicator → law_id → [(rank, section key)], indicator → k)
+    extra: dict[str, tuple[dict, dict[str, int]]] = field(default_factory=dict)
+    # law_ids each label's shortlist was drawn from (None = the whole store)
+    extra_scope: dict[str, int] = field(default_factory=dict)
 
 
-def load_corpus_view(econ: str, indicators: set[str], shortlist: bool = True) -> CorpusView | None:
-    """None when the store has no laws for `econ` — the caller reports unknown_no_corpus."""
+def _read_retry(fn, attempts: int = 8):
+    """The store may be mid-write by a running corpus build: retry a locked read."""
+    from sqlalchemy.exc import OperationalError
+    for i in range(attempts):
+        try:
+            return fn()
+        except OperationalError as e:
+            if "locked" not in str(e).lower() or i == attempts - 1:
+                raise
+            time.sleep(0.5 * 2 ** i)
+
+
+def load_corpus_view(econ: str, indicators: set[str], shortlist: bool = True,
+                     k_mults: tuple[float, ...] = (1.0,)) -> CorpusView | None:
+    """None when the store has no laws for `econ` — the caller reports unknown_no_corpus.
+
+    The shortlist is L4 (`backend.corpus.select`) — the shipped selection path over the whole
+    stored corpus, at the shipped per-economy budget; `k_mults` beyond the first add REACH
+    columns at a multiple of that budget (they never decide the stage)."""
+    from backend.corpus import select as l4
     from backend.corpus import store
-    laws = store.list_laws(econ)
+    laws = _read_retry(lambda: store.list_laws(econ))
     if not laws:
         return None
-    vers = store.versions_for([l["law_id"] for l in laws])
+    vers = _read_retry(lambda: store.versions_for([l["law_id"] for l in laws]))
     view_laws = []
     for l in laws:
         v = vers.get(l["law_id"]) or {}
-        d = _ident([l.get("title") or ""], [l.get("law_number") or ""],
-                   [l.get("source_url") or "", l.get("body_url") or ""], econ)
-        d.update(law_id=l["law_id"], title=l.get("title") or "", state=v.get("state"),
-                 error=(v.get("error") or "")[:80], _raw=l)
-        view_laws.append(d)
+        view_laws.append(catalogue_ident(l, v, econ))
     from backend.eval import harness
-    provs = harness.load_provisions(econ)
-    v2l = harness.version_law_map(econ)
+    provs = l4.load_economy(econ)
+    v2l = _read_retry(lambda: harness.version_law_map(econ))
     secs: dict[str, list[str]] = defaultdict(list)
+    cls: dict[str, list[frozenset]] = defaultdict(list)
     for p in provs:
         lid = v2l.get(p.doc_id)
         if lid:
             secs[lid].append(section_key(p.article_section or ""))
-    view = CorpusView(laws=view_laws, sections=dict(secs), n_provisions=len(provs))
+            cls[lid].append(clause_labels(p.verbatim_snippet))
+    view = CorpusView(laws=view_laws, sections=dict(secs), clauses=dict(cls),
+                      n_provisions=len(provs))
+    view._provs, view._v2l = provs, v2l          # reused by add_shortlist
     if shortlist and provs:
-        from backend.config import settings
-        from backend.pipeline import retrieval_budget
-        from backend.pipeline.mapping import _diverse_shortlist
-        n = len(provs)
-        grade_all = n <= settings.grade_all_max_provisions
-        k = n if grade_all else retrieval_budget.shortlist_size(econ, n, 5)[0]
-        view.shortlist = {}
-        for ind in sorted(indicators):
-            picked = provs if grade_all else _diverse_shortlist(
-                ind, provs, k, settings.retrieve_per_law_k, log=lambda _m: None)
-            by_law: dict[str, list] = defaultdict(list)
-            for rank, x in enumerate(picked, 1):
-                p = getattr(x, "provision", x)
-                lid = v2l.get(p.doc_id)
-                if lid:
-                    by_law[lid].append((rank, section_key(p.article_section or "")))
-            view.shortlist[ind] = dict(by_law)
-            view.k[ind] = k
+        for i, m in enumerate(k_mults):
+            sl_, ks = compute_shortlist(econ, provs, v2l, indicators, k_mult=m)
+            if i == 0:
+                view.shortlist, view.k = sl_, ks
+            else:
+                view.extra[f"{m:g}x"] = (sl_, ks)
     return view
+
+
+def catalogue_ident(law: dict, version: dict, econ: str) -> dict:
+    """Identity of a catalogue law. Its ACT NUMBER comes from its number field only: a title
+    such as "List of Compound Cases Under the Personal Data Protection Act 2010 (Act 709)"
+    names another law's number in its subject, and on the first real run (MY, 2026-12-19) that
+    made a pdp.gov.my enforcement list count as the PDPA. A genuine copy without a number
+    field ("Personal Data Protection Act 2010 [Act 709]") still matches by name."""
+    field_no = (law.get("law_number") or "").strip()
+    d = _ident([law.get("title") or ""], [field_no],
+               [law.get("source_url") or "", law.get("body_url") or ""], econ)
+    d["act_nos"] = {field_no.upper()} if _FIELD_ACTNO.match(field_no.upper()) else set()
+    d.update(law_id=law["law_id"], title=law.get("title") or "", state=version.get("state"),
+             error=(version.get("error") or "")[:80], _raw=law)
+    return d
+
+
+_CLAUSE_RE = re.compile(r"(?:^|(?<=\s))(\d{1,3}(?:\.\d{1,3})+)(?=[\s.):]|$)")
+
+
+def clause_labels(text: str) -> frozenset:
+    """Dotted clause labels a provision's text carries at a token start ("3.1", "4.10")."""
+    return frozenset(m.group(1).lower() for m in _CLAUSE_RE.finditer(text or ""))
+
+
+def _covers_clause(k: dict, sec: str | None, labels: frozenset | None) -> bool:
+    """`_covers`, plus one guard for DOTTED citations (code-of-practice clauses "3.1", "4.10").
+
+    The parent rule (a provision keyed "3" covers a cited "3.1") rests on the provision
+    carrying the article's whole text. On a code of practice that is false: the splitter cut
+    it at PART level (which section_key drops as structural) and the only provision keyed "3"
+    was a table-of-contents line, "3. Data Correction Request Form" — so the ledger reported
+    clauses 3.1/3.4/3.2 as present and shortlisted when their text was elsewhere. A
+    parent-only match for a dotted citation now needs the clause label in the text."""
+    if not _covers(k, sec):
+        return False
+    want = k.get("section")
+    if k["level"] == "law" or labels is None or not want or "." not in want:
+        return True
+    if sec == want or (sec or "").startswith(want + "."):
+        return True
+    return want in labels
+
+
+def compute_shortlist(econ: str, provs: list, v2l: dict[str, str], indicators,
+                      k_mult: float = 1.0) -> tuple[dict, dict[str, int]]:
+    """(indicator → law_id → [(rank, section key)], indicator → k) through L4 select."""
+    from backend.corpus import select as l4
+    res = l4.select_economy(econ, indicator_ids=sorted(indicators), k_mult=k_mult,
+                            provisions=provs, store_result=False, log=lambda _m: None)
+    by_id = {p.provision_id: p for p in provs}
+    out: dict[str, dict] = {}
+    for ind, cands in res["candidates"].items():
+        by_law: dict[str, list] = defaultdict(list)
+        for c in cands:
+            p = by_id[c.provision_id]
+            lid = v2l.get(p.doc_id)
+            if lid:
+                by_law[lid].append((c.rank, section_key(p.article_section or ""),
+                                    clause_labels(p.verbatim_snippet)))
+        out[ind] = dict(by_law)
+    return out, {ind: res["k"] for ind in res["candidates"]}
+
+
+def add_subset_shortlist(view: CorpusView, econ: str, label: str, law_ids: set[str],
+                         indicators) -> None:
+    """A REACH column from a sub-corpus: only the provisions of `law_ids` (e.g. the laws the
+    live run actually fetched), with the budget the shipped rule gives THAT corpus size. Same
+    extraction, same selector — the only thing that differs is the document set."""
+    provs = [p for p in view._provs if view._v2l.get(p.doc_id) in law_ids]
+    view.extra_scope[label] = len(law_ids)
+    if not provs:
+        view.extra[label] = ({ind: {} for ind in indicators}, {ind: 0 for ind in indicators})
+        return
+    view.extra[label] = compute_shortlist(econ, provs, view._v2l, indicators)
+
+
+_FILE_EXT = re.compile(r"\.(?:pdf|docx?|html?)$")
+
+
+def _file_keys(ident: dict) -> set[str]:
+    """host|file-name of each document URL, for a file whose name is specific enough
+    (≥ 12 chars before the extension). pdp.gov.my moved every upload from
+    /ppdpv1/wp-content/… to /wp-content/… between the September run and the corpus build, so
+    the same PDF had two URLs and the literal URL key never met."""
+    out = set()
+    for u in ident.get("urls", ()):
+        if "?" in u or "#" in u:
+            continue
+        host, _, path = u.partition("/")
+        name = path.rsplit("/", 1)[-1]
+        if _FILE_EXT.search(name) and len(_FILE_EXT.sub("", name)) >= 12:
+            out.add(f"{host}|{name}")
+    return out
+
+
+def run_doc_law_ids(view: CorpusView, docs: list[dict]) -> set[str]:
+    """Catalogue laws that are one of the run's fetched documents: the law identity rules, or
+    the same file name on the same host (a portal that re-rooted its upload paths)."""
+    out = set()
+    for d in docs:
+        fk = _file_keys(d)
+        for l in view.laws:
+            if (_has_identity(d) and same_law(d, l)) or (fk and fk & _file_keys(l)):
+                out.add(l["law_id"])
+    return out
 
 
 def link_gold_names(view: CorpusView, econ: str, items: list[GoldItem]) -> None:
@@ -376,20 +519,52 @@ def classify_corpus(k: dict, view: CorpusView, gold_names=()) -> tuple[str, str,
         err = next((l["error"] for l in hits if l.get("error")), "no error recorded")
         return "fetch_failed", err, ids
     secs = [s for lid in ids for s in view.sections.get(lid, [])]
+    labs = [c for lid in ids for c in (view.clauses.get(lid)
+                                       or [None] * len(view.sections.get(lid, [])))]
     if k["level"] == "article":
-        if not any(_same_provision(s, k["section"]) for s in secs):
-            return "not_split", f"{len(secs)} provisions, none covering {k['section']}", ids
+        if not any(_covers_clause(k, s, c) for s, c in zip(secs, labs)):
+            buried = [s for s, c in zip(secs, labs) if c and k["section"] in c]
+            return "not_split", (f"{len(secs)} provisions, none covering {k['section']}"
+                                 + (f"; its label is in the text of {len(buried)} larger "
+                                    f"chunk(s) - not split at clause level" if buried else "")), ids
     elif not secs:
         return "not_split", "law split into 0 current provisions", ids
     if view.shortlist is None:
         return UNRANKED, f"in corpus ({len(secs)} provisions); shortlist not computed", ids
     sl = view.shortlist.get(k["indicator"], {})
     kk = view.k.get(k["indicator"])
-    ranks = [r for lid in ids for (r, s) in sl.get(lid, []) if _covers(k, s)]
+    ranks = [e[0] for lid in ids for e in sl.get(lid, [])
+             if _covers_clause(k, e[1], e[2] if len(e) > 2 else None)]
     if ranks:
         return "graded_away", (f"corpus shortlist rank {min(ranks)} of {kk}; "
                                f"not exported by the run"), ids
     return "not_shortlisted", f"not in top {kk} of {view.n_provisions}", ids
+
+
+def _best_rank(k: dict, sl: dict | None, ids: list[str]) -> int | None:
+    if not sl:
+        return None
+    ranks = [e[0] for lid in ids for e in sl.get(lid, [])
+             if _covers_clause(k, e[1], e[2] if len(e) > 2 else None)]
+    return min(ranks) if ranks else None
+
+
+def corpus_reach(k: dict, view: CorpusView, gold_names=()) -> dict:
+    """The corpus-side ladder for EVERY item, whatever the run exported — the reach question
+    ("could today's selector over the whole store put it in front of the grader?") is not the
+    stage question, and an item the run hit says nothing about whether the store holds it.
+
+    corpus_stage ∈ not_catalogued / unknown_not_fetched / fetch_failed / not_split /
+    not_shortlisted / shortlisted / unknown_no_shortlist."""
+    stage, ev, ids = classify_corpus(k, view, gold_names)
+    if stage == "graded_away":
+        stage = "shortlisted"
+    out = {"corpus_stage": stage, "corpus_evidence": ev,
+           "rank_1x": _best_rank(k, view.shortlist.get(k["indicator"]) if view.shortlist
+                                 else None, ids)}
+    for label, (sl_, _ks) in view.extra.items():
+        out[f"rank_{label}"] = _best_rank(k, sl_.get(k["indicator"]), ids)
+    return out
 
 
 def ledger_rows(items: list[GoldItem], runs: dict, corpus: dict[str, CorpusView | None],
@@ -425,6 +600,8 @@ def ledger_rows(items: list[GoldItem], runs: dict, corpus: dict[str, CorpusView 
                 basis = "corpus"
         if not _has_identity(k):
             ev = (ev + "; " if ev else "") + "gold item carries no usable law identity"
+        view = corpus.get(e)
+        reach = corpus_reach(k, view, it.law_names) if view is not None else {}
         out.append({
             "source": it.source, "split": it.split, "item_id": it.item_id, "economy": e,
             "pillar": it.pillar, "indicator": it.indicator_id, "level": it.level,
@@ -437,8 +614,38 @@ def ledger_rows(items: list[GoldItem], runs: dict, corpus: dict[str, CorpusView 
                             if row else ""),
             "corpus_law_ids": ";".join(law_ids),
             "run_file": os.path.relpath(runs[e][0], ROOT_DIR) if runs.get(e) else "",
+            **{kk: ("" if v is None else v) for kk, v in reach.items()},
         })
     return out
+
+
+def reach_table(rows: list[dict], views: dict[str, CorpusView | None]) -> str:
+    """Per economy: how far the gold items get into the stored corpus and its shortlists.
+
+    in_store = catalogued AND split with the cited article present (the whole-corpus ceiling:
+    k = every provision); each rank column counts items whose cited provision is in that
+    shortlist."""
+    labels = sorted({c[5:] for r in rows for c in r if c.startswith("rank_")},
+                    key=lambda s: (s != "1x", s))
+    head = ["economy", "n", "law in run docs", "catalogued", "split (article present)"] + \
+        [f"shortlist {lb}" for lb in labels]
+    lines = ["| " + " | ".join(head) + " |", "|" + "---|" * len(head)]
+    for e in sorted({r["economy"] for r in rows}):
+        rs = [r for r in rows if r["economy"] == e and r.get("corpus_stage")]
+        if not rs:
+            continue
+        cat = sum(r["corpus_stage"] not in ("not_catalogued",) for r in rs)
+        split = sum(r["corpus_stage"] in ("not_shortlisted", "shortlisted", UNRANKED) for r in rs)
+        cells = [e, str(len(rs)), str(sum(r["run_side"] == "law_in_run_docs" for r in rs)),
+                 str(cat), str(split)]
+        v = views.get(e)
+        for lb in labels:
+            ks = (v.k if lb == "1x" else v.extra.get(lb, ({}, {}))[1]) if v else {}
+            kv = sorted(set(ks.values())) if ks else []
+            cells.append(f"{sum(r.get('rank_' + lb) not in ('', None) for r in rs)}"
+                         + (f" (k={'/'.join(map(str, kv))})" if kv else ""))
+        lines.append("| " + " | ".join(cells) + " |")
+    return "\n".join(lines)
 
 
 # ─────────────────────────── summary ───────────────────────────
@@ -491,6 +698,11 @@ def main() -> int:
     ap.add_argument("--no-corpus", nargs="*", default=None, metavar="EC",
                     help="ignore the corpus store (for these economies, or all if none named) "
                          "- e.g. while a build is still writing it")
+    ap.add_argument("--k-mult", nargs="*", type=float, default=[1.0, 2.0],
+                    help="shortlist depths as multiples of the shipped per-economy budget; the "
+                         "FIRST decides the stage, the rest are reach columns (default 1 2)")
+    ap.add_argument("--no-rundocs-reach", action="store_true",
+                    help="skip the reach column computed on the run's own document set")
     ap.add_argument("--out-dir", default=str(ROOT_DIR / "logs"))
     ap.add_argument("--detail", action="store_true")
     a = ap.parse_args()
@@ -511,9 +723,15 @@ def main() -> int:
             corpus[e] = None
             continue
         its = [i for i in items if i.economy == e]
-        view = load_corpus_view(e, {i.indicator_id for i in its}, not a.no_shortlist)
+        inds = {i.indicator_id for i in its}
+        view = load_corpus_view(e, inds, not a.no_shortlist, tuple(a.k_mult or [1.0]))
         if view is not None:
             link_gold_names(view, e, its)
+            if not a.no_shortlist and not a.no_rundocs_reach and runs.get(e, (0, 0))[1]:
+                # The live run's documents, re-selected from the store: same extraction and
+                # selector as the whole-corpus column, only the document set differs.
+                _q, docs = load_run_json(runs[e][1])
+                add_subset_shortlist(view, e, "rundocs", run_doc_law_ids(view, docs), inds)
         corpus[e] = view
 
     rows = ledger_rows(items, runs, corpus)
@@ -542,7 +760,13 @@ def main() -> int:
         f"# Stage ledger - source={a.source} splits={splits or '-'} pillars={a.pillars}",
         f"\nGenerated {ts} by `tools/stage_ledger.py`. {len(items)} gold items.\n",
         "Runs used:", *run_lines, "\nCorpus store:", *corpus_lines, "",
-        render_markdown(summary), ""])
+        render_markdown(summary), "",
+        "## Reach (corpus side, every item - whatever the run exported)", "",
+        reach_table(rows, corpus), "",
+        *[f"- {e} `rundocs`: the {corpus[e].extra_scope['rundocs']} catalogue laws matching "
+          f"the run's fetched documents, re-selected from the store at the shipped budget"
+          for e in econs if corpus.get(e) is not None and "rundocs" in corpus[e].extra_scope],
+        ""])
     md_path = out / f"stage_ledger_{tag}_{ts}.md"
     md_path.write_text(md, encoding="utf-8")
 
