@@ -14,7 +14,7 @@ from backend.schemas import Economy
 
 import os
 URL = os.environ.get("VT_BENCH_URL", "http://127.0.0.1:18082/v1") .rstrip("/") + "/chat/completions"
-M = os.environ.get("VT_BENCH_MODEL", "Qwen3.6-35B-A3B")
+M = os.environ.get("VT_BENCH_MODEL", "Qwen4-35B-A3B")
 d = discovery.discover_from_samples(Economy.SG, pillar=6)[0]
 raw, o = get_document_text(d)
 p = [x for x in extraction.extract_provisions(d, raw, o) if x.article_section == "Section 26"][0]

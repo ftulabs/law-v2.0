@@ -14,7 +14,7 @@ number taken from identical prompts will always be too optimistic, and the error
 the shared prefix — which here is 64% of the prompt by design.
 
     python tools/sweep_local_concurrency.py --base-url http://127.0.0.1:18082/v1 \
-        --model Qwen3.6-35B-A3B --levels 8,16,32,48,64 --calls 64
+        --model Qwen4-35B-A3B --levels 8,16,32,48,64 --calls 64
 
 Read the FAILURE RATE column, not just throughput: a failed grading call is not free — the
 mapper counts it, skips that provision, and the run loses evidence.
@@ -62,7 +62,7 @@ def sample_prompts(n: int) -> list[str]:
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--base-url", default="http://127.0.0.1:18082/v1")
-    ap.add_argument("--model", default="Qwen3.6-35B-A3B")
+    ap.add_argument("--model", default="Qwen4-35B-A3B")
     ap.add_argument("--levels", default="8,16,32,48,64")
     ap.add_argument("--calls", type=int, default=64, help="calls per level")
     ap.add_argument("--out", default="")

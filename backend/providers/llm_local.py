@@ -21,7 +21,7 @@ from typing import Any
 
 from ..config import settings
 
-from .llm_base import LLMProvider
+from .llm_base import LLMProvider, LLMTerminalError
 
 #: How long a failed node sits out before it is offered work again. See `_quarantine`.
 QUARANTINE_SECONDS = 300.0
@@ -110,6 +110,10 @@ def _probe_concurrency(base_url: str) -> int | None:
 
 class LocalLLM(LLMProvider):
     name = "local"
+    # Class-level defaults so an instance built without `__init__` (tests do) still preflights.
+    _preflight_lock = threading.Lock()
+    _preflight_error: str | None = None
+    _preflight_done = False
 
     def __init__(self, base_url: str, model: str, api_key: str = "",
                  timeout: float | None = None):
@@ -137,8 +141,63 @@ class LocalLLM(LLMProvider):
         self._lock = threading.Lock()
         self._benched: dict[int, tuple[Any, float]] = {}   # id(client) -> (client, benched at)
         self._slots: dict[str, int | None] | None = None   # url -> total_slots, probed once
+        self._preflight_lock = threading.Lock()
+        self._preflight_error: str | None = None
+        self._preflight_done = False
         self._reset_rotation()
         self.model_version = model
+
+    def _served_ids(self, client) -> list[str] | None:
+        """The model ids a node says it serves, or None when it did not answer the question.
+
+        None covers every way of not knowing — unreachable, no `/v1/models` route, a stub
+        client in a test — because the preflight may only REFUSE on a positive answer that
+        leaves the configured id out. Anything else falls through to the normal call path,
+        which already handles a dead node.
+        """
+        try:
+            page = client.with_options(timeout=10.0, max_retries=0).models.list()
+            ids = [getattr(m, "id", None) for m in getattr(page, "data", page)]
+        except Exception:                                          # noqa: BLE001
+            return None
+        ids = [i for i in ids if isinstance(i, str)]
+        return ids or None
+
+    def _preflight(self) -> None:
+        """Refuse the run on its first call when a node does not serve the configured model.
+
+        Added 2026-12-19, when the team's vLLM host was switched from Qwen3.6-35B-A3B to
+        Qwen4-35B-A3B and `.env` still named the old id. vLLM answers 404 for an unknown model,
+        the call raises an ordinary exception, and `mapping` only trips its breaker after
+        `mapping_failure_breaker` (25) consecutive failures — then completes the run with
+        "Not assessed" rows. A configuration typo cost 25 calls and a finished-looking CSV.
+
+        One `/v1/models` request per node, once per provider instance. A wrong id raises
+        `LLMTerminalError`, which `mapping` treats as terminal on the FIRST call, and the
+        message names both the configured id and what the server offers. Run lazily, not in
+        `__init__`: constructing a provider must stay offline (the dashboard and the factory
+        build one without running anything, and a constructor that raises makes the
+        orchestrator fall back to the mock grader — a worse outcome than a loud stop).
+        """
+        if self._preflight_done:
+            if self._preflight_error:
+                raise LLMTerminalError(self._preflight_error, kind="model",
+                                       hint="set LOCAL_LLM_MODEL to one of the served ids")
+            return
+        with self._preflight_lock:
+            if not self._preflight_done:
+                for client in self._clients:
+                    served = self._served_ids(client)
+                    if served is not None and self.model_version not in served:
+                        self._preflight_error = (
+                            f"local LLM node {self._url_of.get(id(client), '?')} does not serve the "
+                            f"configured model '{self.model_version}' "
+                            f"(LOCAL_LLM_MODEL); it serves: {', '.join(served)}")
+                        break
+                self._preflight_done = True
+        if self._preflight_error:
+            raise LLMTerminalError(self._preflight_error, kind="model",
+                                   hint="set LOCAL_LLM_MODEL to one of the served ids")
 
     def _reset_rotation(self) -> None:
         """(Re)build the rotation over the currently healthy clients."""
@@ -336,6 +395,7 @@ class LocalLLM(LLMProvider):
     def complete_json(self, system: str, user: str) -> dict[str, Any]:
         # Many local models don't honour response_format=json_object, so we instruct
         # firmly and rely on the robust parser in LLMProvider._parse_json.
+        self._preflight()
         sys_msg = system + "\nReturn ONLY a valid JSON object, no prose, no code fences."
         last: Exception | None = None
         for _ in range(max(1, len(self._healthy))):
