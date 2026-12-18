@@ -96,3 +96,6 @@ bench/out/
 # Superpowers session scratch (SDD reports, progress notes). Working notes, not a
 # deliverable — and they quote config diffs verbatim, which has included endpoints and keys.
 .superpowers/
+
+# private paper workspace (its own git repository) - never commit to this public repo
+/research/
