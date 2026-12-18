@@ -183,7 +183,9 @@ on page 1 with the DEFAULT `sort=1` returns only 2026 news (495 total results, d
 statute itself many pages back), which is the failure mode that made the original "no search
 endpoint" docstring claim look superficially true if the endpoint were only tried the naive way.
 
-BOUNDED, NOT EXHAUSTIVE: `_search_pass` runs at most `_SEARCH_MAX_TERMS` (6) query terms, page 1
+BOUNDED, NOT EXHAUSTIVE (superseded 2026-12-19 for sources with `queries_by_indicator:`, which
+run every configured term — see `per_indicator.py`; what follows is the legacy, switch-off
+behaviour): `_search_pass` runs at most `_SEARCH_MAX_TERMS` (6) query terms, page 1
 only (~20 results each), per call. This is a deliberate cap, not a discovered limit of the
 endpoint (page 25 of an unfiltered "个人信息保护法" query was reached live, 495 results total —
 the endpoint itself paginates fine). The cap exists because each Scrapling round trip against
@@ -216,7 +218,7 @@ from bs4 import BeautifulSoup
 
 from ..rdtii.query_terms_i18n import NATIVE_QUERY_TERMS
 from ..schemas import DiscoveredDoc, Economy
-from . import portal, robots, scrapling_fetch
+from . import per_indicator, portal, robots, scrapling_fetch
 
 Log = Callable[[str], None]
 
@@ -319,6 +321,83 @@ def _article_links(html: str, base_url: str) -> list[tuple[str, str]]:
     return out
 
 
+#: A NOTICE OF ISSUANCE: "[issuer]关于印发《X》的通知" (also "…印发《X》的通知"). On cac.gov.cn the
+#: notice page usually PRINTS X in full under the cover letter — measured 2026-12-19 on the
+#: three gold instruments that reached the run only as such a row: 人口健康信息管理办法（试行）
+#: (23 articles on the page), 会计师事务所数据安全管理暂行办法 (36 articles), 国家网络安全事件
+#: 应急预案 (78 numbered sections). `rdtii/instrument.py` reads the title as a page REPORTING on
+#: X (a quoted instrument plus the verb 印发) and discovery dropped all three before the budget.
+#: But not every notice carries X: 金融信息服务数据分类分级指南 and 全国一体化大数据中心…实施方案
+#: are a cover letter with X as an attachment (958 and 579 characters of page text, no
+#: structure). So the title alone cannot decide — `_resolve_issuance_notices` reads the page.
+#: News ABOUT an issuance ("…联合印发《X》", "中共中央 国务院印发《X》") does not match: the
+#: pattern requires the notice's own closing 的通知.
+_ISSUANCE_RE = re.compile(r"^(?:.*?关于)?印发《([^》]{2,80})》的通知\s*$")
+#: Numbered sections of a plan or standard ("1.1 编制目的", "7.10 责任与奖惩") — the structure a
+#: 预案 has instead of 第N条.
+_NUMBERED_HEADING_RE = re.compile(r"(?m)^\s*\d+(?:\.\d+)+\s")
+#: How many issuance notices one call may open to check (best score first). Each is one plain
+#: httpx GET to www.cac.gov.cn (not the WAF-gated search host); the fetch stage would read the
+#: same page later anyway for every one that is kept.
+_ISSUANCE_MAX_CHECKS = 15
+
+
+def issuance_notice_name(title: str) -> str | None:
+    """X when `title` is a notice issuing X and X itself is a citable measure, else None."""
+    t = re.sub(r"[\s\u200b]+", "", title or "")
+    m = _ISSUANCE_RE.match(t)
+    if not m:
+        return None
+    from ..rdtii import instrument
+    name = m.group(1)
+    return name if instrument.is_scoreable(name) else None
+
+
+def carries_instrument_text(html: str) -> bool:
+    """True when a page prints an instrument's own structured text, not just a cover letter:
+    the extraction stage finds >= 3 article boundaries in it (第N条…), or it has >= 5 numbered
+    section headings (a 预案). The SAME text and the same boundary rule extraction will use."""
+    from .extraction import _boundaries
+    from .ocr import _html_to_text
+    text = _html_to_text(html or "")
+    if len(_boundaries(text, Economy.CN)) >= 3:
+        return True
+    return len(_NUMBERED_HEADING_RE.findall(text)) >= 5
+
+
+def _resolve_issuance_notices(client, docs: list[DiscoveredDoc], src: dict,
+                              log: Log) -> int:
+    """Re-name each notice of issuance whose page carries the instrument to the instrument it
+    issues (law_name = X), so `discovery._drop_unscoreable` keeps it and the citation names
+    the measure. A notice whose page is a cover letter only is left as it was (dropped). Active
+    only on a per-indicator run with `settings.discovery_cn_issuance_notices` on."""
+    from ..config import settings
+    if not (per_indicator.active_for(src) and settings.discovery_cn_issuance_notices):
+        return 0
+    limit = int(src.get("issuance_notice_checks") or _ISSUANCE_MAX_CHECKS)
+    todo = [(d, n) for d in sorted(docs, key=lambda d: d.relevance_score, reverse=True)
+            if not d.law_name and (n := issuance_notice_name(d.title))]
+    kept = checked = 0
+    for d, name in todo[:limit]:
+        resp = portal.portal_get(client, d.source_url, log)
+        checked += 1
+        if resp is None:
+            continue
+        try:
+            ok = carries_instrument_text(resp.text)
+        except Exception as exc:                       # noqa: BLE001 -- one bad page is not fatal
+            log(f"[cn_portal] issuance notice unreadable ({type(exc).__name__}): {d.title[:60]}")
+            continue
+        if ok:
+            d.law_name = name
+            kept += 1
+    if todo:
+        log(f"[cn_portal] notices of issuance: {len(todo)} found, {checked} opened, {kept} carry "
+            f"the instrument's text and are kept under its own name"
+            + (f", {len(todo) - checked} not opened (limit {limit})" if len(todo) > checked else ""))
+    return kept
+
+
 def _relevance(section: str, title: str, indicators: list) -> float:
     """How much of the discovery budget this row deserves. See the module docstring's
     "RELEVANCE SCORING" section for the reasoning; this is the mechanics.
@@ -349,40 +428,19 @@ def _search_url(term: str, page: int = 1) -> str:
     return _SEARCH_ENDPOINT + "?" + urllib.parse.urlencode(params, quote_via=urllib.parse.quote)
 
 
-def _search_terms(query: str, src: dict, indicators: list) -> list[str]:
-    """Terms to run through the search pass, capped at `_SEARCH_MAX_TERMS`.
+def _search_terms(query: str, src: dict, indicators: list) -> list[per_indicator.Term]:
+    """Terms for the search pass: the shared picker (`per_indicator.pick_terms`).
 
-    Prefers `src["queries_p6"]`/`src["queries_p7"]`, filtered to whichever pillar(s)
-    `indicators` belongs to, then the `query` argument itself, then — only if neither gave
-    anything — one native Chinese phrase per indicator from `NATIVE_QUERY_TERMS["zh"]`, so the
-    pass still does something useful when called before `data/sources.yaml` carries queries for
-    this adapter. See the module docstring's "BOUNDED, NOT EXHAUSTIVE" paragraph for the cap.
+    Per indicator when `src` carries `queries_by_indicator:` and the switch is on — no cap.
+    Otherwise the legacy pillar list, capped at `_SEARCH_MAX_TERMS` (6), with the first native
+    Chinese phrase per indicator as the last resort — exactly what this function did before
+    2026-12-19, so the ablation (switch off) reproduces it.
     """
-    terms: list[str] = []
-    pillars = {getattr(ind, "pillar", None) for ind in indicators}
-    for p in (6, 7):
-        if p in pillars:
-            terms.extend(src.get(f"queries_p{p}") or [])
-    if query:
-        terms.append(query)
-    if not terms and indicators:
-        zh = NATIVE_QUERY_TERMS.get("zh", {})
-        for ind in indicators:
-            ind_terms = zh.get(getattr(ind, "indicator_id", ""), [])
-            if ind_terms:
-                terms.append(ind_terms[0])
-    seen: set[str] = set()
-    out: list[str] = []
-    for t in terms:
-        if t and t not in seen:
-            seen.add(t)
-            out.append(t)
-        if len(out) >= _SEARCH_MAX_TERMS:
-            break
-    return out
+    return per_indicator.pick_terms(src, indicators, query, legacy_total_cap=_SEARCH_MAX_TERMS,
+                                    native_lang="zh")
 
 
-def _search_pass(terms: list[str], portal_name: str, economy: Economy, seen_ids: set[str],
+def _search_pass(terms: list, portal_name: str, economy: Economy, seen: dict,
                   indicators: list, log: Log) -> list[DiscoveredDoc]:
     """Full-text search via `search.cac.gov.cn`, cleared through the Scrapling browser lane.
 
@@ -407,7 +465,9 @@ def _search_pass(terms: list[str], portal_name: str, economy: Economy, seen_ids:
 
     out: list[DiscoveredDoc] = []
     for i, term in enumerate(terms):
-        url = _search_url(term)
+        if not isinstance(term, per_indicator.Term):
+            term = per_indicator.Term(str(term))
+        url = _search_url(term.text)
         res = scrapling_fetch.fetch(url, timeout=45, browser=True, log=log)
         if res is None:
             log(f"[cn_portal] search pass: term {i + 1}/{len(terms)} -> no response")
@@ -423,13 +483,17 @@ def _search_pass(terms: list[str], portal_name: str, economy: Economy, seen_ids:
         for link_url, title in rows:
             score = _relevance("search", title, indicators)
             doc = portal.make_doc(economy, link_url, title, portal_name, score=score)
-            if doc.doc_id in seen_ids:
+            prev = seen.get(doc.doc_id)
+            if prev is not None:
+                per_indicator.attribute(prev, term)
                 continue
-            seen_ids.add(doc.doc_id)
+            per_indicator.attribute(doc, term)
+            seen[doc.doc_id] = doc
             out.append(doc)
             added += 1
         log(f"[cn_portal] search pass: term {i + 1}/{len(terms)} -> {added} new "
             f"({len(rows)} parsed)")
+        per_indicator.log_term_yield(log, "cn_portal", i + 1, len(terms), term, len(rows), added)
     return out
 
 
@@ -460,7 +524,7 @@ def search_cn_portals(client, src: dict, query: str, economy: Economy, indicator
         pages.append((gov_base, "gov_aggregator"))
 
     out: list[DiscoveredDoc] = []
-    seen_ids: set[str] = set()
+    seen: dict[str, DiscoveredDoc] = {}
     for url, label in pages:
         resp = portal.portal_get(client, url, log)
         if resp is None:
@@ -475,30 +539,33 @@ def search_cn_portals(client, src: dict, query: str, economy: Economy, indicator
         for link_url, title in rows:
             score = _relevance(label, title, indicators)
             doc = portal.make_doc(economy, link_url, title, portal_name, score=score)
-            if doc.doc_id in seen_ids:
+            if doc.doc_id in seen:
                 continue
-            seen_ids.add(doc.doc_id)
+            seen[doc.doc_id] = doc
             out.append(doc)
             added += 1
         log(f"[cn_portal] {label}: {url[:70]} -> {added} new ({len(rows)} parsed)")
 
     terms = _search_terms(query, src, indicators)
     if terms:
-        out.extend(_search_pass(terms, portal_name, economy, seen_ids, indicators, log))
+        out.extend(_search_pass(terms, portal_name, economy, seen, indicators, log))
     else:
         log("[cn_portal] search pass: no query terms available")
 
+    _resolve_issuance_notices(client, out, src, log)
     return out
 
 
-# enumerates_portal=True: the front/section/aggregator walk is query-independent by
-# construction, and the shipped `data/sources.yaml` entry's queries_p6/queries_p7 (13 terms
-# each) already exhaust `_search_terms`'s `_SEARCH_MAX_TERMS` (6) cap before the per-call
-# `query` argument is ever appended -- so under the shipped config `query` cannot reach the
-# search pass at all. Registering this without `enumerates_portal=True` made
-# `discover_live` call it once per query term (13x for one pillar), repeating the identical
-# httpx walk and the identical six WAF-gated Scrapling searches against search.cac.gov.cn each
-# time: 78 WAF crossings for a single pillar, against a portal already documented as flaky and
-# WAF-gated. Found in the 2026-09-07 final review. See
-# `tests/test_portal_enumeration_dispatch.py`.
+# enumerates_portal=True — RE-EXAMINED 2026-12-19 when the 6-term cap went away, and still
+# correct, for a different reason than the one first recorded. The flag means "call me once
+# per SOURCE; I consume the whole term list myself". Both halves of this adapter do that: the
+# front/section/aggregator walk ignores `query` by construction, and the search pass runs the
+# ENTIRE list `per_indicator.pick_terms` returns for this source — every indicator's terms,
+# uncapped — so `query` only matters as a fallback when the source configures no terms. (The
+# 2026-09-07 justification, "the 6-term cap is exhausted before `query` is appended", no longer
+# holds with the switch on; it still holds with it off.) Registering it per term instead would
+# re-run the httpx walk AND the whole WAF-gated search list once per term: with ~30 terms per
+# pillar that is ~900 search.cac.gov.cn crossings for one pillar. Attribution does not need
+# per-term dispatch either — the search pass records each term on the documents it finds.
+# See `tests/test_portal_enumeration_dispatch.py`.
 portal.register("cn_portal", search_cn_portals, enumerates_portal=True)

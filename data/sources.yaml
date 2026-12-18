@@ -228,6 +228,81 @@ sources:
       - 个人信息保护影响评估
       - 个人信息保护负责人
       - 网络日志 留存 不少于六个月
+    # PER INDICATOR (2026-12-19; backend/pipeline/per_indicator.py). With the switch on
+    # (DISCOVERY_PER_INDICATOR, default) THIS map is the search list — interleaved round-robin
+    # across the run's indicators, NO term cap — and queries_p6/queries_p7 below are read only
+    # when the switch is off (the ablation baseline) or for an indicator this map lacks.
+    # Every term is an OBLIGATION or a CONCEPT in Chinese drafting language, never an
+    # instrument's title or number: tools/check_terms_vs_gold.py enforces that against the
+    # gold law names at runtime. The first terms per indicator are the legacy pillar terms
+    # re-homed under the indicator they serve.
+    queries_by_indicator:
+      P6-I1:
+        - 不得向境外提供
+        - 应当在中国境内进行
+        - 不得外流
+        - 禁止 向境外传输
+        - 境内处理
+      P6-I2:
+        - 应当在境内存储
+        - 在中华人民共和国境内存储
+        - 在中国内地存储
+        - 不得 在境外的服务器中存储
+        - 重要数据 出境
+      P6-I3:
+        - 服务器 设在境内
+        - 服务器设在中华人民共和国境内
+        - 存储设备 存放在中华人民共和国境内
+        - 数据中心 境内
+      P6-I4:
+        - 个人信息 出境
+        - 数据出境 安全评估
+        - 向境外提供个人信息
+        - 个人信息出境 标准合同
+        - 个人信息保护认证
+        - 数据跨境流动
+      P7-I1:
+        - 个人信息处理者 义务
+        - 数据处理者 数据安全保护
+        - 处理个人信息 应当取得个人同意
+        - 数据分类分级保护
+        - 个人信息 安全管理制度
+      P7-I2:
+        - 网络运营者 安全保护义务
+        - 网络安全等级保护
+        - 关键信息基础设施 安全保护
+        - 采购网络产品和服务 安全审查
+        - 网络安全事件 应急处置
+      P7-I3:
+        - 网络日志 留存 不少于六个月
+        - 保存期限 不少于
+        - 保存 不少于三年
+        - 保管期限 档案
+        - 留存 记录 备份
+        # 2026-12-19: two retention-PERIOD phrasings the list above did not cover — a backup
+        # kept 60 days, a period counted from completion of the transaction. Each probed live
+        # on search.cac.gov.cn before it was added.
+        - 备份 保存60日
+        - 自交易完成之日起不少于三年
+      P7-I4:
+        - 个人信息保护影响评估
+        - 个人信息保护负责人
+        - 数据安全负责人
+        - 安全影响评估 个人信息
+        - 风险评估 报送
+      P7-I5:
+        - 技术支持和协助
+        - 依法要求提供 数据
+        - 公安机关 国家安全机关 调取
+        - 配合 国家安全机关
+        - 有关部门 依法调取
+        # 2026-12-19: the duty a service provider owes a supervising authority — technical and
+        # DATA support on request (probed live; the first returns cac.gov.cn's platform rules).
+        - 技术、数据等支持和协助
+        - 提供必要的技术支持
+    # Notices of issuance (关于印发《X》的通知) are opened and kept under X's own name when the
+    # page prints X's text — adapter_china._resolve_issuance_notices; at most this many per call.
+    issuance_notice_checks: 15
     notes: >
       THE PRIMARY CHINA LANE — listed first because it is the one that actually yields statute
       text. cac.gov.cn publishes the national laws as ordinary server-rendered pages, so an
@@ -350,6 +425,59 @@ sources:
       - '"monitor" OR "decrypt" AND "information"'   # 33 -> IT Act 2000 (7.5)
       - '"preserve" AND "traffic data"'         # 12 -> IT Act 2000 s.67C (7.3)
       - '"retain" AND "period" AND "records"'   # 2709 -> PMLA 2002 (7.3) + 10 unrelated
+    # PER INDICATOR (2026-12-19) — see the note on the cn_portal entry. Quoted statutory
+    # phrases as above (India Code's `query=` is a loose full-text match over SECTION text);
+    # each is an obligation or concept, never an Act's name. The legacy queries_p6/queries_p7
+    # lists below are the switch-off baseline.
+    queries_by_indicator:
+      P6-I1:
+        - '"outside the territory of India"'
+        - '"personal data" AND "outside India"'
+        - '"restrict the transfer"'
+        - '"processed" AND "only in India"'
+      P6-I2:
+        - '"data" AND "territory of India"'
+        - '"stored" AND "in India"'
+        - '"kept in India"'
+        - '"books of account" AND "electronic form"'
+        - '"maintained in India"'
+      P6-I3:
+        - '"server" AND "located in India"'
+        - '"data centre"'
+        - '"infrastructure" AND "in India"'
+      P6-I4:
+        - '"transfer of personal data"'
+        - '"personal data" AND "transfer"'
+        - '"country or territory outside India"'
+        - '"transferred outside India"'
+      P7-I1:
+        - '"personal data" AND "consent"'
+        - '"Data Protection Board"'
+        - '"reasonable security practices"'
+        - '"sensitive personal data"'
+        - '"Data Fiduciary"'
+      P7-I2:
+        - '"cyber security"'
+        - '"Computer Emergency Response Team"'
+        - '"critical information infrastructure"'
+        - '"protected system"'
+      P7-I3:
+        - '"preserve" AND "traffic data"'
+        - '"retain" AND "period" AND "records"'
+        - '"preserved for a period"'
+        - '"books of account" AND "eight years"'
+        - '"maintain" AND "records" AND "five years"'
+      P7-I4:
+        - '"Data Protection Officer"'
+        - '"data protection impact"'
+        - '"Significant Data Fiduciary"'
+        - '"data auditor"'
+      P7-I5:
+        - '"interception" AND "information"'
+        - '"monitor" OR "decrypt" AND "information"'
+        - '"intercept" AND "message"'
+        - '"furnish" AND "information" AND "Government"'
+        - '"decryption" AND "assistance"'
     note: >-
       CORRECTION. We recorded www.indiacode.nic.in as "a JS shell". It is not: it serves a
       SITE MIGRATION notice (meta refresh to indiacode.gov.in) and its backend is gone, which
@@ -437,6 +565,136 @@ sources:
       SEBI's LODR Regulations 2015 (records/e-disclosure retention) are cited under 7.3.
       robots.txt readable (2026-08-25): the wildcard group is granted; only /js and /css
       are disallowed, neither of which this pipeline fetches.
+
+  # ── India: regulator-listing lanes (backend/pipeline/adapter_regulator_listing.py) ──────
+  # Each entry names a regulator's official host and WHERE on it instruments are listed, plus
+  # the URL SHAPE of a listing row's link. No instrument is named: the lane walks the listing,
+  # pre-ranks rows by title against the run's per-indicator vocabulary, reads the best rows'
+  # FULL TEXT and keeps those whose text matches an indicator's terms. `terms_from: in_dspace`
+  # reuses India Code's statutory phrases (plus each indicator's own query_terms).
+  # Feasibility probe 2026-12-19 (robots verdict -> listing type -> format):
+  #   ifsca.gov.in  robots 404 (no rules) -> JSON listing API -> text PDF          IN
+  #   rbi.org.in    robots 418 (4xx = no rules) -> server-rendered index -> HTML  IN
+  #   sebi.gov.in   robots grants * (only /js,/css) -> server-rendered -> HTML    IN
+  #   meity.gov.in  robots Allow: / -> WordPress REST (headless, /cms) -> PDF     IN
+  #   dot.gov.in    robots Allow: / -> WordPress REST, but file ids unresolvable   OUT (see below)
+  #   irdai.gov.in, pfrda.org.in  robots `Disallow: /` for *                      OUT (refused)
+  #   cert-in.org.in  robots.txt read timeout x3 (unreadable = disallowed)        OUT (unreachable)
+  #   mca.gov.in      DNS does not resolve from this network                      OUT (unreachable)
+  # Switch the whole family off with DISCOVERY_REGULATOR_LANES=false.
+  - economy: IN
+    name: India Code — Rules/Regulations under the Acts found (subordinate legislation)
+    base_url: https://indiacode.gov.in
+    adapter: in_subordinate          # must stay AFTER the in_dspace entry (reads its per-run Acts)
+    terms_from: in_dspace
+    max_acts: 8                      # follow the 8 best-scoring Acts the statute lane found
+    max_queries: 20                  # phrases, round-robin across indicators; each is asked twice:
+                                     # under the found Acts, and across the whole Rule index
+    whole_index: true
+    max_docs: 8
+    adds_docs: 8
+    unit_note: >-
+      India Code files each Rule/Regulation under its parent Act (dc.identifier.act_name), in
+      collection RULE / REGULATION, with the PDF and DSpace's extracted text as bitstreams; its
+      search index covers that text, so "this Act's Rules whose text says X" is one query.
+      robots: indiacode.gov.in is in robots.UNREACHABLE_OVERRIDE (robots.txt 502); every call
+      here is under /server/api, the scope that override's evidence documents.
+  - economy: IN
+    name: IFSCA (legal framework listing)
+    base_url: https://ifsca.gov.in
+    adapter: regulator_listing
+    language: en
+    terms_from: in_dspace
+    listings:                        # /Legal/Index/<category> pages fill their table from this API
+      - kind: json
+        url: https://ifsca.gov.in/Legal/GetLegalData
+        params: {draw: "1", start: "0", length: "100", PageNumber: "{page}", PageSize: "100",
+                 SearchText: "", EncryptedId: "ogGPf3wx5GE="}       # category: Regulations
+        pages: 2
+        items: data.LegalMasterModelList
+        title_field: Title
+        date_field: PublishDate
+        url_template: "https://ifsca.gov.in/CommonDirect/DownloadFile?id={PhotoFileID}&fileName={PhotoFileName}"
+      - kind: json
+        url: https://ifsca.gov.in/Legal/GetLegalData
+        params: {draw: "1", start: "0", length: "100", PageNumber: "{page}", PageSize: "100",
+                 SearchText: "", EncryptedId: "mizvnmwVAgs="}       # category: Guidelines
+        pages: 1
+        items: data.LegalMasterModelList
+        title_field: Title
+        date_field: PublishDate
+        url_template: "https://ifsca.gov.in/CommonDirect/DownloadFile?id={PhotoFileID}&fileName={PhotoFileName}"
+      - kind: json
+        url: https://ifsca.gov.in/Legal/GetLegalData
+        params: {draw: "1", start: "0", length: "100", PageNumber: "{page}", PageSize: "100",
+                 SearchText: "", EncryptedId: "TCce8MyOmco="}       # category: AML, CFT and KYC
+        pages: 1
+        items: data.LegalMasterModelList
+        title_field: Title
+        date_field: PublishDate
+        url_template: "https://ifsca.gov.in/CommonDirect/DownloadFile?id={PhotoFileID}&fileName={PhotoFileName}"
+      - kind: json
+        url: https://ifsca.gov.in/Legal/GetLegalData
+        params: {draw: "1", start: "0", length: "100", PageNumber: "{page}", PageSize: "100",
+                 SearchText: "", EncryptedId: "wF6kttc1JR8="}       # category: Circular
+        pages: 2
+        items: data.LegalMasterModelList
+        title_field: Title
+        date_field: PublishDate
+        url_template: "https://ifsca.gov.in/CommonDirect/DownloadFile?id={PhotoFileID}&fileName={PhotoFileName}"
+    max_screen: 40
+    max_docs: 10
+    adds_docs: 10
+    probed: "2026-12-19: GetLegalData answers JSON (Regulations 101 rows, Guidelines 10, AML 18, Circular 424); DownloadFile serves the PDF (application/octet-stream, %PDF)"
+  - economy: IN
+    name: Reserve Bank of India (Master Directions index)
+    base_url: https://www.rbi.org.in
+    adapter: regulator_listing
+    language: en
+    terms_from: in_dspace
+    listings:
+      - kind: html
+        url: https://www.rbi.org.in/Scripts/BS_ViewMasterDirections.aspx
+        link_pattern: 'BS_ViewMasDirections\.aspx\?id=\d+'
+    max_screen: 30
+    max_docs: 6
+    adds_docs: 6
+    probed: "2026-12-19: one server-rendered page, 367 Master Direction rows (detail pages are full-text HTML); robots.txt answers 418, a 4xx = no rules (RFC 9309), so no override is used"
+  - economy: IN
+    name: SEBI (Regulations listing)
+    base_url: https://www.sebi.gov.in
+    adapter: regulator_listing
+    language: en
+    terms_from: in_dspace
+    listings:
+      - kind: html
+        url: https://www.sebi.gov.in/sebiweb/home/HomeAction.do?doListing=yes&sid=1&ssid=3&smid=0
+        link_pattern: '/legal/regulations/[a-z]{3}-\d{4}/[^/?#]+\.html$'
+    max_screen: 20
+    max_docs: 4
+    adds_docs: 4
+    probed: "2026-12-19: server-rendered, ~45 current Regulations on the first page"
+  - economy: IN
+    name: MeitY (documents, WordPress REST)
+    base_url: https://www.meity.gov.in
+    adapter: regulator_listing
+    language: en
+    terms_from: in_dspace
+    listings:
+      - kind: wp
+        api_root: https://www.meity.gov.in/cms
+        collections: [documents]
+        pages: 4
+        file_fields: ["acf.file[].pdf", "acf.pdf", "acf.file[].file[]"]
+    max_screen: 25
+    max_docs: 5
+    adds_docs: 5
+    probed: "2026-12-19: Next.js front end over a WordPress REST API at /cms/wp-json (documents: 341 items, file held as a media id)"
+  # NOT CONFIGURED — Department of Telecommunications (dot.gov.in). robots `Allow: /`, and its
+  # WordPress REST index lists 1,620 documents in 85 sections (Unified License, Data Services
+  # notifications to ISPs, Security Assurance …), BUT each row's file is an id in a custom
+  # store that /wp-json/wp/v2/media does not resolve (HTTP 404 "Invalid post ID", 25 of 25
+  # tried on 2026-12-19). A lane here needs the front end's own file-resolution route first.
 
   - economy: MN
     name: Unified Legal Information System (legalinfo.mn)
@@ -580,6 +838,75 @@ sources:
     verified: false
     reachable: "2026-08-21: 403 to BOTH plain urllib and the browser lane — genuinely WAF-blocked, unlike vbpl.vn and bpk.go.id which the browser lane cleared"
     note: The gazette of record; scanned PDFs dominate, so this is the OCR-heavy lane.
+  # ── Thailand: regulator-listing lanes (backend/pipeline/adapter_regulator_listing.py) ───
+  # Same rule as India's: the regulator's host and where it lists instruments, never an
+  # instrument. Screening vocabulary = each indicator's query_terms + the Thai native terms
+  # (`language: th`). Feasibility probe 2026-12-19:
+  #   www.ncsa.or.th  robots `Disallow:` (nothing) -> React SPA whose listing is a static JSON
+  #                   file (/data/output/*.json) -> links to ratchakitcha.soc.go.th PDFs (httpx
+  #                   200, but the text layer is MOJIBAKE: broken Thai font map) and to
+  #                   drive.ncsa.or.th (robots `Disallow: /` -> dropped)                     IN
+  #   www.bot.or.th   robots grants * -> server-rendered section pages -> Thai text PDFs     IN
+  #   mdes.go.th      robots `Disallow:` (nothing) -> server-rendered /law index + sections  IN
+  #   www.pdpc.or.th  Cloudflare MANAGED challenge on every path (wp-json, sitemap) — the lane
+  #                   does not attempt challenges                                           OUT
+  #   www.nbtc.go.th / broadcast.nbtc.go.th  Cloudflare challenge / "Attention Required"     OUT
+  #   www.moph.go.th  HTTP 403 (Cloudflare)                                                  OUT
+  #   www.creditinfocommittee.or.th  Akamai "Access Denied" even for robots.txt              OUT
+  #   drive.ncsa.or.th  robots `Disallow: /`                                                 OUT (refused)
+  - economy: TH
+    name: NCSA (National Cyber Security Agency) — laws & standards listing
+    base_url: https://www.ncsa.or.th
+    adapter: regulator_listing
+    language: th
+    listings:
+      - kind: json
+        url: https://www.ncsa.or.th/data/output/standardlaw.json
+        items: "docgroup[].docitem[]"
+        title_field: doctitle
+        url_field: doclink
+      - kind: json
+        url: https://www.ncsa.or.th/data/output/standard.json
+        items: "docgroup[].docitem[]"
+        title_field: doctitle
+        url_field: doclink
+      - kind: json
+        url: https://www.ncsa.or.th/data/output/standardregular.json
+        items: "docgroup[].docitem[]"
+        title_field: doctitle
+        url_field: doclink
+    max_screen: 30
+    max_docs: 8
+    adds_docs: 8
+    probed: "2026-12-19: the site's own listing JSON answers 200 (standardlaw.json 24 KB, 67 links)"
+  - economy: TH
+    name: Bank of Thailand — payment-systems notifications & circulars
+    base_url: https://www.bot.or.th
+    adapter: regulator_listing
+    language: th
+    listings:
+      - kind: html
+        url: https://www.bot.or.th/th/our-roles/payment-systems/payment-act-oversight/Notification-and-Circulars-under-Payment-Systems-Act-BE-2560.html
+        link_pattern: '/content/dam/bot/fipcs/documents/.+\.pdf$'
+    max_screen: 25
+    max_docs: 4
+    adds_docs: 4
+    probed: "2026-12-19: server-rendered, 64 PDF links (notifications/circulars under the Payment Systems Act)"
+  - economy: TH
+    name: MDES (Ministry of Digital Economy and Society) — law index
+    base_url: https://mdes.go.th
+    adapter: regulator_listing
+    language: th
+    listings:
+      - kind: html
+        url: https://mdes.go.th/law
+        link_pattern: '/law/detail/\d+'
+        follow_pattern: 'mdes\.go\.th/law/\d+/?$'   # the index's own "see all" section pages
+        follow_max: 8
+    max_screen: 25
+    max_docs: 4
+    adds_docs: 4
+    probed: "2026-12-19: server-rendered /law index with section pages (/law/<n>) listing /law/detail/<n> rows"
   - economy: ID
     name: Database Peraturan JDIH BPK
     base_url: https://peraturan.bpk.go.id
@@ -648,6 +975,170 @@ sources:
     # elektronik" unquoted returned PPATK rules, quoted the ITE Law. The adapter is registered `enumerates_portal=True` for the matching
     # reason — it runs this whole list itself on one call, so discovery must not also call it
     # once per term (6 x 6 = 36 searches against a WAF-fronted host).
+    # PER INDICATOR (2026-12-19) — see the note on the cn_portal entry. Indonesian drafting
+    # phrases (searched quoted first, unquoted if the quote finds < 3 rows). Deliberately NOT
+    # carried over from the legacy lists below: terms that are the subject line of one
+    # instrument's title ("dokumen perusahaan", "informasi dan transaksi elektronik",
+    # "keterbukaan informasi publik", "hukum acara pidana", "penyelenggaraan sistem dan
+    # transaksi elektronik", "pelindungan data pribadi", "penyelenggara sistem elektronik
+    # lingkup privat") — they find one known law by its name, which is the hard-coded answer
+    # the rules forbid. They stay in queries_p6/queries_p7 only as the switch-off baseline.
+    # FIRST per indicator: a TOPIC word of one or two words ("data pribadi", "transaksi
+    # elektronik") — a concept broader than any one title, which is what this portal's search
+    # matches best (measured 2026-12-19: it ranks by title, ten rows per page, and the
+    # obligation phrases after them return page-1 rows that are rarely the principal measure).
+    queries_by_indicator:
+      P6-I1:
+        - sistem pembayaran
+        - data pribadi
+        - pemrosesan transaksi pembayaran domestik di dalam negeri
+        - wajib diproses di dalam negeri
+        - dilarang ditempatkan di luar wilayah Indonesia
+        - pemrosesan data di wilayah Indonesia
+      P6-I2:
+        - sistem elektronik
+        - data kesehatan              # 2026-12-19: health data is the sector the gold misses sit in
+        - rekam medis
+        - penyimpanan sistem elektronik dan data elektronik di wilayah Indonesia
+        - wajib melakukan pengelolaan, pemrosesan, dan/atau penyimpanan
+        - penyimpanan data di wilayah Indonesia
+        - data rekam medis disimpan
+        - penempatan data elektronik
+      P6-I3:
+        - teknologi informasi
+        - sistem elektronik
+        - pusat data di wilayah Indonesia
+        - pusat pemulihan bencana
+        - menempatkan sistem elektronik pada pusat data
+        - pusat data
+      P6-I4:
+        - data pribadi
+        - transaksi elektronik
+        # 2026-12-19: the P6-I2 regression (ON 1/4 vs OFF 2/4). OFF found the Health Law
+        # (UU 17/2023) only through the legacy title-term "pelindungan data pribadi" — BPK
+        # matches body/abstract text, and that Act's data chapter uses the phrase. ON dropped
+        # the title-term and nothing in pillar 6 replaced it. This processing concept (already a
+        # P7-I1 term) reaches the same Act on its own: measured, "pemrosesan data pribadi"
+        # returns UU 17/2023 on page 1.
+        - pemrosesan data pribadi
+        - transfer data pribadi ke luar negeri
+        - transfer data pribadi ke luar wilayah hukum Negara Republik Indonesia
+        - tingkat pelindungan data pribadi yang setara
+        - pengiriman data pribadi ke luar negeri
+        - penyimpanan data di luar wilayah Indonesia
+      P7-I1:
+        - data pribadi
+        - sistem elektronik
+        - pemrosesan data pribadi
+        - pengendali data pribadi
+        - subjek data pribadi
+        - persetujuan pemilik data pribadi
+        - kerahasiaan data pribadi
+      P7-I2:
+        - transaksi elektronik
+        - siber
+        - keamanan siber
+        - insiden siber
+        - keamanan informasi
+        - infrastruktur informasi vital
+        - persandian
+      P7-I3:
+        - penyimpanan dokumen
+        - transaksi elektronik
+        - wajib disimpan selama 10 (sepuluh) tahun
+        - jangka waktu penyimpanan dokumen
+        - retensi arsip
+        - paling singkat 5 (lima) tahun
+        - wajib menyimpan catatan
+      P7-I4:
+        - data pribadi
+        - pejabat pelindungan data pribadi
+        - penilaian dampak pelindungan data pribadi
+        - wajib menunjuk pejabat
+        - penilaian risiko pelindungan data
+      P7-I5:
+        - intelijen
+        - transaksi elektronik
+        - aparat penegak hukum
+        - kepentingan penegakan hukum
+        - penyadapan
+        - penggalian informasi
+        - permintaan penyidik
+    # SEARCH DEPTH (2026-12-19; adapter_indonesia.search_id_bpk "DEPTH"). Three parts, each with
+    # its own switch in backend/config.py so the paper can ablate them, and all three inert when
+    # DISCOVERY_PER_INDICATOR=false (the legacy run reads page 1, no type filter, old weights).
+    #   search_depth  (DISCOVERY_SEARCH_DEPTH)  pages 2..`pages` of each indicator's first
+    #                 `max_rank` terms (its topic words); a walk stops at the first page that is
+    #                 not full or brings nothing new. Live 2026-09-08 and 2026-12-19: p=2 returns
+    #                 ten MORE rows with no overlap.
+    #   type_passes   (DISCOVERY_TYPE_PASSES)   the same topic terms again, restricted by the
+    #                 search form's own `jenis` multi-select (instrument type). IDs read off the
+    #                 live form 2026-12-19 — not guessed: 78 Peraturan Bank Indonesia, 79 Surat
+    #                 Edaran BI, 80 Peraturan OJK, 212 Surat Edaran OJK, 10 PP, 11 Perpres, 15
+    #                 Peraturan Kementerian, 106 Permen Kominfo, 278 Permen Komdigi, 182 Permen
+    #                 Kesehatan, 42 Permen Keuangan, 54 Peraturan BSSN, 40 Permen Dalam Negeri.
+    #                 Measured: "teknologi informasi" unfiltered is statutes and regional rules;
+    #                 with jenis=80 row 1 is OJK's rule on IT in commercial banks. The parent
+    #                 categories (6 "Pusat", 14 "Kementerian / Lembaga") return NOTHING when used
+    #                 as a filter, so the groups list leaf types. The ministries are the sectors
+    #                 where data rules sit (communications, health, finance, home affairs) plus
+    #                 the generic ministerial type; this is a choice of SECTOR, not of a law.
+    #   type_weights  (DISCOVERY_TYPE_WEIGHTS)  replaces _TYPE_WEIGHT, matched on the TYPE half
+    #                 of the title only. Why: the legacy table never matched an OJK rule at all
+    #                 (its needle "peraturan ojk" is not how BPK labels them — "Peraturan Otoritas
+    #                 Jasa Keuangan"), so every POJK took the 0.35 default, below a regional
+    #                 Perbup's neighbours; and two-thirds of this economy's gold are subordinate
+    #                 national instruments, so national regulators sit one step below Perpres
+    #                 rather than 0.25-0.40 below it. Regional instruments stay at the bottom.
+    search_depth:
+      pages: 3
+      max_rank: 2
+    type_passes:
+      max_rank: 2
+      pages: 1
+      groups:
+        - label: financial regulators
+          jenis: [78, 79, 80, 212]
+        - label: government and presidential regulations
+          jenis: [10, 11]
+        - label: ministerial and agency regulations
+          jenis: [15, 106, 278, 182, 42, 54, 40]
+    type_weights:
+      - undang-undang: 0.95
+      - perpu: 0.90
+      - peraturan pemerintah: 0.85
+      - peraturan presiden: 0.80
+      - peraturan otoritas jasa keuangan: 0.75
+      - peraturan ojk: 0.75
+      - peraturan bank indonesia: 0.75
+      - peraturan menteri: 0.75
+      - peraturan badan: 0.75
+      - surat edaran otoritas jasa keuangan: 0.65
+      - surat edaran bank indonesia: 0.65
+      - keputusan presiden: 0.45
+      - peraturan daerah: 0.15
+      - peraturan bupati: 0.15
+      - peraturan walikota: 0.15
+      - peraturan wali kota: 0.15
+      - peraturan gubernur: 0.20
+      - kabupaten: 0.15
+      - provinsi: 0.20
+    # Ranking corrections on top of type_weights (same switch; adapter_indonesia._rerank):
+    # POSITION — a row BPK itself lists near the top for a term ranks up (BPK reads the
+    # abstract, our score only the title); ISSUER — one issuer's rows past its first five rank
+    # down a step each (17 cyber-agency staff/training rules filled a 22-slot P7 budget).
+    # Swept 2026-12-19 on cached responses (gold pairs P6 22/40/80 | P7 22/40/80):
+    #   none 9/14/18 | 15/22/22 · agreement 0.02 10/14/18 | 15/22/22 ·
+    #   position 0.10 + issuer 5/0.01 (shipped) 14/16/18 | 20/21/22.
+    # The agreement bonus is OFF (0): it lifted multi-term central-bank circulars over the
+    # panel's own POJK/PBI answers at budget 40.
+    ranking:
+      position_bonus: 0.10
+      position_span: 10
+      agreement_bonus: 0
+      agreement_cap: 0
+      issuer_free: 5
+      issuer_decay: 0.01
     queries_p6:
       - pelindungan data pribadi
       - penyelenggaraan sistem dan transaksi elektronik
@@ -770,6 +1261,55 @@ sources:
     # инфраструктуры" 187-ФЗ at 1, "оперативно-розыскной деятельности" 144-ФЗ at 1.
     # Topic words, not law names: each term returns the topic's whole family of instruments,
     # and the ranking — not this list — decides which of them is the principal.
+    # PER INDICATOR (2026-12-19) — see the note on the cn_portal entry. This portal searches
+    # instrument NAMES (`a1`), so a term here is a CONCEPT as names phrase it (genitive topic
+    # words), never a whole title ("О связи"), a number or an abbreviation. The legacy
+    # queries_p6/queries_p7 lists below are the switch-off baseline.
+    queries_by_indicator:
+      P6-I1:
+        - трансграничной передачи
+        - национальной платежной системы
+        - обработки персональных данных
+        - локализации
+      P6-I2:
+        - персональных данных
+        - информационных технологиях
+        - баз данных
+        - хранения информации
+        - связи
+      P6-I3:
+        - центров обработки данных
+        - сетей связи
+        - информационной инфраструктуры
+      P6-I4:
+        - трансграничной передачи персональных данных
+        - иностранных государств
+        - адекватной защиты
+      P7-I1:
+        - персональных данных
+        - банковской деятельности
+        - охраны здоровья граждан
+        - защиты прав субъектов персональных данных
+        - рекламе
+      P7-I2:
+        - критической информационной инфраструктуры
+        - защите информации
+        - информационной безопасности
+        - компьютерных атак
+      P7-I3:
+        - хранения информации
+        - сроков хранения
+        - связи
+        - информационных технологиях
+      P7-I4:
+        - обработки персональных данных
+        - оценки вреда
+        - ответственного за организацию обработки
+      P7-I5:
+        - оперативно-розыскной деятельности
+        - внешней разведки
+        - противодействии терроризму
+        - связи
     queries_p6:
       - персональных данных
       - трансграничной передачи персональных данных

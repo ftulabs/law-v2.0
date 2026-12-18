@@ -1,0 +1,1074 @@
+"""A regulator's OWN publication listing, walked and screened by FULL TEXT.
+
+WHY THIS LANE EXISTS. Measured 2026-12-19 on the benchmark dev split (pillars 6-7): the
+largest loss is laws never discovered, and for India and Thailand what is missing is almost
+entirely NOT statutes. It is instruments a REGULATOR publishes on its own site — an IFSC
+authority's regulations, a central bank's master directions, a securities regulator's
+regulations, a telecom department's licence documents, a cyber-security committee's
+notifications. No statute portal carries them, and no lane reached them.
+
+WHAT IS CONFIGURED, AND WHAT IS NOT. Each `regulator_listing` source in data/sources.yaml names
+background knowledge only: the regulator's official host and WHERE ON IT instruments are listed
+(a server-rendered index page and its pagination rule, a JSON listing endpoint, a WordPress
+REST collection), plus the URL SHAPE of a listing row's link. Never an instrument's URL, title,
+number or abbreviation. Which documents come out is decided here, the way `cn_gazette` decides:
+
+  1. WALK the listing, bounded (`pages`, `max_rows`), newest first where the site orders so;
+     an optional date floor (`min_year`) drops rows older than it.
+  2. PRE-RANK each row by its TITLE against the run's per-indicator vocabulary (the source's
+     own `queries_by_indicator:` or `terms_from:` another source's, plus every indicator's
+     `query_terms` and native-language terms) and the instrument's KIND (a regulation or a
+     direction above a press release, a tender, a recruitment notice).
+  3. SCREEN the best `max_screen` rows by their FULL TEXT: a row is kept when some passage of
+     its text satisfies one of an indicator's terms. A row whose text is unreadable (an image
+     PDF, a broken font map — Thailand's gazette PDFs extract as mojibake) falls back to its
+     title, and the log says so.
+  4. RETURN the best `max_docs`, each ATTRIBUTED to the indicator(s) and term(s) that matched
+     (`found_by_indicators` / `found_by_terms`). The lane declares `adds_docs:` so these come
+     with their own slots instead of competing with the statute lane's title-ranked ones.
+
+Screen results are cached on disk by URL (a published instrument does not change), so a warm
+run fetches the listing pages and only what is new. The text itself is not cached here — a
+fetched body is handed to the fetch stage's cache (`fetch.seed_cache`) so it is not downloaded
+twice, and every kept document is still extracted and graded like any other.
+
+`in_subordinate` (below) is the India Code variant: Rules and Regulations India Code files
+under a parent Act, followed for the Acts the statute lane (`in_dspace`) found in this run and
+screened by India Code's own full-text index.
+
+OFF SWITCH: `settings.discovery_regulator_lanes` (env DISCOVERY_REGULATOR_LANES=false) turns
+the whole family off; each lane then returns nothing and says so once.
+
+ROBOTS. Every request goes through `portal.portal_get` (robots.txt honoured, refusals logged).
+A row whose document URL robots.txt forbids is dropped before ranking — it could never be
+fetched — and counted in the log.
+"""
+from __future__ import annotations
+
+import hashlib
+import html as _html
+import json
+import re
+import time
+import urllib.parse
+from dataclasses import dataclass, field
+from typing import Callable, Iterable, Sequence
+
+from ..config import settings
+from ..schemas import DiscoveredDoc, DocFormat, Economy
+from . import portal
+
+Log = Callable[[str], None]
+TAG = "[discovery] regulator_listing"
+
+#: Bump when the screening rule changes: every cached screen is redone.
+SCREEN_VERSION = 2
+_CACHE_FILE = "screen.json"
+
+# ─────────────────────────── defaults (each overridable per source) ───────────────────────────
+_DEFAULT_PAGES = 5            # listing pages walked per listing spec
+_DEFAULT_MAX_ROWS = 600       # rows kept from one source's listings
+_DEFAULT_MAX_SCREEN = 25      # rows whose full text is read per call
+_DEFAULT_MAX_DOCS = 6         # documents returned per source
+_DEFAULT_MIN_INTERVAL = 1.0   # seconds between two requests to one regulator
+_DEFAULT_BUDGET_S = 300.0     # wall clock for one call (listing + screening)
+_MAX_PDF_PAGES = 60           # pages of a PDF read for screening
+_WINDOW = 600                 # passage window (characters) for term matching
+_STEP = 300
+
+
+def enabled() -> bool:
+    return bool(getattr(settings, "discovery_regulator_lanes", True))
+
+
+# ─────────────────────────── rows ───────────────────────────
+@dataclass
+class Row:
+    """One entry of a regulator's listing."""
+    url: str
+    title: str
+    date: str | None = None
+    media_id: int | None = None          # WordPress: the file is a media item, resolved late
+    extra: dict = field(default_factory=dict)
+
+
+_WS = re.compile(r"\s+")
+
+
+def _clean(text: str) -> str:
+    return _WS.sub(" ", _html.unescape(re.sub(r"<[^>]+>", " ", text or ""))).strip()
+
+
+_DATE_RES = (
+    re.compile(r"\b(\d{1,2})[/.-](\d{1,2})[/.-]((?:19|20)\d{2})\b"),                 # 18/09/2026
+    re.compile(r"\b((?:19|20)\d{2})-(\d{2})-(\d{2})"),                                # 2026-09-18
+    re.compile(r"\b(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\.?\s+\d{1,2},?\s+"
+               r"((?:19|20)\d{2})\b", re.I),                                          # Jul 03, 2018
+)
+_THAI_YEAR = re.compile(r"(?:พ\.ศ\.|พ\.ศ)\s*([๐-๙0-9]{4})")
+_THAI_DIGITS = str.maketrans("๐๑๒๓๔๕๖๗๘๙", "0123456789")
+
+
+def year_of(text: str) -> int | None:
+    """The year a row's date or title states, Gregorian. A Thai Buddhist-era year (พ.ศ. 2567)
+    is converted (−543). None when nothing reads as a date."""
+    t = text or ""
+    m = _DATE_RES[1].search(t)
+    if m:
+        return int(m.group(1))
+    m = _DATE_RES[0].search(t)
+    if m:
+        return int(m.group(3))
+    m = _DATE_RES[2].search(t)
+    if m:
+        return int(m.group(1))
+    m = _THAI_YEAR.search(t)
+    if m:
+        y = int(m.group(1).translate(_THAI_DIGITS))
+        return y - 543 if y > 2400 else y
+    return None
+
+
+# ─────────────────────────── listing parsers (pure; unit-tested on fixtures) ───────────────────
+def parse_html_listing(html: str, page_url: str, link_pattern: str,
+                       title_from: str = "anchor") -> list[Row]:
+    """Rows of a server-rendered listing: every link whose absolute URL matches
+    `link_pattern` (a URL SHAPE, e.g. a detail-page route or a document path).
+
+    The title is the anchor's text; when that is too short to be a name (an icon, "PDF",
+    "View"), or `title_from: row`, it is the text of the enclosing table row / list item.
+    """
+    from bs4 import BeautifulSoup
+    rx = re.compile(link_pattern, re.I)
+    soup = BeautifulSoup(html or "", "html.parser")
+    out: list[Row] = []
+    seen: set[str] = set()
+    for a in soup.find_all("a", href=True):
+        href = (a.get("href") or "").strip()
+        if not href or href.startswith(("javascript:", "mailto:", "#")):
+            continue
+        url = urllib.parse.urljoin(page_url, href)
+        if not rx.search(url) or url in seen:
+            continue
+        anchor = _clean(a.get_text(" "))
+        row_el = a.find_parent(["tr", "li"]) or a.parent
+        row_text = _clean(row_el.get_text(" ")) if row_el is not None else anchor
+        title = anchor
+        if title_from == "row" or len(anchor) < 12:
+            title = row_text or anchor
+        if not title:
+            continue
+        seen.add(url)
+        date = None
+        for rx_d in _DATE_RES:
+            m = rx_d.search(row_text)
+            if m:
+                date = m.group(0)
+                break
+        out.append(Row(url=url, title=title[:400], date=date))
+    return out
+
+
+def follow_links(html: str, page_url: str, follow_pattern: str) -> list[str]:
+    """Sub-listing pages (a category's "see all" page) linked from a listing page."""
+    rx = re.compile(follow_pattern, re.I)
+    host = urllib.parse.urlsplit(page_url).netloc.lower()
+    out: list[str] = []
+    for href in re.findall(r"""href\s*=\s*["']?([^"'\s>]+)""", html or "", re.I):
+        url = urllib.parse.urljoin(page_url, _html.unescape(href))
+        # Same host only: a validator link carrying the page's URL in its query string
+        # (validator.w3.org/check?uri=…/law/117) matches the pattern but is not a listing.
+        if urllib.parse.urlsplit(url).netloc.lower() != host:
+            continue
+        if rx.search(url) and url not in out:
+            out.append(url)
+    return out
+
+
+def _walk(obj, path: str):
+    """Values at a dotted path; a segment ending in `[]` flattens a list
+    ("docgroup[].docitem[]" walks every docitem of every docgroup)."""
+    cur = [obj]
+    for seg in [s for s in (path or "").split(".") if s]:
+        flat = seg.endswith("[]")
+        key = seg[:-2] if flat else seg
+        nxt = []
+        for c in cur:
+            v = c.get(key) if isinstance(c, dict) else None
+            if v is None:
+                continue
+            if flat and isinstance(v, list):
+                nxt.extend(v)
+            else:
+                nxt.append(v)
+        cur = nxt
+    return cur
+
+
+def _field(item: dict, path: str):
+    got = _walk(item, path)
+    return got[0] if got else None
+
+
+class _SafeDict(dict):
+    def __missing__(self, key):
+        return ""
+
+
+def parse_json_listing(data, spec: dict, base_url: str) -> list[Row]:
+    """Rows of a JSON listing: `items` (dotted path to the row list), `title_field`, and either
+    `url_field` (a path holding the link) or `url_template` (built from the row's own fields,
+    e.g. "/Download?id={FileID}")."""
+    out: list[Row] = []
+    items = _walk(data, spec.get("items", ""))
+    if len(items) == 1 and isinstance(items[0], list):
+        items = items[0]
+    for it in items:
+        if not isinstance(it, dict):
+            continue
+        title = _clean(str(_field(it, spec.get("title_field", "title")) or ""))
+        if spec.get("url_template"):
+            flat = _SafeDict({k: (urllib.parse.quote(str(v), safe="") if spec.get("quote_fields")
+                                  else str(v)) for k, v in it.items()
+                              if isinstance(v, (str, int, float))})
+            url = spec["url_template"].format_map(flat)
+        else:
+            url = str(_field(it, spec.get("url_field", "url")) or "")
+        if not (title and url):
+            continue
+        url = urllib.parse.urljoin(base_url, url)
+        date = _field(it, spec["date_field"]) if spec.get("date_field") else None
+        out.append(Row(url=url, title=title[:400], date=str(date) if date else None))
+    return out
+
+
+def parse_wp_items(items: list, spec: dict, base_url: str) -> list[Row]:
+    """Rows of a WordPress REST collection page. The document is either linked from the item's
+    content (a same-host PDF/Word href) or held as a MEDIA id in a custom field
+    (`file_fields`, e.g. ["acf.pdf", "acf.file[].pdf"]) and resolved only for rows screened."""
+    out: list[Row] = []
+    host = urllib.parse.urlsplit(base_url).netloc.lower()
+    for it in items or []:
+        if not isinstance(it, dict):
+            continue
+        title = _clean(str(_field(it, "acf.title") or "")) or \
+            _clean(str((it.get("title") or {}).get("rendered") or ""))
+        if not title:
+            continue
+        date = str(it.get("date") or "") or None
+        media = None
+        for path in spec.get("file_fields") or []:
+            for v in _walk(it, path):
+                if isinstance(v, list):
+                    v = v[0] if v else None
+                if isinstance(v, int) or (isinstance(v, str) and v.isdigit()):
+                    media = int(v)
+                    break
+            if media:
+                break
+        url = None
+        body = ((it.get("content") or {}).get("rendered") or "")
+        for href in re.findall(r'href="([^"\s]+)"', body):
+            u = urllib.parse.urljoin(base_url, _html.unescape(href))
+            if re.search(r"\.(pdf|docx?)(?:$|[?#])", u, re.I) and \
+                    urllib.parse.urlsplit(u).netloc.lower().endswith(host.removeprefix("www.")):
+                url = u
+                break
+        if url is None and media is None:
+            continue
+        out.append(Row(url=url or f"wp-media:{media}", title=title[:400], date=date,
+                       media_id=media))
+    return out
+
+
+# ─────────────────────────── vocabulary ───────────────────────────
+@dataclass(frozen=True)
+class IndTerm:
+    indicator: str
+    text: str
+
+
+def _src_by_adapter(name: str) -> dict:
+    from .discovery import load_sources
+    return next((s for s in load_sources() if s.get("adapter") == name), {})
+
+
+def indicator_terms(src: dict, indicators: Sequence, *, economy: str | None = None,
+                    all_pillars: bool = True) -> list[IndTerm]:
+    """Every (indicator, term) pair this source screens with.
+
+    Order per indicator: the source's own `queries_by_indicator:` (or `terms_from:` another
+    source's — India's regulators reuse India Code's statutory phrases), picked through
+    `per_indicator.pick_terms` so the switch semantics hold; then the indicator's English
+    `query_terms`; then its native-language terms (`language:`). Screening always runs against
+    pillars 6 AND 7 (`all_pillars`) so one cached screen serves both pillar runs; the CALLER
+    keeps only the run's indicators.
+    """
+    from ..rdtii import get_indicators
+    from ..rdtii.query_terms_i18n import NATIVE_QUERY_TERMS
+    from . import per_indicator as PI
+    inds = list(indicators)
+    if all_pillars:
+        have = {getattr(i, "indicator_id", i) for i in inds}
+        inds += [i for p in (6, 7) for i in get_indicators(p) if i.indicator_id not in have]
+    qsrc = src
+    if not src.get("queries_by_indicator") and src.get("terms_from"):
+        qsrc = _src_by_adapter(src["terms_from"]) or src
+    out: list[IndTerm] = []
+    seen: set[tuple[str, str]] = set()
+
+    def _add(ind_id: str, text: str) -> None:
+        t = " ".join(str(text or "").split())
+        k = (ind_id, t.casefold())
+        if t and k not in seen:
+            seen.add(k)
+            out.append(IndTerm(ind_id, t))
+
+    if qsrc.get("queries_by_indicator"):
+        for term in PI.pick_terms(qsrc, inds, per_indicator=True):
+            for i in term.indicators:
+                _add(i, term.text)
+    lang = (src.get("language") or "").lower()
+    native = NATIVE_QUERY_TERMS.get(lang, {}) if lang and lang != "en" else {}
+    for ind in inds:
+        iid = getattr(ind, "indicator_id", str(ind))
+        for t in getattr(ind, "query_terms", []) or []:
+            _add(iid, t)
+        for t in native.get(iid, []):
+            _add(iid, t)
+    return out
+
+
+def terms_key(terms: Iterable[IndTerm]) -> str:
+    blob = "\n".join(sorted(f"{t.indicator}\t{t.text}" for t in terms))
+    return hashlib.sha1(blob.encode("utf-8")).hexdigest()[:12]
+
+
+# ─────────────────────────── term matching (pure) ───────────────────────────
+_OP = re.compile(r"\s+(AND|OR)\s+")
+
+
+def compile_term(text: str) -> list[list[str]]:
+    """A term as AND-clauses of OR-alternatives, lower-cased: '"monitor" OR "decrypt" AND
+    "information"' -> [["monitor", "decrypt"], ["information"]]. A plain phrase is one clause
+    of one alternative. Left-to-right, AND binding looser than OR — the way the India Code
+    phrases in sources.yaml read."""
+    parts = _OP.split(" ".join((text or "").split()))
+    clauses: list[list[str]] = [[]]
+    op = "AND"
+    for i, p in enumerate(parts):
+        if i % 2 == 1:
+            op = p
+            continue
+        alt = p.strip().strip('"“”').strip().casefold()
+        if not alt:
+            continue
+        if op == "OR" and clauses[-1]:
+            clauses[-1].append(alt)
+        else:
+            if clauses[-1]:
+                clauses.append([])
+            clauses[-1].append(alt)
+    return [c for c in clauses if c]
+
+
+def term_in(compiled: list[list[str]], passage_lower: str) -> bool:
+    return bool(compiled) and all(any(a in passage_lower for a in clause) for clause in compiled)
+
+
+def passages(text: str, window: int = _WINDOW, step: int = _STEP) -> list[str]:
+    """Overlapping fixed-size windows over whitespace-normalised text, lower-cased. Script-
+    agnostic on purpose: Thai has no sentence punctuation, and a PDF's text layer breaks lines
+    mid-sentence, so neither sentence nor line splitting is safe across the economies."""
+    t = " ".join((text or "").split()).casefold()
+    if len(t) <= window:
+        return [t] if t else []
+    return [t[i:i + window] for i in range(0, max(1, len(t) - step), step)]
+
+
+def screen_text(text: str, terms: Sequence[IndTerm]) -> dict[str, dict[str, int]]:
+    """{indicator: {term: passages matched}} — only terms that matched at least once."""
+    ps = passages(text)
+    out: dict[str, dict[str, int]] = {}
+    for t in terms:
+        c = compile_term(t.text)
+        n = sum(1 for p in ps if term_in(c, p))
+        if n:
+            out.setdefault(t.indicator, {})[t.text] = n
+    return out
+
+
+def screen_title(title: str, terms: Sequence[IndTerm]) -> dict[str, dict[str, int]]:
+    low = " ".join((title or "").split()).casefold()
+    out: dict[str, dict[str, int]] = {}
+    for t in terms:
+        if term_in(compile_term(t.text), low):
+            out.setdefault(t.indicator, {})[t.text] = 1
+    return out
+
+
+_THAI = re.compile(r"[\u0E00-\u0E7F]")
+_LATIN = re.compile(r"[A-Za-z]")
+
+
+def readable(text: str, language: str | None) -> bool:
+    """Is this a text layer one can screen? Not: too short, or (for a Thai source) a text layer
+    whose characters are not Thai — the mojibake a broken PDF font map produces."""
+    t = "".join((text or "").split())
+    if len(t) < 300:
+        return False
+    if (language or "").lower() == "th":
+        return len(_THAI.findall(t)) / len(t) >= 0.30
+    return len(_LATIN.findall(t)) / len(t) >= 0.40
+
+
+# ─────────────────────────── title pre-rank (pure) ───────────────────────────
+_KIND_BINDING = re.compile(
+    r"\b(regulations?|rules|directions?|master direction|notifications?|orders?|circulars?|"
+    r"guidelines?|licen[cs]e|code of practice|standards?|handbook|policy|act)\b|"
+    r"ประกาศ|ระเบียบ|ข้อบังคับ|กฎกระทรวง|หลักเกณฑ์|มาตรฐาน", re.I)
+_KIND_NOISE = re.compile(
+    r"\b(press release|tender|recruitment|vacanc|corrigendum|result|walk[- ]in|seminar|"
+    r"webinar|workshop|holiday|annual report|newsletter|speech|quiz|award|photo|video|"
+    r"advertisement|empanelment|auction of|e-?auction|minutes of|conference|hosts|"
+    r"inaugurat\w*|launch(?:es|ed)?|felicitat\w*)\b|"
+    r"ประกวดราคา|จัดซื้อ|จัดจ้าง|รับสมัคร|ขายทอดตลาด|ราคากลาง|ผู้ชนะ|ข่าว|รับฟังความคิดเห็น|"
+    r"รายงานการประเมินผล|^\s*(?:\d+[.)]\s*)?ร่าง|สรุปสาระ|ประกาศรายชื่อ", re.I)
+
+
+def is_noise(title: str) -> bool:
+    """A listing row that is not an instrument at all — a press release, a tender, a vacancy,
+    a public-consultation notice, an evaluation report. Dropped before screening."""
+    return bool(_KIND_NOISE.search(title or ""))
+
+
+def _title_words(terms: Sequence[IndTerm]) -> dict[str, set[str]]:
+    out: dict[str, set[str]] = {}
+    for t in terms:
+        for clause in compile_term(t.text):
+            for alt in clause:
+                if _THAI.search(alt):
+                    out.setdefault(t.indicator, set()).add(alt)
+                else:
+                    out.setdefault(t.indicator, set()).update(
+                        w for w in re.findall(r"[a-z][a-z\-]{3,}", alt))
+    return out
+
+
+def prerank(rows: Sequence[Row], terms: Sequence[IndTerm], run_inds: Sequence[str],
+            economy: str | None = None, indicators=None) -> list[tuple[float, Row]]:
+    """Rows best-first by what their TITLE says. Pure.
+
+    title vocabulary (per indicator, best of the run's indicators)  0.55
+    `portal.title_relevance` name fragments                         0.25
+    instrument kind (+binding / −noise)                             0.20
+    recency breaks ties (the listing's own newest-first order is kept by a stable sort).
+    """
+    words = _title_words([t for t in terms if t.indicator in set(run_inds)])
+    scored: list[tuple[float, Row]] = []
+    for r in rows:
+        low = (r.title or "").casefold()
+        voc = 0.0
+        for ind in run_inds:
+            ws = words.get(ind) or set()
+            if not ws:
+                continue
+            hits = sum(1 for w in ws if w in low)
+            voc = max(voc, min(1.0, hits / 3.0))
+        try:
+            name = portal.title_relevance(r.title, indicators or [], economy=economy)
+        except Exception:                      # noqa: BLE001 — a ranking signal, never fatal
+            name = 0.0
+        kind = 0.5
+        if _KIND_BINDING.search(r.title or ""):
+            kind = 1.0
+        if _KIND_NOISE.search(r.title or ""):
+            kind = 0.0
+        scored.append((round(0.55 * voc + 0.25 * name + 0.20 * kind, 4), r))
+    scored.sort(key=lambda s: -s[0])
+    return diversify(scored, key=lambda s: s[1].title)
+
+
+_TITLE_TOKEN = re.compile(r"[^\W\d_]{3,}", re.U)
+
+
+def _title_tokens(title: str) -> frozenset[str]:
+    low = (title or "").casefold()
+    toks = set(_TITLE_TOKEN.findall(low))
+    if len(toks) < 4:                          # no-space scripts: character bigrams instead
+        compact = re.sub(r"\s+", "", low)
+        toks |= {compact[i:i + 2] for i in range(len(compact) - 1)}
+    return frozenset(toks)
+
+
+def near_duplicate(a: str, b: str, threshold: float = 0.7) -> bool:
+    """Two listing titles that are one instrument issued per entity type (a regulator that
+    re-issues one direction for commercial banks, payments banks, small finance banks …), or
+    one instrument and its consolidated update. Token-set Jaccard. Pure."""
+    ta, tb = _title_tokens(a), _title_tokens(b)
+    if not ta or not tb:
+        return False
+    return len(ta & tb) / len(ta | tb) >= threshold
+
+
+def diversify(items, key, threshold: float = 0.7):
+    """Stable reorder: an item whose title near-duplicates an EARLIER item's moves behind every
+    distinct one, so a screening or document budget covers instrument families, not one
+    family's per-entity copies. Nothing is dropped. Pure."""
+    firsts, later, seen = [], [], []
+    for it in items:
+        t = key(it)
+        if any(near_duplicate(t, s, threshold) for s in seen):
+            later.append(it)
+        else:
+            seen.append(t)
+            firsts.append(it)
+    return firsts + later
+
+
+# ─────────────────────────── cache ───────────────────────────
+def _cache_dir():
+    d = settings.cache_path / "regulator_listing"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def _load() -> dict:
+    try:
+        return json.loads((_cache_dir() / _CACHE_FILE).read_text(encoding="utf-8"))
+    except Exception:                          # noqa: BLE001 — absent/corrupt cache = cold run
+        return {}
+
+
+def _save(data: dict) -> None:
+    p = _cache_dir() / _CACHE_FILE
+    tmp = p.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+    tmp.replace(p)
+
+
+# ─────────────────────────── fetching ───────────────────────────
+class _Pacer:
+    """One request at a time to a regulator, `interval` seconds after the previous one ended
+    (the same rule `cn_gazette` follows). Memoised pages skip the pause."""
+
+    def __init__(self, interval: float):
+        self.interval = interval
+        self._done: float | None = None
+
+    def get(self, client, url: str, log: Log, **kw):
+        # Query parameters go INTO the URL: then a page is one string everywhere it is keyed
+        # (portal's memo, the screen cache, a metering wrapper) — a `params=` dict is not.
+        params = kw.pop("params", None)
+        if params:
+            sep = "&" if urllib.parse.urlsplit(url).query else "?"
+            url = url + sep + urllib.parse.urlencode(params)
+            kw.setdefault("memo", True)
+        if self._done is not None and not (portal.memoized(url) and kw.get("memo")):
+            wait = self.interval - (time.monotonic() - self._done)
+            if wait > 0:
+                time.sleep(wait)
+        try:
+            return portal.portal_get(client, url, log, **kw)
+        finally:
+            self._done = time.monotonic()
+
+
+def _is_pdf(resp) -> bool:
+    ct = (resp.headers.get("content-type") or "").lower()
+    return "pdf" in ct or resp.content[:5] == b"%PDF-"
+
+
+def _pdf_text(data: bytes) -> str:
+    try:
+        import fitz
+        doc = fitz.open(stream=data, filetype="pdf")
+        return "\n".join(doc[i].get_text() for i in range(min(doc.page_count, _MAX_PDF_PAGES)))
+    except Exception:                          # noqa: BLE001 — unreadable = screened by title
+        return ""
+
+
+def _html_text(body: str) -> str:
+    try:
+        from .ocr import _html_to_text      # the SAME text the extraction stage will read
+        return _html_to_text(body)
+    except Exception:                          # noqa: BLE001
+        return _clean(body)
+
+
+_EMBED_RE = re.compile(r"""<(?:iframe|embed|object)[^>]+(?:src|data)\s*=\s*["']([^"']+)["']""",
+                       re.I)
+_DOCFILE_RE = re.compile(r"\.(pdf|docx?)(?:$|[?#&])", re.I)
+
+
+def embedded_document(html: str, page_url: str) -> str | None:
+    """The document a detail page SHOWS rather than contains: an <iframe>/<embed>/<object>
+    whose source is a PDF, or a PDF viewer whose `file=` parameter names one (SEBI's
+    regulation pages are an iframe around `/web/?file=<pdf>`). Same registrable host only.
+    Pure."""
+    host = urllib.parse.urlsplit(page_url).netloc.lower().removeprefix("www.")
+    for src in _EMBED_RE.findall(html or ""):
+        src = _html.unescape(src)
+        q = urllib.parse.parse_qs(urllib.parse.urlsplit(src).query)
+        cand = (q.get("file") or [None])[0] or src
+        url = urllib.parse.urljoin(page_url, cand)
+        if _DOCFILE_RE.search(url) and \
+                urllib.parse.urlsplit(url).netloc.lower().removeprefix("www.").endswith(host):
+            return url
+    return None
+
+
+def _json(resp):
+    """The response body as JSON, read from its bytes — not `resp.json()`, which only an httpx
+    Response has (a memoised or metered response is a plain record of status/headers/body)."""
+    import json
+    body = getattr(resp, "content", None) or (getattr(resp, "text", "") or "").encode("utf-8")
+    return json.loads(body.decode("utf-8-sig") if isinstance(body, bytes) else body)
+
+
+def _seed(url: str, resp, log: Log) -> None:
+    """Hand the body to the fetch stage's cache so a kept document is not downloaded twice."""
+    try:
+        from .fetch import seed_cache
+        seed_cache(url, resp.content, "application/pdf" if _is_pdf(resp) else "text/html",
+                   log=lambda _m: None)
+    except Exception as exc:                   # noqa: BLE001 — discovery still stands
+        log(f"{TAG}: could not seed {url[:80]} ({type(exc).__name__})")
+
+
+# ─────────────────────────── the walk ───────────────────────────
+def _page_urls(spec: dict) -> list[str]:
+    url = spec["url"]
+    if "{page}" not in url:
+        return [url]
+    start = int(spec.get("start_page", 1))
+    return [url.replace("{page}", str(p)) for p in range(start, start + int(spec.get("pages")
+                                                                          or _DEFAULT_PAGES))]
+
+
+def walk_listing(client, spec: dict, base_url: str, pacer: _Pacer, log: Log,
+                 out_of_time: Callable[[], bool]) -> tuple[list[Row], int]:
+    """(rows, requests) for one listing spec, bounded by `pages`. Stops early on a page that
+    adds nothing new (the end of a listing, or a site that ignores its page parameter)."""
+    kind = spec.get("kind", "html")
+    rows: list[Row] = []
+    seen: set[str] = set()
+    n = 0
+
+    def _take(new: list[Row]) -> int:
+        added = 0
+        for r in new:
+            if r.url not in seen:
+                seen.add(r.url)
+                rows.append(r)
+                added += 1
+        return added
+
+    if kind == "html":
+        queue = _page_urls(spec)
+        followed = 0
+        while queue and not out_of_time():
+            u = queue.pop(0)
+            resp = pacer.get(client, u, log, tries=2, memo=True)
+            n += 1
+            if resp is None:
+                continue
+            got = parse_html_listing(resp.text, u, spec["link_pattern"],
+                                     spec.get("title_from", "anchor"))
+            added = _take(got)
+            if spec.get("follow_pattern") and followed < int(spec.get("follow_max") or 10):
+                for f in follow_links(resp.text, u, spec["follow_pattern"]):
+                    if f not in queue and followed < int(spec.get("follow_max") or 10):
+                        queue.append(f)
+                        followed += 1
+            if "{page}" in spec["url"] and not added:
+                queue = [q for q in queue if not q.startswith(spec["url"].split("{page}")[0])]
+    elif kind == "json":
+        for p in range(int(spec.get("start_page", 1)),
+                       int(spec.get("start_page", 1)) + int(spec.get("pages") or _DEFAULT_PAGES)):
+            if out_of_time():
+                break
+            params = {k: str(v).replace("{page}", str(p)).replace(
+                "{start}", str((p - 1) * int(spec.get("page_size") or 0)))
+                for k, v in (spec.get("params") or {}).items()}
+            resp = pacer.get(client, spec["url"], log, tries=2, params=params) if params else \
+                pacer.get(client, spec["url"].replace("{page}", str(p)), log, tries=2, memo=True)
+            n += 1
+            if resp is None:
+                break
+            try:
+                data = _json(resp)
+            except Exception:                  # noqa: BLE001
+                log(f"{TAG}: {spec['url'][:80]} did not answer JSON — listing skipped")
+                break
+            if not _take(parse_json_listing(data, spec, base_url)):
+                break
+            if "{page}" not in json.dumps(spec.get("params") or {}) and "{page}" not in spec["url"]:
+                break
+    elif kind == "wp":
+        root = spec.get("api_root") or base_url.rstrip("/")
+        for coll in spec.get("collections") or []:
+            for p in range(1, int(spec.get("pages") or _DEFAULT_PAGES) + 1):
+                if out_of_time():
+                    break
+                params = {"per_page": str(spec.get("per_page", 100)), "page": str(p),
+                          "orderby": "date", "order": "desc"}
+                params.update({k: str(v) for k, v in (spec.get("filters") or {}).items()})
+                resp = pacer.get(client, f"{root}/wp-json/wp/v2/{coll}", log, tries=2,
+                                 params=params)
+                n += 1
+                if resp is None:
+                    break
+                try:
+                    items = _json(resp)
+                except Exception:              # noqa: BLE001
+                    break
+                if not isinstance(items, list) or not items:
+                    break
+                _take(parse_wp_items(items, spec, base_url))
+                total = int((resp.headers.get("X-WP-TotalPages") or resp.headers.get("x-wp-totalpages")) or 0)
+                if total and p >= total:
+                    break
+    else:
+        log(f"{TAG}: unknown listing kind {kind!r} — skipped")
+    return rows, n
+
+
+def _resolve_media(client, row: Row, spec: dict, base_url: str, pacer: _Pacer, log: Log) -> str:
+    root = spec.get("api_root") or base_url.rstrip("/")
+    resp = pacer.get(client, f"{root}/wp-json/wp/v2/media/{row.media_id}", log, tries=2)
+    try:
+        return str((_json(resp) or {}).get("source_url") or "") if resp is not None else ""
+    except Exception:                          # noqa: BLE001
+        return ""
+
+
+def _robots_ok(url: str) -> bool:
+    from . import robots
+    try:
+        return robots.allowed(url, settings.crawl_user_agent)[0]
+    except Exception:                          # noqa: BLE001
+        return False
+
+
+def _relevance(hits: int) -> float:
+    """0.62–0.90: above a web-search hit, below a statute the statute portal matched by name
+    (the same band the other screened lanes use — `cn_gazette.score`, `wp_regulator`)."""
+    return round(0.62 + 0.28 * min(1.0, hits / 8.0), 4) if hits > 0 else 0.0
+
+
+def rank_screened(results, run_inds: Sequence[str]) -> list[tuple[float, Row, dict, str]]:
+    """Screened rows that matched one of the run's indicators, best first. Pure.
+
+    A term's weight is its IDF over the rows screened in this call: a phrase every regulation
+    contains ("not less than", "information") says little about any one of them, and counting
+    it flat let every long regulation saturate the score (measured on IFSCA, 2026-12-19: 21 of
+    30 rows tied at the ceiling). Passage counts are capped at 2 per term. The weighted sum is
+    scaled to the best row of the call and mapped onto 0.62–0.90; the title pre-rank breaks ties.
+    """
+    import math
+    rows = [(r, {i: ts for i, ts in ih.items() if i in run_inds}, m, pre)
+            for r, ih, m, pre in results]
+    n = max(1, len(rows))
+    df: dict[str, int] = {}
+    for _, mine, _, _ in rows:
+        for t in {t for ts in mine.values() for t in ts}:
+            df[t] = df.get(t, 0) + 1
+    raw: list[tuple[float, Row, dict, str, float]] = []
+    for r, mine, mode, pre in rows:
+        if not mine:
+            continue
+        s = sum(math.log((n + 1) / (df.get(t, 0) + 0.5)) * min(2, c)
+                for ts in mine.values() for t, c in ts.items())
+        raw.append((max(s, 0.0), r, mine, mode, pre))
+    top = max((x[0] for x in raw), default=0.0) or 1.0
+    out = [(round(0.62 + 0.28 * (s / top) + 0.02 * pre, 4), r, mine, mode)
+           for s, r, mine, mode, pre in raw]
+    out.sort(key=lambda k: -k[0])
+    return out
+
+
+def search_regulator_listing(client, src: dict, query: str, economy: Economy, indicators,
+                             log: Log) -> list[DiscoveredDoc]:
+    """Adapter entry point (`PortalEnumerator` signature). `query` is unused: the lane walks
+    the regulator's listing and screens with its own per-indicator vocabulary."""
+    from . import per_indicator as PI
+    name = src.get("name") or src.get("base_url") or "regulator"
+    if not enabled():
+        log(f"{TAG}: {name}: OFF (discovery_regulator_lanes=false)")
+        return []
+    base = src.get("base_url") or ""
+    started = time.monotonic()
+    budget = float(src.get("budget_s") or _DEFAULT_BUDGET_S)
+
+    def out_of_time() -> bool:
+        return time.monotonic() - started > budget
+
+    pacer = _Pacer(float(src.get("min_interval_s") or _DEFAULT_MIN_INTERVAL))
+    language = src.get("language") or "en"
+    run_inds = [i.indicator_id for i in indicators]
+    terms = indicator_terms(src, indicators, economy=economy.value)
+    tkey = terms_key(terms)
+
+    # 1. walk
+    rows: list[Row] = []
+    requests = 0
+    for spec in src.get("listings") or []:
+        got, n = walk_listing(client, spec, base, pacer, log, out_of_time)
+        requests += n
+        for r in got:
+            r.extra["spec"] = spec
+        rows.extend(got)
+    by_url: dict[str, Row] = {}
+    for r in rows:
+        by_url.setdefault(r.url, r)
+    rows = list(by_url.values())[: int(src.get("max_rows") or _DEFAULT_MAX_ROWS)]
+    walked = len(rows)
+    min_year = src.get("min_year")
+    if min_year:
+        rows = [r for r in rows
+                if (year_of(r.date or "") or year_of(r.title) or 9999) >= int(min_year)]
+    from ..rdtii import instrument
+    drop = (instrument.Status.DRAFT, instrument.Status.REPEALED, instrument.Status.COMMENTARY)
+    rows = [r for r in rows if instrument.classify(r.title) not in drop]
+    noise = sum(1 for r in rows if is_noise(r.title))
+    rows = [r for r in rows if not is_noise(r.title)]
+    blocked = [r for r in rows if not r.media_id and not _robots_ok(r.url)]
+    rows = [r for r in rows if r not in blocked]
+
+    # 2. pre-rank by title
+    ranked = prerank(rows, terms, run_inds, economy=economy.value, indicators=indicators)
+
+    # 3. screen the best by full text (cached by URL)
+    cache = _load()
+    max_screen = int(src.get("max_screen") or _DEFAULT_MAX_SCREEN)
+    title_only = (src.get("screen") or "text") == "title"
+    results: list[tuple[Row, dict, str, float]] = []
+    screened_now = cached_hits = unreadable = failed = 0
+    for pre, r in ranked[:max_screen]:
+        if out_of_time():
+            break
+        rec = cache.get(r.url)
+        if rec and rec.get("v") == SCREEN_VERSION and rec.get("terms") == tkey and not title_only:
+            cached_hits += 1
+            results.append((r, rec.get("ind") or {}, rec.get("mode", "text"), pre))
+            if rec.get("doc_url"):
+                r.extra["doc_url"] = rec["doc_url"]
+            continue
+        if title_only:
+            results.append((r, screen_title(r.title, terms), "title", pre))
+            continue
+        url = r.url
+        if r.media_id:
+            url = _resolve_media(client, r, r.extra.get("spec") or {}, base, pacer, log)
+            requests += 1
+            if not url or not _robots_ok(url):
+                failed += 1
+                continue
+        resp = pacer.get(client, url, log, tries=2)
+        requests += 1
+        if resp is None:
+            failed += 1
+            continue
+        text = _pdf_text(resp.content) if _is_pdf(resp) else _html_text(resp.text)
+        if not _is_pdf(resp) and len(text) < 3000:
+            inner = embedded_document(resp.text, url)
+            if inner and _robots_ok(inner):
+                r2 = pacer.get(client, inner, log, tries=2)
+                requests += 1
+                if r2 is not None and _is_pdf(r2):
+                    url, resp, text = inner, r2, _pdf_text(r2.content)
+        if readable(text, language):
+            ind_hits, mode = screen_text(text, terms), "text"
+            # A document's own title is part of it; a cover-page-only PDF still names itself.
+            for k, v in screen_title(r.title, terms).items():
+                ind_hits.setdefault(k, {}).update({t: max(n, ind_hits.get(k, {}).get(t, 0))
+                                                   for t, n in v.items()})
+        else:
+            ind_hits, mode = screen_title(r.title, terms), "title"
+            unreadable += 1
+        _seed(url, resp, log)
+        r.extra["doc_url"] = url
+        r.extra["is_pdf"] = _is_pdf(resp)
+        cache[r.url] = {"v": SCREEN_VERSION, "terms": tkey, "ind": ind_hits, "mode": mode,
+                        "doc_url": url}
+        screened_now += 1
+        results.append((r, ind_hits, mode, pre))
+    if screened_now:
+        _save(cache)
+
+    # 4. keep, rank, attribute
+    kept = rank_screened(results, run_inds)
+    max_docs = int(src.get("max_docs") or _DEFAULT_MAX_DOCS)
+    docs: list[DiscoveredDoc] = []
+    shown: list[str] = []
+    for score, r, mine, mode in kept:
+        # A per-entity copy of an instrument already kept ranks below every distinct one —
+        # the score is what the run's final cut sorts by, so the demotion has to live there.
+        if any(near_duplicate(r.title, t) for t in shown):
+            score -= 0.15
+        else:
+            shown.append(r.title)
+        url = r.extra.get("doc_url") or r.url
+        if url.startswith("wp-media:"):
+            continue
+        is_pdf = r.extra.get("is_pdf")
+        if is_pdf is None:
+            is_pdf = bool(re.search(r"\.pdf(?:$|[?#&])", url, re.I))
+        d = portal.make_doc(economy, url, r.title, name, law_name=r.title,
+                            fmt=DocFormat.PDF_TEXT if is_pdf else DocFormat.HTML,
+                            score=round(min(0.95, score), 4))
+        for ind, ts in mine.items():
+            for t in ts:
+                PI.attribute(d, PI.Term(t, (ind,)))
+        docs.append(d)
+    # The lane's own cut keeps a floor per indicator (the same rule as the run's final cut), so
+    # one indicator's long regulations cannot take every slot the lane brings.
+    docs.sort(key=lambda d: -float(d.relevance_score or 0.0))
+    docs = PI.cap_with_floor(docs, max_docs, run_inds)
+    host = urllib.parse.urlsplit(base).netloc
+    log(f"{TAG} {host}: walked {walked} row(s) in {requests} request(s)"
+        + (f", {len(blocked)} refused by robots.txt" if blocked else "")
+        + (f", {noise} not an instrument (news/tender/consultation)" if noise else "")
+        + f"; screened {screened_now} now + {cached_hits} cached"
+        + (f" ({unreadable} unreadable -> title only)" if unreadable else "")
+        + (f", {failed} unreachable" if failed else "")
+        + f"; {len(kept)} matched pillar indicator(s); returning {len(docs)}: "
+        + "; ".join(d.title[:50] for d in docs[:4]))
+    return docs
+
+
+# ─────────────────────────── India Code: subordinate legislation ───────────────────────────
+#: India Code files every Rule/Regulation under its parent Act (`dc.identifier.act_name`), in
+#: its own collection, with the PDF and DSpace's extracted text as bitstreams. Its search index
+#: covers that text, so "this Act's Rules that say X" is ONE query on the publisher's own index.
+_SUB_COLLECTIONS = ("RULE", "REGULATION")
+
+
+def _sub_query(acts: Sequence[str], phrase: str, collections: Sequence[str]) -> str:
+    """One India Code query: the phrase in the Rule/Regulation collections — under the given
+    Acts, or (no Acts) across the whole subordinate index."""
+    from .adapter_india import ACT_NAME_FIELD
+    coll = " OR ".join(f"dc.identifier.collection:{c}" for c in collections)
+    if not acts:
+        return f"({coll}) AND ({phrase})"
+    act = " OR ".join('%s:"%s"' % (ACT_NAME_FIELD, a.replace('"', " ")) for a in acts)
+    return f"({coll}) AND ({act}) AND ({phrase})"
+
+
+def _bitstream_pdf(client, item: dict) -> str | None:
+    """The ORIGINAL bundle's PDF of a DSpace item (two API calls)."""
+    from .adapter_india import API
+    href = (((item.get("_links") or {}).get("bundles") or {}).get("href")
+            or f"{API}/core/items/{item.get('uuid') or item.get('id')}/bundles")
+    try:
+        b = client.get(href, headers={"Accept": "application/json"}).json()
+        for bu in (b.get("_embedded") or {}).get("bundles") or []:
+            if bu.get("name") != "ORIGINAL":
+                continue
+            bs = client.get(bu["_links"]["bitstreams"]["href"],
+                            headers={"Accept": "application/json"}).json()
+            for x in (bs.get("_embedded") or {}).get("bitstreams") or []:
+                if str(x.get("name", "")).lower().endswith(".pdf"):
+                    return x["_links"]["content"]["href"]
+    except Exception:                          # noqa: BLE001
+        return None
+    return None
+
+
+def search_in_subordinate(client, src: dict, query: str, economy: Economy, indicators,
+                          log: Log) -> list[DiscoveredDoc]:
+    """Rules/Regulations screened by India Code's own full-text index with the run's
+    per-indicator phrases, in two scopes per phrase:
+
+      * under the Acts `in_dspace` found in THIS run (a common phrase — "books of account" —
+        only means something inside the right Act), and
+      * across the whole Rule/Regulation index (a rare phrase — "transfer of personal data" —
+        finds its Rules even when the run's Act ranking put their parent Act ninth).
+
+    Each hit is weighted by the phrase's rarity (`adapter_india.phrase_weight`), with a bonus
+    when its parent Act is one the statute lane scored. Must be listed AFTER the `in_dspace`
+    source (it reads that lane's per-run state); alone it returns nothing and says why."""
+    from . import adapter_india as A
+    from . import per_indicator as PI
+    name = src.get("name") or "India Code (subordinate legislation)"
+    if not enabled():
+        log(f"{TAG}: {name}: OFF (discovery_regulator_lanes=false)")
+        return []
+    state = A._run_state(client)
+    acts = [a for a, _ in state["score"].most_common(int(src.get("max_acts") or 8))]
+    if not acts:
+        log(f"{TAG}: {name}: no Act found by the India Code lane in this run — nothing to "
+            f"follow (is `in_dspace` listed before this source?)")
+        return []
+    run_inds = [i.indicator_id for i in indicators]
+    terms = [t for t in indicator_terms(src, indicators, all_pillars=False)
+             if t.indicator in run_inds]
+    # Round-robin across indicators so a cap never starves one.
+    per: dict[str, list[IndTerm]] = {}
+    for t in terms:
+        per.setdefault(t.indicator, []).append(t)
+    order: list[IndTerm] = []
+    for k in range(max((len(v) for v in per.values()), default=0)):
+        for ind in run_inds:
+            if k < len(per.get(ind, [])):
+                order.append(per[ind][k])
+    order = order[: int(src.get("max_queries") or 30)]
+    colls = tuple(src.get("collections") or _SUB_COLLECTIONS)
+    found: dict[str, dict] = {}       # handle -> {item, weight, ind: {term: 1}}
+    requests = 0
+    scopes = (acts, []) if src.get("whole_index", True) else (acts,)
+    for t, scope in ((t, sc) for t in order for sc in scopes):
+        phrase = A.as_phrase(t.text)
+        try:
+            total, items = A._objects(A._get(client, "/discover/search/objects",
+                                             query=_sub_query(scope, phrase, colls),
+                                             dsoType="item", size=40))
+            requests += 1
+        except Exception as exc:               # noqa: BLE001 — one dead query is not fatal
+            log(f"[discovery] in_subordinate: query failed ({type(exc).__name__}) "
+                f"for {phrase[:60]!r}")
+            continue
+        w = A.phrase_weight(total)
+        for it in items:
+            if A._md(it, "dc.identifier.collection") not in colls:
+                continue
+            if not A.is_central(it):
+                continue
+            if A._md(it, "dc.identifier.repealed", "dc.identifier.act_repealed") == "true":
+                continue
+            h = it.get("handle") or ""
+            if not h:
+                continue
+            rec = found.setdefault(h, {"item": it, "w": 0.0, "ind": {}})
+            rec["w"] += w * (1.0 + 0.1 * min(10, state["score"].get(A.act_name(it), 0)))
+            rec["ind"].setdefault(t.indicator, {})[t.text] = 1
+    ranked = sorted(found.values(), key=lambda r: -r["w"])
+    from ..rdtii import instrument
+    keep = [r for r in ranked if instrument.classify(A._md(r["item"], "dc.title")) not in
+            (instrument.Status.DRAFT, instrument.Status.REPEALED)]
+    docs: list[DiscoveredDoc] = []
+    for rec in keep[: int(src.get("max_docs") or 8)]:
+        it = rec["item"]
+        pdf = _bitstream_pdf(client, it)
+        requests += 2
+        if not pdf:
+            continue
+        title = A._md(it, "dc.title") or it.get("name") or ""
+        d = portal.make_doc(economy, pdf, title, name, law_name=title, fmt=DocFormat.PDF_TEXT,
+                            score=_relevance(sum(len(v) for v in rec["ind"].values()) * 2))
+        for ind, ts in rec["ind"].items():
+            for term in ts:
+                PI.attribute(d, PI.Term(term, (ind,)))
+        docs.append(d)
+    log(f"[discovery] in_subordinate: India Code Rules/Regulations, {len(acts)} found Act(s) "
+        f"({'; '.join(a[:40] for a in acts[:3])}…) + whole index: {len(order)} phrase(s), "
+        f"{requests} "
+        f"request(s), {len(found)} Rule/Regulation item(s) matched; returning {len(docs)}: "
+        + "; ".join(d.title[:50] for d in docs[:4]))
+    return docs
+
+
+# Both walk their own listing / index and ignore `query`: once per source, not once per term.
+portal.register("regulator_listing", search_regulator_listing, enumerates_portal=True)
+portal.register("in_subordinate", search_in_subordinate, enumerates_portal=True)

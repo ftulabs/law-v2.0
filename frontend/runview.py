@@ -19,7 +19,9 @@ import re
 # forward, so a late `[fetch]` line (a retry, say) never drags the display backwards.
 STAGES = [
     ("Discover", "official portals",
-     ("discovery", "discover", "websearch", "zone1", "tag", "doc", "dedup", "crosscheck")),
+     ("discovery", "discover", "websearch", "zone1", "tag", "doc", "dedup", "crosscheck",
+      # per-indicator term yields and the per-indicator summary (backend/pipeline/per_indicator.py)
+      "discovery_terms")),
     ("Fetch", "download documents", ("fetch", "scrapling", "cache")),
     ("Read", "text layer & OCR", ("ocr", "extract", "placeholder")),
     ("Match", "law → indicator",

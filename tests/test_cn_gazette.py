@@ -722,3 +722,66 @@ def test_second_instrument_cut(text, cut):
 def test_annex_headings(text, labels):
     out = E._annexes_cn(text, [(0, 3, "第十条", False)])
     assert [lab for _, _, lab, _ in out[1:]] == labels
+
+
+# ── per-indicator attribution (2026-12-19) ───────────────────────────────────────────────────
+# Without it the per-indicator budget floor in `discovery.discover_live` could not see a gazette
+# row at all. The attribution is the screening RULE that admitted the row, nothing new.
+
+@pytest.mark.parametrize("sentence, inds", [
+    ("网络运营者应当对其收集的个人信息严格保密，采取措施保护个人信息安全", {"P7-I1": 1}),
+    ("处理者应当指定个人信息保护负责人，负责对个人信息处理活动进行监督", {"P7-I1": 1, "P7-I4": 1}),
+    ("运营者应当履行网络安全保护义务，落实等级保护制度", {"P7-I2": 1}),
+    ("平台应当保存交易记录，保存期限不少于三年", {"P7-I3": 1}),
+    ("公安机关依法调取有关数据的，平台应当予以协助", {"P7-I5": 1}),
+    ("本办法自公布之日起施行，原办法同时废止", {}),
+])
+def test_p7_screen_split_by_indicator(sentence, inds):
+    assert G.screen_p7_indicators(sentence) == inds
+    assert G.screen(sentence)["p7"] == (1 if inds else 0)
+
+
+def test_indicators_are_read_off_the_cached_counts():
+    local_only = {"p6": 2, "p6_local": 1, "p7": 0}
+    out_only = {"p6": 1, "p6_local": 0, "p7": 0}
+    both = {"p6": 3, "p6_local": 1, "p7": 2, "p7_ind": {"P7-I3": 2}}
+    assert G.screened_indicators(local_only, [6]) == ["P6-I1", "P6-I2", "P6-I3"]
+    assert G.screened_indicators(out_only, [6]) == ["P6-I4"]
+    assert G.screened_indicators(both, [6, 7]) == ["P6-I1", "P6-I2", "P6-I3", "P6-I4", "P7-I3"]
+    # a record screened before the P7 split existed cannot say which P7 rule matched
+    assert G.screened_indicators({"p6": 0, "p6_local": 0, "p7": 3}, [7]) is None
+
+
+def test_rows_carry_the_indicators_of_the_rule_that_admitted_them(monkeypatch):
+    monkeypatch.setattr(settings, "discovery_per_indicator", True)
+    docs, _ = _run(FakeGov(), pillar=6)
+    by_name = {d.law_name: d for d in docs}
+    assert by_name["地图管理条例"].found_by_indicators == ["P6-I1", "P6-I2", "P6-I3"]
+    assert "P6-I4" in by_name["网络借贷信息中介机构业务活动管理暂行办法"].found_by_indicators
+    assert all(d.found_by_terms == ["cn_gazette full-text screen"] for d in docs)
+
+
+def test_switch_off_rows_carry_no_attribution(monkeypatch):
+    monkeypatch.setattr(settings, "discovery_per_indicator", False)
+    docs, said = _run(FakeGov(), pillar=6)
+    assert docs and not any(d.found_by_indicators for d in docs)
+    assert not any("attribution" in line for line in said)
+
+
+def test_a_record_cached_before_the_split_is_rescreened_once_for_returned_rows(monkeypatch):
+    monkeypatch.setattr(settings, "discovery_per_indicator", True)
+    first, _ = _run(FakeGov(), pillar=7)
+    assert first
+    path = settings.cache_path / "cn_gazette" / "screen.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    for rec in data.values():
+        rec.pop("p7_ind", None)                    # as cached by the lane before 2026-12-19
+    path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+    gov = FakeGov()
+    docs, said = _run(gov, pillar=7)
+    assert docs and all(d.found_by_indicators for d in docs)
+    refetched = [u for u in gov.requests if u in CONTENT]
+    assert sorted(refetched) == sorted(d.source_url for d in docs)     # returned rows only
+    gov2 = FakeGov()
+    _run(gov2, pillar=7)
+    assert not [u for u in gov2.requests if u in CONTENT]               # kept in the cache

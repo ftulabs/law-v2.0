@@ -385,6 +385,43 @@ class Settings(BaseSettings):
     # Per process, never on disk: a run in the same server process within this window reuses
     # them too, so it is kept short -- a statute index does not change in fifteen minutes.
     discovery_page_memo_seconds: float = 900.0
+    # ── per-indicator discovery (backend/pipeline/per_indicator.py) ──
+    # The search unit is the INDICATOR, not the pillar: a source with `queries_by_indicator:`
+    # in data/sources.yaml has its terms interleaved round-robin across the run's indicators
+    # (every indicator's 1st term before any indicator's 2nd), every document records which
+    # term(s)/indicator(s) found it, and the budget cut keeps a floor per indicator.
+    # OFF restores the pillar-keyed behaviour exactly (legacy `queries_p<N>` lists, each
+    # adapter's legacy term caps, plain score cut) -- the ablation switch the paper reports.
+    discovery_per_indicator: bool = True
+    # Optional cap on terms PER INDICATOR (0 = none, the default). Exists only so a portal with
+    # a hostile WAF can be throttled; a source can also set `max_terms_per_indicator:`.
+    discovery_terms_per_indicator_cap: int = 0
+    # When the document budget cuts, every indicator that found anything keeps at least this
+    # many of its best documents (a document serving several indicators counts once). 0 = off.
+    discovery_indicator_floor: int = 2
+    # ── regulator-listing lanes (backend/pipeline/adapter_regulator_listing.py) ──
+    # One switch for the whole family: `regulator_listing` (a regulator's own publication
+    # listing, screened by full text) and `in_subordinate` (Rules/Regulations India Code files
+    # under an Act the statute lane found). OFF = those sources are skipped and return nothing,
+    # so the run is the statute-only run -- the ablation the discovery measurement reports.
+    discovery_regulator_lanes: bool = True
+    # ── search DEPTH on a per-indicator source (each its own ablation switch) ──
+    # All three act ONLY where per-indicator discovery is active for the source (switch on AND
+    # `queries_by_indicator:` present), so DISCOVERY_PER_INDICATOR=false stays the legacy run.
+    # Pagination: walk result pages 2..N of a term, N = the source's `search_depth: pages:`
+    # (Indonesia's id_bpk). False = page 1 only, as before.
+    discovery_search_depth: bool = True
+    # Instrument-type passes: re-run a source's topic terms restricted to the portal's OWN
+    # instrument-type filter (`type_passes:` — id_bpk's `jenis`), so regulator rules are not
+    # buried under statutes with similar titles. False = no type passes.
+    discovery_type_passes: bool = True
+    # Relevance weights by instrument type from the source's `type_weights:` instead of the
+    # adapter's built-in table (id_bpk). False = the adapter's legacy table.
+    discovery_type_weights: bool = True
+    # China: a cac.gov.cn "notice of issuance" (关于印发《X》的通知) row is re-titled to the
+    # instrument it issues (X) instead of being dropped as a report ABOUT X. False = dropped,
+    # as before. Acts only with per-indicator discovery active for the source.
+    discovery_cn_issuance_notices: bool = True
 
     # ── working translation of the evidence (backend/pipeline/translate.py) ──
     # On by default because the run it exists for — a non-English economy — is otherwise

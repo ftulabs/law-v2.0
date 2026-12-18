@@ -485,8 +485,23 @@ def _drop_unscoreable(docs: list[DiscoveredDoc], log,
             f"measure ({detail}) — see rdtii/instrument.py")
     return kept
 
-def _dedup_by_law_title(docs: list[DiscoveredDoc]) -> list[DiscoveredDoc]:
+#: A space next to a Han character inside a title key. cac.gov.cn's search rows join their
+#: highlight <em> spans with spaces ("中华人民共和国 个人信息保护 法"), so the same law reached
+#: through the search lane and the gazette lane got two keys and was never merged.
+_CJK_GAP_RE = re.compile(r"\s+(?=[\u3400-\u9fff])|(?<=[\u3400-\u9fff])\s+")
+
+
+def _dedup_by_law_title(docs: list[DiscoveredDoc],
+                        per_indicator: bool = False) -> list[DiscoveredDoc]:
     """Collapse multiple versions/compilations of the same law into the best one.
+
+    `per_indicator` (on only when the run's per-indicator switch is, so OFF is the legacy
+    path): the merged law is ONE record of everything every lane learned about it — the key
+    ignores highlight spaces between Han characters, and the kept copy takes the group's
+    HIGHEST relevance score as well as the union of attribution. Before, the copy `_pick_best`
+    kept carried only its own score: China's cac.gov.cn row of a law (0.68) won the pick over
+    the gazette row of the same law (0.90, screened by its full text), and the merged law fell
+    below the cut that the gazette copy alone would have cleared.
 
     Steps:
     1. Pre-filter: remove documents whose URL or title signals they are no longer in
@@ -504,9 +519,28 @@ def _dedup_by_law_title(docs: list[DiscoveredDoc]) -> list[DiscoveredDoc]:
 
     groups: dict[str, list[DiscoveredDoc]] = {}
     for d in working:
-        groups.setdefault(_dedup_key(d), []).append(d)
+        key = _dedup_key(d)
+        if per_indicator:
+            # China's issuance notices (关于印发《X》的通知) are resolved to X's name in
+            # `law_name` (`adapter_china._resolve_issuance_notices`, per-indicator only); the
+            # gazette prints X under its own name. Key on that name so the two meet. CN only:
+            # India Code ships many SECTIONS under one law_name, which must not collapse.
+            if d.economy.value == "CN" and d.law_name and _law_key(d.law_name):
+                key = _law_key(d.law_name)
+            key = _CJK_GAP_RE.sub("", key)
+        groups.setdefault(key, []).append(d)
     groups = _merge_sg_url_shapes(groups)
-    return [_pick_best(g) for g in groups.values()]
+    from .per_indicator import merge_attribution
+    out = []
+    for g in groups.values():
+        best = _pick_best(g)
+        # The copies dedup drops were found by their own terms; the kept copy inherits that
+        # provenance, or a term's yield would vanish with the URL variant it happened to hit.
+        merge_attribution(best, *g)
+        if per_indicator and len(g) > 1:
+            best.relevance_score = max(d.relevance_score for d in g)
+        out.append(best)
+    return out
 
 
 def _merge_sg_url_shapes(groups: dict[str, list[DiscoveredDoc]]) -> dict[str, list[DiscoveredDoc]]:
@@ -1329,7 +1363,8 @@ def _on_official_host(url: str, host: str) -> bool:
 def discover_websearch(economy: Economy, pillar: int | None, max_docs: int,
                        site: str | None = None, queries: list[str] | None = None,
                        pdf_only: bool = False, per_query: int | None = None,
-                       base_url: str | None = None, log=safe_log) -> list[DiscoveredDoc]:
+                       base_url: str | None = None, log=safe_log,
+                       terms: list | None = None) -> list[DiscoveredDoc]:
     """Discover laws via web search (slide A: 'search ... and the web') — portal-agnostic,
     generalises to any economy with an entry in websearch.OFFICIAL_PORTAL.
 
@@ -1355,6 +1390,12 @@ def discover_websearch(economy: Economy, pillar: int | None, max_docs: int,
                                                      # runs once per web-search source per pillar)
     # web search is inherently full-text (the engine indexed the law BODIES), so descriptive
     # obligation phrases fire here even for economies whose portal API is name-only (AU/MY)
+    from .per_indicator import attribute as _attr
+    # `terms` (per_indicator.Term objects) is given when the source is searched per indicator;
+    # their texts ARE the queries, and each document is attributed to the term that found it.
+    term_objs = {t.text: t for t in terms} if terms else {}
+    if terms:
+        queries = [t.text for t in terms]
     topics = (queries if queries is not None
               else portal_search_queries(economy.value, pillar, name_only=False))[:settings.discovery_max_queries]
     # One search per query → a per-query result bucket. A law-type query ("companies act")
@@ -1476,6 +1517,16 @@ def discover_websearch(economy: Economy, pillar: int | None, max_docs: int,
         # the bottom and get them cut by the global cap. Floor them so they stay in contention.
         for d in docs:
             d.relevance_score = max(d.relevance_score, 0.6)
+    if term_objs:
+        # `found_by` holds the position of the query that FIRST surfaced each law; record that
+        # term (and its indicators) on the document so its provenance survives the shortlist.
+        pos = {q: i for i, q in enumerate(topics)}
+        for d in docs:
+            qi = found_by.get(d.source_url)
+            if qi is not None and qi < len(bucket_query) and bucket_query[qi] in pos:
+                t = term_objs.get(bucket_query[qi])
+                if t is not None:
+                    _attr(d, t)
     kept = _two_lane_shortlist(docs, pillar, max_docs, found_by)
     # SG: the landing page's own Timeline widget carries the true "current version as at"
     # date (see _sg_amendment_date) — fetched only for the final, already-bounded shortlist,
@@ -1634,10 +1685,26 @@ def discover_live(economy: Economy, pillar: int | None = None,
     # last of them (地图管理条例, one localisation clause) was cut. Only the DEFAULT budget grows;
     # a caller that passes `max_docs` gets exactly that.
     if not explicit_budget:
-        max_docs += sum(int(s.get("adds_docs") or 0) for s in sources)
+        # A regulator-listing lane switched off (DISCOVERY_REGULATOR_LANES=false) brings no
+        # slots either, so the ablation's OFF run has exactly the statute-only budget.
+        _reg_off = (not settings.discovery_regulator_lanes)
+        max_docs += sum(int(s.get("adds_docs") or 0) for s in sources
+                        if not (_reg_off and s.get("adapter") in ("regulator_listing",
+                                                                   "in_subordinate")))
 
     by_url: dict[str, DiscoveredDoc] = {}
     unscoreable: dict[str, int] = {}               # dropped before the budget break, per bucket
+    # Per-indicator discovery (`per_indicator.py`): on for a run when the switch is on and at
+    # least one of this economy's sources carries `queries_by_indicator:`. Off, every line
+    # below behaves exactly as before 2026-12-19.
+    from . import per_indicator as PI
+    per_ind = any(PI.active_for(s) for s in sources)
+    ind_order = [i.indicator_id for i in indicators]
+    terms_fired: dict[str, int] = {i: 0 for i in ind_order}
+
+    def _fired(terms) -> None:
+        for i, n in PI.describe(terms, indicators).items():
+            terms_fired[i] = terms_fired.get(i, 0) + n
 
     # WEB SEARCH RUNS LAST, AFTER THE PORTAL LANES. It used to run first, which was right
     # when it was the only lane most economies had. Since Phase 2 gave ten of eleven their
@@ -1659,17 +1726,22 @@ def discover_live(economy: Economy, pillar: int | None = None,
             if s.get("adapter") != "websearch":
                 continue
             log(f"[discovery] web-search lane: {s.get('name', s.get('site') or '?')}")
+            ws_terms = None
+            if PI.active_for(s):
+                ws_terms = PI.pick_terms(s, indicators, _source_queries(s, pillar))
+                _fired(ws_terms)
             found = discover_websearch(economy, pillar, max_docs, site=s.get("site"),
                                        queries=_source_queries(s, pillar),
                                        pdf_only=bool(s.get("pdf_only")),
                                        per_query=s.get("per_query"),
-                                       base_url=s.get("base_url"), log=log)
+                                       base_url=s.get("base_url"), log=log, terms=ws_terms)
             if economy.value == "AU":
                 # content-lane hits can be bills, budget papers or repealed acts — keep only
                 # register ids the OData API confirms as in-force (repealed evidence is penalised)
                 found = [d for d in found if _au_verify_in_force(d)]
             for d in found:
-                by_url.setdefault(d.source_url, d)
+                prev = by_url.setdefault(d.source_url, d)
+                PI.merge_attribution(prev, d)
 
 
     # API / scrape adapters (AU JSON API; server-rendered portals)
@@ -1698,6 +1770,8 @@ def discover_live(economy: Economy, pillar: int | None = None,
                             adapter_indonesia, adapter_laos,
                             adapter_russia, adapter_singapore, adapter_thailand,
                             adapter_timor, adapter_wp_regulator)
+            # regulator_listing + in_subordinate (regulators' own publication listings).
+            from . import adapter_regulator_listing  # noqa: F401
             for src in api_sources:
                 log(f"[discovery] portal lane: {src.get('name', '?')} "
                     f"(adapter {src.get('adapter')})")
@@ -1716,6 +1790,17 @@ def discover_live(economy: Economy, pillar: int | None = None,
                 # government access or cybersecurity. Its pillar-7 output was 17 sections of
                 # one Act. Every query now gets its top hits before any query gets its tail.
                 terms = _source_queries(src, pillar) or queries
+                term_objs: list = [PI.Term(t) for t in terms]
+                if PI.active_for(src):
+                    # The source's terms PER INDICATOR, interleaved round-robin, uncapped.
+                    # Indicators it has no vocabulary for fall back to the pillar list and then
+                    # the generated queries, attributed to the indicators they stand in for.
+                    term_objs = PI.pick_terms(src, indicators, queries)
+                    terms = [t.text for t in term_objs]
+                    _fired(term_objs)
+                    if not portal.enumerates_portal(src.get("adapter")):
+                        log(f"{PI.PREFIX} {src.get('name', '?')}: {len(terms)} term(s) for "
+                            f"{len(ind_order)} indicator(s)")
                 # A portal-ENUMERATING adapter (sg_sso, tl_gazette, la_gazette, th_law_api)
                 # walks the whole portal on every call and ignores `query` — each says so in
                 # its own module docstring. Calling it once per term re-runs a full portal
@@ -1736,13 +1821,26 @@ def discover_live(economy: Economy, pillar: int | None = None,
                 if portal.enumerates_portal(src.get("adapter")):
                     call_terms = terms[:1] or [""]
                 buckets: list[list[DiscoveredDoc]] = []
-                for q in call_terms:
+                enumerating = portal.enumerates_portal(src.get("adapter"))
+                seen_here: set[str] = set(by_url)
+                for qi, q in enumerate(call_terms):
                     try:
-                        buckets.append(list(searcher(client, src, q, economy, indicators,
-                                                     log=log)))
+                        got = list(searcher(client, src, q, economy, indicators, log=log))
                     except Exception as exc:            # noqa: BLE001 — one dead query is not fatal
                         log(f"[discovery] {src.get('name', '?')} failed on {q!r}: "
                             f"{type(exc).__name__}: {exc}")
+                        continue
+                    if not enumerating and qi < len(term_objs):
+                        # Per-term dispatch: THIS term found these documents. (An enumerating
+                        # adapter runs its whole term list itself and attributes inside.)
+                        t = term_objs[qi]
+                        for d in got:
+                            PI.attribute(d, t)
+                        new = {d.source_url for d in got} - seen_here
+                        seen_here |= new
+                        PI.log_term_yield(log, src.get("adapter") or "?", qi + 1,
+                                          len(call_terms), t, len(got), len(new))
+                    buckets.append(got)
                 # RANK MEANS RANK, NOT ARRIVAL ORDER. The merge below takes each bucket's
                 # rank-N item before any bucket's rank-(N+1), and stops at the budget — so
                 # whatever a bucket happens to return FIRST is what survives. For a search
@@ -1770,16 +1868,40 @@ def discover_live(economy: Economy, pillar: int | None = None,
                 buckets = [_drop_unscoreable(b, log, tally=unscoreable) for b in buckets]
                 for bucket in buckets:
                     bucket.sort(key=lambda d: d.relevance_score, reverse=True)
+                def _admit(d: DiscoveredDoc) -> None:
+                    prev = by_url.get(d.source_url)
+                    if prev is None or d.relevance_score > prev.relevance_score:
+                        by_url[d.source_url] = d
+                        PI.merge_attribution(d, prev)
+                    else:
+                        PI.merge_attribution(prev, d)
+
+                # THE EARLY CUT IS PER LANE when per-indicator discovery is on. `by_url` is shared
+                # by every lane, so counting all of it let the lanes that run FIRST spend the
+                # headroom of the ones after them. Measured 2026-12-19, China pillar 7: cn_portal
+                # (searched per indicator, ~560 rows) filled the 66-row cut at budget 22 and the
+                # gazette lane was admitted ONE row; at 40 (cut 120) it was admitted 36, which
+                # then outscored the statutes — so the run's result swung with the budget
+                # (9 -> 4 -> 12 gold at 22/40/80). Each lane now gets its own `max_docs * 3`.
+                lane_urls: set[str] = set()
                 for rank in range(max((len(b) for b in buckets), default=0)):
                     for bucket in buckets:
                         if rank >= len(bucket):
                             continue
-                        d = bucket[rank]
-                        prev = by_url.get(d.source_url)
-                        if prev is None or d.relevance_score > prev.relevance_score:
-                            by_url[d.source_url] = d
-                    if _budget_used(by_url.values(), section_unit) >= max_docs * 3:
+                        _admit(bucket[rank])
+                        lane_urls.add(bucket[rank].source_url)
+                    spent = (_budget_used((by_url[u] for u in lane_urls), section_unit)
+                             if per_ind else _budget_used(by_url.values(), section_unit))
+                    if spent >= max_docs * 3:
                         break
+                if per_ind:
+                    # The break above is an EARLY cut by score. Each indicator's best documents
+                    # are carried past it, so the final floor below has something to keep.
+                    pool = sorted((d for b in buckets for d in b),
+                                  key=lambda d: d.relevance_score, reverse=True)
+                    for d in PI.floor_rescue(pool, ind_order):
+                        if d.source_url not in by_url:
+                            _admit(d)
 
     _run_websearch_lanes()
 
@@ -1788,7 +1910,7 @@ def discover_live(economy: Economy, pillar: int | None = None,
     docs = list(by_url.values())
     # Collapse multiple URL variants / year-compilations of the same law into one,
     # preferring the most current/consolidated/in-force version.
-    docs = _dedup_by_law_title(docs)
+    docs = _dedup_by_law_title(docs, per_indicator=per_ind)
     # For MY: prefer English-language documents over Bahasa Malaysia equivalents.
     if economy.value == "MY":
         docs = _prefer_english_my(docs)
@@ -1814,8 +1936,20 @@ def discover_live(economy: Economy, pillar: int | None = None,
     docs.sort(key=lambda d: d.relevance_score, reverse=True)
     if economy.value == "MY":
         kept = _cap_with_my_companions(docs, max_docs, section_unit, log=log)
+    elif per_ind:
+        # Every indicator that found anything keeps its best `discovery_indicator_floor`
+        # documents (laws, on a section-unit portal); the rest of the budget by score.
+        kept = PI.cap_with_floor(docs, max_docs, ind_order,
+                                 unit_of=_budget_key if section_unit else None)
     else:
         kept = _cap(docs, max_docs, section_unit)
+    if per_ind:
+        n_units = _budget_used(kept, section_unit)
+        log(f"{PI.PREFIX} {economy.value} pillar {pillar}: kept {n_units} of "
+            f"{_budget_used(docs, section_unit)} candidate(s) (budget {max_docs}, "
+            f"floor {settings.discovery_indicator_floor} per indicator)")
+        PI.summarize(kept, terms_fired, ind_order, log, label=economy.value,
+                     unit_of=_budget_key if section_unit else None)
     # Enrich with the portal's own authoritative "last amended" date — only for the final,
     # already-bounded shortlist, so this is at most max_docs extra API/page fetches, never one
     # per raw candidate. AU: the OData /v1/documents feed's compilation start date (matches the

@@ -135,6 +135,13 @@ def test_documents_get_a_real_relevance_score_not_a_flat_one():
     assert on_topic > off_topic
 
 
+def _terms(*args):
+    """`_search_terms` returns `per_indicator.Term`s since 2026-12-19 (each term carries the
+    indicators it is searched for); these tests pin the legacy TEXT list, which the switch-off
+    path still returns unchanged."""
+    return [t.text for t in adapter_indonesia._search_terms(*args)]
+
+
 def test_search_terms_pulls_from_the_pillar_scoped_query_list():
     """`_search_terms` must actually READ `src["queries_p6"]`/`src["queries_p7"]`, filtered to
     the pillar(s) the caller's `indicators` cover -- the same vehicle every other portal-native
@@ -145,16 +152,16 @@ def test_search_terms_pulls_from_the_pillar_scoped_query_list():
     src = {"queries_p6": ["transfer data pribadi ke luar wilayah", "wajib disimpan di dalam wilayah"],
            "queries_p7": ["pelindungan data pribadi", "keamanan siber"]}
 
-    p6_terms = adapter_indonesia._search_terms("fallback", src, get_indicators(pillar=6))
+    p6_terms = _terms("fallback", src, get_indicators(pillar=6))
     assert p6_terms[:2] == src["queries_p6"]
     assert not any(t in p6_terms for t in src["queries_p7"])
     assert p6_terms[-1] == "fallback"          # the passed-in query is appended, not dropped
 
-    p7_terms = adapter_indonesia._search_terms("fallback", src, get_indicators(pillar=7))
+    p7_terms = _terms("fallback", src, get_indicators(pillar=7))
     assert p7_terms[:2] == src["queries_p7"]
     assert not any(t in p7_terms for t in src["queries_p6"])
 
-    both_terms = adapter_indonesia._search_terms("fallback", src, get_indicators())
+    both_terms = _terms("fallback", src, get_indicators())
     assert set(src["queries_p6"]) <= set(both_terms)
     assert set(src["queries_p7"]) <= set(both_terms)
 
@@ -166,7 +173,7 @@ def test_search_terms_caps_at_search_max_terms():
     from backend.rdtii.indicators import get_indicators
 
     src = {"queries_p6": [f"term-{i}" for i in range(10)]}
-    terms = adapter_indonesia._search_terms("", src, get_indicators(pillar=6))
+    terms = _terms("", src, get_indicators(pillar=6))
     assert len(terms) == adapter_indonesia._SEARCH_MAX_TERMS
     assert terms == [f"term-{i}" for i in range(adapter_indonesia._SEARCH_MAX_TERMS)]
 
@@ -214,7 +221,7 @@ def test_search_id_bpk_actually_searches_every_pillar_scoped_term(monkeypatch, h
         client=None, src=src, query="data pribadi", economy=Economy.ID,
         indicators=indicators, log=lambda *_: None)
 
-    expected_terms = adapter_indonesia._search_terms("data pribadi", src, indicators)
+    expected_terms = _terms("data pribadi", src, indicators)
     assert len(expected_terms) == 7, (
         "6 pillar terms + the fallback query, under a cap of 6 PER PILLAR -- all seven run")
     assert len(calls) == len(expected_terms), (
@@ -272,7 +279,7 @@ def test_no_test_here_touches_the_network(monkeypatch, html):
         client=None, src=src, query="data pribadi", economy=Economy.ID,
         indicators=indicators, log=lambda *_: None)
 
-    expected = adapter_indonesia._search_terms("data pribadi", src, indicators)
+    expected = _terms("data pribadi", src, indicators)
     assert len(calls) == len(expected), (
         "with the network unreachable and robots.allowed properly stubbed, every term should "
         "still be searched -- an unstubbed robots.allowed would have produced 0 calls here")
@@ -297,7 +304,7 @@ def test_a_full_pillar_6_list_does_not_starve_pillar_7():
     from backend.rdtii.indicators import get_indicators
 
     src = {"queries_p6": [f"p6-{i}" for i in range(6)], "queries_p7": ["keamanan siber"]}
-    assert "keamanan siber" in adapter_indonesia._search_terms("", src, get_indicators())
+    assert "keamanan siber" in _terms("", src, get_indicators())
 
 
 def test_a_phrase_is_searched_quoted_and_falls_back_to_bare_words(monkeypatch, html):

@@ -1,0 +1,347 @@
+"""The regulator-listing lane (`backend/pipeline/adapter_regulator_listing.py`).
+
+Every fixture here is INVENTED: a listing page in the SHAPE of a regulator's index (a table of
+rows, a "see all" section link, an iframe-wrapped PDF), not a copy of any real instrument list.
+No network: `portal.portal_get` and robots are replaced.
+"""
+from __future__ import annotations
+
+import pytest
+
+from backend.config import settings
+from backend.pipeline import adapter_regulator_listing as R
+from backend.pipeline import discovery, portal
+from backend.rdtii import get_indicators
+from backend.schemas import Economy
+
+LISTING_P1 = """
+<html><body>
+<a href="/about">About us</a>
+<table>
+ <tr><td>12/03/2024</td><td><a href="/Docs/View.aspx?id=101">Exampleland Authority (Record
+     Keeping by Licensed Operators) Regulations, 2024</a></td>
+     <td><a href="/Docs/View.aspx?id=101">PDF</a></td></tr>
+ <tr><td>01/02/2019</td><td><a href="/Docs/View.aspx?id=102">Exampleland Authority (Holiday
+     Schedule) Directions, 2019</a></td></tr>
+ <tr><td>05/05/2023</td><td><a href="/Docs/View.aspx?id=103">View</a> Press release on the
+     annual sports day</td></tr>
+</table>
+<a href="/Docs/List/7">See all directions</a>
+<a href="https://validator.example.org/check?uri=https://reg.example.gov/Docs/List/8">valid</a>
+</body></html>
+"""
+
+LISTING_P2 = """
+<html><body><ul>
+ <li><a href="https://reg.example.gov/Docs/View.aspx?id=104">Exampleland Authority
+   (Cybersecurity Framework) Directions, 2022</a> <span>Jul 03, 2022</span></li>
+</ul></body></html>
+"""
+
+DOC_101 = ("Regulation 9. Every licensed operator shall maintain records of each transaction "
+           "and shall retain such records for a minimum period of eight years. " * 3 +
+           "Unrelated text about fees and forms. " * 30)
+DOC_104 = ("Every regulated entity shall put in place a cybersecurity policy and shall report "
+           "each cybersecurity incident to the Computer Emergency Response Team. " * 3 +
+           "Further operational provisions. " * 30)
+DOC_102 = "The office shall remain closed on the following days. " * 40
+
+IFRAME_PAGE = ("<html><body><h1>Some Regulations</h1>"
+               "<iframe src='../../web/?file=https://www.reg.example.gov/data/att/1700.pdf'>"
+               "</iframe></body></html>")
+
+
+class _Resp:
+    def __init__(self, text: str = "", content: bytes | None = None,
+                 ctype: str = "text/html", status: int = 200):
+        self.text = text
+        self.content = content if content is not None else text.encode("utf-8")
+        self.headers = {"content-type": ctype}
+        self.status_code = status
+
+    def json(self):
+        import json
+        return json.loads(self.text)
+
+
+def _html_doc(body: str) -> str:
+    return f"<html><body><main><p>{body}</p></main></body></html>"
+
+
+@pytest.fixture
+def fake_site(monkeypatch, tmp_path):
+    """A fake regulator: two listing pages, three documents, robots allows all but one path."""
+    pages = {
+        "https://reg.example.gov/Docs/Index": LISTING_P1,
+        "https://reg.example.gov/Docs/List/7": LISTING_P2,
+        "https://reg.example.gov/Docs/View.aspx?id=101": _html_doc(DOC_101),
+        "https://reg.example.gov/Docs/View.aspx?id=102": _html_doc(DOC_102),
+        "https://reg.example.gov/Docs/View.aspx?id=104": _html_doc(DOC_104),
+    }
+    calls: list[str] = []
+
+    def fake_get(client, url, log, tries=4, memo=False, **kw):
+        calls.append(url)
+        if url not in pages:
+            return None
+        return _Resp(pages[url])
+
+    monkeypatch.setattr(portal, "portal_get", fake_get)
+    monkeypatch.setattr(portal, "memoized", lambda url: False)
+    monkeypatch.setattr(R, "_robots_ok", lambda url: "id=103" not in url)
+    monkeypatch.setattr(R, "_seed", lambda url, resp, log: None)
+    monkeypatch.setattr(settings, "cache_dir", tmp_path, raising=False)
+    monkeypatch.setattr(R, "_cache_dir", lambda: tmp_path)
+    monkeypatch.setattr(settings, "discovery_regulator_lanes", True)
+    return calls
+
+
+def _src(**over):
+    src = {"name": "Example Regulator", "base_url": "https://reg.example.gov",
+           "adapter": "regulator_listing", "language": "en", "min_interval_s": 0.0,
+           "listings": [{"kind": "html", "url": "https://reg.example.gov/Docs/Index",
+                         "link_pattern": r"/Docs/View\.aspx\?id=\d+",
+                         "follow_pattern": r"/Docs/List/\d+$"}],
+           "max_screen": 10, "max_docs": 5}
+    src.update(over)
+    return src
+
+
+# ─────────────────────────── listing parser ───────────────────────────
+def test_html_listing_parser_reads_rows_titles_and_dates():
+    rows = R.parse_html_listing(LISTING_P1, "https://reg.example.gov/Docs/Index",
+                                r"/Docs/View\.aspx\?id=\d+")
+    by_id = {r.url.rsplit("=", 1)[1]: r for r in rows}
+    assert set(by_id) == {"101", "102", "103"}            # one row per URL, the PDF dup folded
+    assert by_id["101"].title.startswith("Exampleland Authority (Record Keeping")
+    assert by_id["101"].date == "12/03/2024"
+    # An anchor too short to be a name ("View") takes its row's text instead.
+    assert "Press release" in by_id["103"].title
+    assert all(r.url.startswith("https://reg.example.gov/") for r in rows)
+
+
+def test_follow_links_stays_on_the_listing_host():
+    got = R.follow_links(LISTING_P1, "https://reg.example.gov/Docs/Index", r"/Docs/List/\d+$")
+    assert got == ["https://reg.example.gov/Docs/List/7"]   # not the validator link
+
+
+def test_json_listing_parser_flattens_nested_groups_and_templates_urls():
+    data = {"groups": [{"items": [{"name": "Notice A on data", "link": "/f/a.pdf"},
+                                  {"name": "Notice B", "link": "https://x.example/b.pdf"}]},
+                       {"items": [{"name": "", "link": "/f/c.pdf"}]}]}
+    rows = R.parse_json_listing(data, {"items": "groups[].items[]", "title_field": "name",
+                                       "url_field": "link"}, "https://reg.example.gov/")
+    assert [r.url for r in rows] == ["https://reg.example.gov/f/a.pdf", "https://x.example/b.pdf"]
+    api = {"data": {"List": [{"Title": "Reg X", "FileID": "ab1", "FileName": "x.pdf",
+                              "PublishDate": "18/09/2026"}]}}
+    rows = R.parse_json_listing(api, {"items": "data.List", "title_field": "Title",
+                                      "url_template": "/Download?id={FileID}&fn={FileName}",
+                                      "date_field": "PublishDate"}, "https://reg.example.gov")
+    assert rows[0].url == "https://reg.example.gov/Download?id=ab1&fn=x.pdf"
+    assert rows[0].date == "18/09/2026"
+
+
+def test_wp_items_take_the_media_id_from_custom_fields():
+    items = [{"title": {"rendered": "Rules &amp; Policy"}, "date": "2024-01-02T00:00:00",
+              "content": {"rendered": ""}, "acf": {"file": [{"pdf": 30332}]}},
+             {"title": {"rendered": "No file at all"}, "content": {"rendered": ""}, "acf": {}}]
+    rows = R.parse_wp_items(items, {"file_fields": ["acf.file[].pdf"]}, "https://reg.example.gov")
+    assert len(rows) == 1 and rows[0].media_id == 30332 and rows[0].title == "Rules & Policy"
+
+
+def test_embedded_document_reads_a_pdf_viewer_iframe():
+    assert R.embedded_document(IFRAME_PAGE, "https://www.reg.example.gov/legal/regs/x.html") \
+        == "https://www.reg.example.gov/data/att/1700.pdf"
+    other = IFRAME_PAGE.replace("www.reg.example.gov", "cdn.elsewhere.example")
+    assert R.embedded_document(other, "https://www.reg.example.gov/legal/regs/x.html") is None
+
+
+def test_year_of_reads_gregorian_and_buddhist_era_dates():
+    assert R.year_of("18/09/2026") == 2026
+    assert R.year_of("Jul 03, 2018") == 2018
+    assert R.year_of("ประกาศ เรื่อง มาตรฐาน พ.ศ. 2567") == 2024
+    assert R.year_of("no date here") is None
+
+
+# ─────────────────────────── terms and screening ───────────────────────────
+def test_compile_term_handles_india_code_boolean_phrases():
+    assert R.compile_term('"monitor" OR "decrypt" AND "information"') == \
+        [["monitor", "decrypt"], ["information"]]
+    c = R.compile_term('"retain" AND "period" AND "records"')
+    assert R.term_in(c, "shall retain the records for a period of five years")
+    assert not R.term_in(c, "shall retain the records")
+
+
+def test_screen_text_attributes_each_indicator_only_to_matching_terms():
+    terms = [R.IndTerm("P7-I3", "retain such records"), R.IndTerm("P7-I2", "cybersecurity"),
+             R.IndTerm("P6-I1", "outside the territory")]
+    got = R.screen_text(DOC_101, terms)
+    assert set(got) == {"P7-I3"} and got["P7-I3"]["retain such records"] >= 1
+    assert set(R.screen_text(DOC_104, terms)) == {"P7-I2"}
+
+
+def test_readable_rejects_mojibake_for_a_thai_source():
+    thai = "ประกาศคณะกรรมการ เรื่อง มาตรฐานการรักษาความมั่นคงปลอดภัยไซเบอร์ " * 20
+    mojibake = "'#>Ö@0คè>Ö##!Ö@#Ö@##?Ö1@ค/@!!?P%คÜ'%อ ?\"RàN&อ#์OหNÜß@!> " * 20
+    assert R.readable(thai, "th")
+    assert not R.readable(mojibake, "th")
+    assert not R.readable("short", "en")
+
+
+def test_noise_rows_are_not_instruments():
+    assert R.is_noise("Press release on the annual sports day")
+    assert R.is_noise("ประกาศผู้ชนะการเสนอราคา ซื้อหมึกพิมพ์")
+    assert not R.is_noise("Exampleland Authority (Record Keeping) Regulations, 2024")
+
+
+# ─────────────────────────── the lane end to end (fake site) ───────────────────────────
+def test_lane_walks_bounded_screens_and_attributes(fake_site):
+    inds = get_indicators(7)
+    docs = R.search_regulator_listing(None, _src(), "", Economy.IN, inds, log=lambda m: None)
+    titles = {d.title.split("(")[1].split(")")[0]: d for d in docs}
+    # Screened by TEXT: the record-keeping regulation (retention) and the cyber directions are
+    # kept; the holiday directions say nothing an indicator asks about; the press release is
+    # dropped as noise and the robots-refused row never fetched.
+    assert set(titles) == {"Record Keeping by Licensed Operators", "Cybersecurity Framework"}
+    assert "P7-I3" in titles["Record Keeping by Licensed Operators"].found_by_indicators
+    assert "P7-I2" in titles["Cybersecurity Framework"].found_by_indicators
+    assert all(d.found_by_terms for d in docs)
+    assert all(0.62 <= d.relevance_score <= 0.95 for d in docs)
+    assert not any("id=103" in u for u in fake_site)                # robots-refused, not fetched
+    # the "see all" section page was followed (row 104 lives only there)
+    assert "https://reg.example.gov/Docs/List/7" in fake_site
+
+
+def test_lane_pagination_is_bounded_and_stops_on_an_empty_page(monkeypatch, fake_site):
+    pages_seen: list[str] = []
+    real = portal.portal_get
+
+    def spy(client, url, log, **kw):
+        pages_seen.append(url)
+        if "/Index?page=" in url:
+            n = int(url.rsplit("=", 1)[1])
+            return _Resp(LISTING_P1 if n == 1 else "<html></html>")
+        return real(client, url, log, **kw)
+
+    monkeypatch.setattr(portal, "portal_get", spy)
+    src = _src(listings=[{"kind": "html", "url": "https://reg.example.gov/Docs/Index?page={page}",
+                          "pages": 6, "link_pattern": r"/Docs/View\.aspx\?id=\d+"}])
+    R.search_regulator_listing(None, src, "", Economy.IN, get_indicators(7), log=lambda m: None)
+    listing_calls = [u for u in pages_seen if "/Index?page=" in u]
+    assert listing_calls == ["https://reg.example.gov/Docs/Index?page=1",
+                             "https://reg.example.gov/Docs/Index?page=2"]   # stop at empty
+
+
+def test_screen_cache_is_reused_on_the_second_call(fake_site):
+    inds = get_indicators(7)
+    R.search_regulator_listing(None, _src(), "", Economy.IN, inds, log=lambda m: None)
+    first = len(fake_site)
+    fake_site.clear()
+    docs = R.search_regulator_listing(None, _src(), "", Economy.IN, inds, log=lambda m: None)
+    assert docs and not any("View.aspx" in u for u in fake_site)       # only listing pages
+    assert len(fake_site) < first
+
+
+def test_title_only_mode_and_unreadable_text_fall_back_to_the_title(fake_site):
+    src = _src(screen="title")
+    docs = R.search_regulator_listing(None, src, "", Economy.IN, get_indicators(7),
+                                      log=lambda m: None)
+    assert [d for d in docs if "Cybersecurity" in d.title]        # title names the topic
+    assert not any("View.aspx" in u for u in fake_site)            # nothing fetched to screen
+
+
+def test_off_switch_returns_nothing_and_fetches_nothing(monkeypatch, fake_site):
+    monkeypatch.setattr(settings, "discovery_regulator_lanes", False)
+    lines: list[str] = []
+    assert R.search_regulator_listing(None, _src(), "", Economy.IN, get_indicators(7),
+                                      log=lines.append) == []
+    assert R.search_in_subordinate(None, {"name": "x"}, "", Economy.IN, get_indicators(7),
+                                   log=lines.append) == []
+    assert fake_site == [] and all("OFF" in ln for ln in lines)
+
+
+def test_off_switch_also_withdraws_the_lanes_budget_slots(monkeypatch):
+    """discover_live adds `adds_docs` per source; with the family off those slots go too."""
+    srcs = [{"economy": "IN", "adapter": "regulator_listing", "adds_docs": 7, "name": "r"}]
+    monkeypatch.setattr(discovery, "load_sources", lambda: srcs)
+    seen = {}
+
+    def fake_adapter(client, src, query, economy, indicators, log):
+        return []
+
+    monkeypatch.setattr(portal, "get_adapter", lambda name: fake_adapter)
+    real_cap = discovery._cap
+
+    def spy_cap(docs, max_docs, section_unit):
+        seen["max_docs"] = max_docs
+        return real_cap(docs, max_docs, section_unit)
+
+    monkeypatch.setattr(discovery, "_cap", spy_cap)
+    monkeypatch.setattr(settings, "discovery_per_indicator", False)
+    base = settings.discovery_max_docs
+    monkeypatch.setattr(settings, "discovery_regulator_lanes", True)
+    discovery.discover_live(Economy.IN, pillar=7, log=lambda m: None)
+    assert seen["max_docs"] == base + 7
+    monkeypatch.setattr(settings, "discovery_regulator_lanes", False)
+    discovery.discover_live(Economy.IN, pillar=7, log=lambda m: None)
+    assert seen["max_docs"] == base
+
+
+def test_in_subordinate_says_why_when_no_act_was_found(monkeypatch):
+    monkeypatch.setattr(settings, "discovery_regulator_lanes", True)
+    lines: list[str] = []
+    class _Client:          # a fresh client: the statute lane has recorded no Act on it
+        pass
+
+    assert R.search_in_subordinate(_Client(), {"name": "India Code subordinate"}, "",
+                                   Economy.IN, get_indicators(7), log=lines.append) == []
+    assert any("no Act found" in ln for ln in lines)
+
+
+def test_in_subordinate_query_follows_the_found_acts():
+    q = R._sub_query(["The Example Act, 2000"], '"cyber security"', ("RULE", "REGULATION"))
+    assert 'dc.identifier.act_name:"The Example Act, 2000"' in q
+    assert "dc.identifier.collection:RULE OR dc.identifier.collection:REGULATION" in q
+    assert q.endswith('("cyber security")')
+
+
+# ─────────────────────────── configuration ───────────────────────────
+def test_configured_listings_name_no_instrument():
+    """Background knowledge only: every regulator entry configures listing locations and URL
+    shapes. A listing spec may not point at a document file, and no entry carries a per-entry
+    title/number list."""
+    import re
+    srcs = [s for s in discovery.load_sources()
+            if s.get("adapter") in ("regulator_listing", "in_subordinate")]
+    assert {s["economy"] for s in srcs} >= {"IN", "TH"}
+    in_order = [s.get("adapter") for s in discovery.load_sources() if s.get("economy") == "IN"]
+    assert in_order.index("in_dspace") < in_order.index("in_subordinate")
+    for s in srcs:
+        for spec in s.get("listings") or []:
+            loc = spec.get("url") or spec.get("api_root")
+            assert loc and not re.search(r"\.(pdf|docx?)$", loc, re.I), loc
+            assert spec.get("kind") in ("html", "json", "wp")
+        assert not any(k in s for k in ("titles", "documents", "urls", "law_names"))
+
+
+def test_json_is_read_from_the_body_not_from_an_httpx_method():
+    """A memoised or metered response is a plain record (status/headers/body) with no
+    `.json()`; the JSON listing kinds must still read it."""
+    class _Plain:
+        content = '\ufeff{"docgroup": [{"docitem": [{"doctitle": "T", "doclink": "/a"}]}]}'.encode()
+        text = ""
+        headers = {"x-wp-totalpages": "2"}
+    assert R._json(_Plain())["docgroup"][0]["docitem"][0]["doctitle"] == "T"
+
+
+def test_in_subordinate_whole_index_query_has_no_act_clause():
+    q = R._sub_query([], '"transfer of personal data"', ("RULE", "REGULATION"))
+    assert "act_name" not in q and q.endswith('("transfer of personal data")')
+
+
+def test_per_entity_copies_of_one_instrument_do_not_crowd_the_budget():
+    a = "Exampleland Authority (Commercial Banks – Data Security, Technology Risk) Directions, 2025"
+    b = "Exampleland Authority (Payments Banks – Data Security, Technology Risk) Directions, 2025"
+    c = "Exampleland Authority (Commercial Banks – Customer Records) Directions, 2025"
+    assert R.near_duplicate(a, b) and not R.near_duplicate(a, c)
+    assert R.diversify([a, b, c], key=lambda t: t) == [a, c, b]

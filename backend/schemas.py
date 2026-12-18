@@ -200,6 +200,12 @@ class DiscoveredDoc(BaseModel):
     # an amending Act's commencement. Distinct from `amendment_date` (the Last Amended column):
     # it is used only to decide whether an amendment is already inside a reprint (MY).
     text_current_to: Optional[str] = None
+    # Which search term(s) surfaced this document, and on behalf of which indicator(s)
+    # (`backend/pipeline/per_indicator.py`). Empty for a document a lane found without a term
+    # (a section walk, a catalogue enumeration) or a term configured per pillar, not per
+    # indicator. Discovery-time provenance only: nothing downstream grades on it.
+    found_by_terms: list[str] = Field(default_factory=list)
+    found_by_indicators: list[str] = Field(default_factory=list)
     local_path: Optional[str] = None            # cached file
     raw_text: Optional[str] = None              # filled by extraction
 

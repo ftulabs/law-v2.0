@@ -89,7 +89,7 @@ import urllib.parse
 from typing import Callable
 
 from ..schemas import DiscoveredDoc, Economy
-from . import portal
+from . import per_indicator, portal
 
 Log = Callable[[str], None]
 
@@ -385,27 +385,13 @@ def normalise_superscripts(html: str) -> str:
     return re.sub(r"(\d)" + pattern, r"\1.\2", html or "")
 
 
-def _queries(src: dict, indicators: list, query: str) -> list[str]:
-    """This source's own Russian phrases for the pillar(s) in play, else the caller's `query`.
-
-    Same vehicle every other portal-native lane uses (`queries_p6`/`queries_p7` in
-    `data/sources.yaml`), and for the same reason: the portal indexes Russian, and an English
-    phrase fired at it matches nothing while raising nothing.
-    """
-    terms: list[str] = []
-    pillars = {getattr(ind, "pillar", None) for ind in indicators}
-    for p in (6, 7):
-        if p in pillars:
-            terms.extend(src.get(f"queries_p{p}") or [])
-    if query:
-        terms.append(query)
-    seen: set[str] = set()
-    out: list[str] = []
-    for t in terms:
-        if t and t not in seen:
-            seen.add(t)
-            out.append(t)
-    return out
+def _queries(src: dict, indicators: list, query: str) -> list[per_indicator.Term]:
+    """This source's own Russian phrases, from the shared picker (`per_indicator.pick_terms`):
+    per indicator when `src` carries `queries_by_indicator:` and the switch is on, else the
+    legacy `queries_p6`/`queries_p7` list for the pillars in play, then `query` (no cap either
+    way). The portal indexes Russian, and an English phrase fired at it matches nothing while
+    raising nothing."""
+    return per_indicator.pick_terms(src, indicators, query)
 
 
 def _seed_body(client, url: str, log: Log) -> bool:
@@ -459,7 +445,9 @@ def search_ru_ips(client, src: dict, query: str, economy: Economy, indicators: l
 
     rows_by_nd: dict[str, dict] = {}
     repealed = votes = 0
-    for i, term in enumerate(terms):
+    for i, t in enumerate(terms):
+        term = t.text
+        returned = new = 0
         for label, sort, code in passes:
             resp = portal.portal_get(client, _list_url(term, sort=sort, type_code=code), log,
                                      tries=2)
@@ -470,11 +458,17 @@ def search_ru_ips(client, src: dict, query: str, economy: Economy, indicators: l
                 continue
             rows = parse_rows(resp.content.decode(ENCODING, "replace"))
             kept = 0
+            returned += len(rows)
             for row in rows:
                 if row["nd"] in rows_by_nd:
-                    rows_by_nd[row["nd"]]["terms"].append(term)
+                    prev = rows_by_nd[row["nd"]]
+                    if term not in prev["terms"]:
+                        prev["terms"].append(term)
+                    prev["indicators"].extend(x for x in t.indicators
+                                              if x not in prev["indicators"])
                     continue
                 row["terms"] = [term]
+                row["indicators"] = list(t.indicators)
                 if not in_force(row):
                     repealed += 1
                     continue
@@ -484,6 +478,8 @@ def search_ru_ips(client, src: dict, query: str, economy: Economy, indicators: l
                 rows_by_nd[row["nd"]] = row
                 kept += 1
             log(f"[ru_ips] {term[:46]!r} ({label}): {len(rows)} rows, {kept} new in-force")
+            new += kept
+        per_indicator.log_term_yield(log, "ru_ips", i + 1, len(terms), t, returned, new)
     if repealed:
         log(f"[ru_ips] dropped {repealed} row(s) the portal marks 'Утратил силу'")
     if votes:
@@ -503,6 +499,16 @@ def search_ru_ips(client, src: dict, query: str, economy: Economy, indicators: l
     out: list[DiscoveredDoc] = []
     principals = 0
     budget = _budget()
+    if per_indicator.active_for(src):
+        # The fetch below IS this lane's budget cut, so the per-indicator floor has to be
+        # applied here, not only in `discovery`: reorder so each indicator's best rows are
+        # fetched first, then the rest in score order (a failed fetch falls through to the
+        # next row exactly as before).
+        order = [i.indicator_id for i in indicators]
+        first = per_indicator.cap_with_floor(ranked, budget, order,
+                                             indicators_of=lambda t: t[1].get("indicators", ()))
+        firsts = {id(x) for x in first}
+        ranked = first + [x for x in ranked if id(x) not in firsts]
     for score, row in ranked:
         if len(out) >= budget:
             break
@@ -510,17 +516,21 @@ def search_ru_ips(client, src: dict, query: str, economy: Economy, indicators: l
         if not _seed_body(client, url, log):
             log(f"[ru_ips] nd={row['nd']}: body not fetched — not returned")
             continue
-        out.append(portal.make_doc(
+        doc = portal.make_doc(
             economy, url, row["subject"] or row["designation"], portal_name,
-            law_number=row["designation"] or None, score=score))
+            law_number=row["designation"] or None, score=score)
+        doc.found_by_terms = list(row.get("terms") or [])
+        doc.found_by_indicators = list(row.get("indicators") or [])
+        out.append(doc)
         principals += is_principal(row)
     log(f"[ru_ips] {len(rows_by_nd)} candidates, {len(out)} documents fetched "
         f"(budget {budget}), {principals} of them principal laws")
     return out
 
 
-#: `enumerates_portal=True`: this adapter runs the whole configured query list itself on one
-#: call and ignores the `query` argument once `data/sources.yaml` supplies terms. Without the
+#: `enumerates_portal=True`: this adapter runs the whole term list `per_indicator.pick_terms`
+#: returns for this source on one call and ignores the `query` argument once `data/sources.yaml`
+#: supplies terms. Without the
 #: flag, `discovery` would call it once per generated query term and each call would re-run
 #: every configured term — the multiplication `adapter_china.py` and `adapter_indonesia.py`
 #: both had to fix.

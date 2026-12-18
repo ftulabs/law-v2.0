@@ -294,6 +294,68 @@ def screen(text: str) -> dict[str, int]:
     return {"p6": p6, "p6_local": local, "p7": p7}
 
 
+#: Which RDTII indicator each screening rule speaks to — the per-indicator attribution a
+#: gazette row carries (`per_indicator.attribute`), so the budget floor can see it. The rules are
+#: the ones `screen` already applies; nothing new decides admission.
+#:   P6 LOCALISATION (data kept / processed / served from inside the territory) -> 6.1, 6.2, 6.3
+#:   P6 OUTBOUND (data leaving the territory)                               -> 6.4
+#:   P7 personal-information duty -> 7.1; naming a 负责人 or an 影响评估 -> also 7.4;
+#:   cybersecurity duty -> 7.2; retention period -> 7.3; a state organ obtaining data -> 7.5
+#: Pillar 6 is read off the cached COUNTS (`p6_local`, and `p6 - 2*p6_local` outbound), which
+#: is exactly the rule granularity. Pillar 7's four rules share one cached count, so their split
+#: is a separate record key, `p7_ind` (`screen_p7_indicators`), filled when a text is screened.
+_P6_LOCAL_INDS = ("P6-I1", "P6-I2", "P6-I3")
+_P6_OUT_INDS = ("P6-I4",)
+_P7_DPO_RE = re.compile(r"负责人|影响评估")
+_P7_RULE_INDS = ("P7-I1", "P7-I2", "P7-I3", "P7-I5")
+
+
+def screen_p7_indicators(text: str) -> dict[str, int]:
+    """Pillar-7 screened sentences per indicator — the same sentences `screen` counts in `p7`,
+    split by the rule that matched (one sentence can carry several)."""
+    out: dict[str, int] = {}
+    for s in _SENTENCE_SPLIT.split(text or ""):
+        if len(s) < 6:
+            continue
+        for (obj, duty), ind in zip(_P7_RULES, _P7_RULE_INDS):
+            if obj.search(s) and duty.search(s):
+                out[ind] = out.get(ind, 0) + 1
+                if ind == "P7-I1" and _P7_DPO_RE.search(s):
+                    out["P7-I4"] = out.get("P7-I4", 0) + 1
+    return out
+
+
+def screened_indicators(rec: dict, pillars) -> list[str] | None:
+    """Indicator ids the screen admitted this record for, in pillar order. None when pillar 7
+    is asked for and the record predates `p7_ind` (it must be re-screened to say)."""
+    out: list[str] = []
+    if 6 in pillars:
+        local = int(rec.get("p6_local", 0))
+        if local > 0:
+            out += _P6_LOCAL_INDS
+        if int(rec.get("p6", 0)) - 2 * local > 0:
+            out += _P6_OUT_INDS
+    if 7 in pillars and int(rec.get("p7", 0)) > 0:
+        split = rec.get("p7_ind")
+        if not isinstance(split, dict):
+            return None
+        out += [i for i in ("P7-I1", "P7-I2", "P7-I3", "P7-I4", "P7-I5") if split.get(i)]
+    return out
+
+
+def _fetch_cache_text(url: str) -> str | None:
+    """The page's text from the FETCH stage's disk cache (`fetch.py`), if a run fetched it."""
+    try:
+        from . import fetch
+        entry = fetch._load_index().get(url) or {}
+        f = entry.get("file")
+        if not f:
+            return None
+        return _text_of((settings.cache_path / f).read_text(encoding="utf-8", errors="replace"))
+    except Exception:                          # noqa: BLE001 -- a miss, not an error
+        return None
+
+
 def _text_of(html: str) -> str:
     from .ocr import _html_to_text          # the SAME text the extraction stage will read
     return _html_to_text(html)
@@ -431,7 +493,9 @@ def search_cn_gazette(client, src: dict, query: str, economy: Economy, indicator
         if r is None:
             failed += 1                            # not cached: tried again next run
             continue
-        rec = screen(_text_of(r.text))
+        text = _text_of(r.text)
+        rec = screen(text)
+        rec["p7_ind"] = screen_p7_indicators(text)
         rec["v"] = SCREEN_VERSION
         screened[u] = rec
         done += 1
@@ -462,7 +526,46 @@ def search_cn_gazette(client, src: dict, query: str, economy: Economy, indicator
             for name, (hits, _local, _y, u) in ranked[:_MAX_RETURN]]
     log(f"[cn_gazette] {len(best)} instrument(s) screen positive for pillar(s) "
         f"{'/'.join(map(str, pillars))}; returning {len(docs)}")
+    from . import per_indicator
+    if per_indicator.enabled():
+        _attribute(client, docs, screened, pillars, pacer, _out_of_time, log)
     return docs
+
+
+def _attribute(client, docs, screened: dict, pillars, pacer, out_of_time, log: Log) -> None:
+    """Per-indicator attribution for the rows this call returns: which indicator's screening
+    rule admitted each (`screened_indicators`). Without it the per-indicator budget floor
+    cannot see a gazette row at all, and the row competes on score alone.
+
+    A record screened before `p7_ind` existed is re-screened — from the fetch stage's disk cache
+    when a run already fetched the page, else ONE polite request — only for the rows returned
+    here (at most `_MAX_RETURN`), within the same time budget. Run only with the per-indicator
+    switch on, so the switch-off lane is byte-for-byte what it was."""
+    from . import per_indicator
+    refreshed = fetched = 0
+    for d in docs:
+        rec = screened.get(d.source_url) or {}
+        inds = screened_indicators(rec, pillars)
+        if inds is None:
+            text = _fetch_cache_text(d.source_url)
+            if text is None and not out_of_time():
+                r = pacer.get(client, d.source_url, log, tries=2)
+                fetched += 1
+                text = _text_of(r.text) if r is not None else None
+            if text is not None:
+                rec["p7_ind"] = screen_p7_indicators(text)
+                screened[d.source_url] = rec
+                refreshed += 1
+                inds = screened_indicators(rec, pillars)
+        if inds:
+            per_indicator.attribute(d, per_indicator.Term("cn_gazette full-text screen",
+                                                          tuple(inds)))
+    if refreshed:
+        _save("screen.json", screened)
+    unattributed = sum(1 for d in docs if not d.found_by_indicators)
+    log(f"[cn_gazette] per-indicator attribution: {len(docs) - unattributed} of {len(docs)} "
+        f"row(s) ({refreshed} record(s) split by indicator now, {fetched} page(s) fetched)"
+        + (f"; {unattributed} left unattributed" if unattributed else ""))
 
 
 def warm(log: Log = print) -> None:

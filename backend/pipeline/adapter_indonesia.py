@@ -125,7 +125,10 @@ project has already measured as httpx-hostile. A future pass wanting deeper reca
 term should walk `p=2, 3, ...` explicitly rather than assume this module already does.
 CONFIRMED, not assumed (fix round 1, 2026-09-08): `p=2` on a live term ("pusat data") returned
 10 MORE rows, none repeating page 1 -- so this is a real, present ceiling this choice accepts,
-not a page 2 that would have come back empty anyway. See `task-7-report.md` for the multi-term
+not a page 2 that would have come back empty anyway. SUPERSEDED 2026-12-19 on a per-indicator
+run: `search_depth:` walks the leading topic terms past page 1, and `type_passes:` re-runs them
+under the search form's own `jenis` (instrument-type) filter — see "DEPTH" in `search_id_bpk`.
+A legacy run (DISCOVERY_PER_INDICATOR=false) still reads page 1 only. See `task-7-report.md` for the multi-term
 live count this produces (order of magnitude below the enumerate-the-whole-gazette lanes --
 Timor-Leste, Laos, Thailand, Singapore -- and closer to `adapter_china.py`'s own search-pass
 count, because both are top-K-per-query search endpoints, not catalogue walks).
@@ -155,14 +158,13 @@ from __future__ import annotations
 
 import re
 import urllib.parse
-from itertools import zip_longest
 from typing import Callable
 
 from bs4 import BeautifulSoup
 
 from ..config import settings
 from ..schemas import DiscoveredDoc, Economy
-from . import portal, robots, scrapling_fetch
+from . import per_indicator, portal, robots, scrapling_fetch
 
 Log = Callable[[str], None]
 
@@ -252,12 +254,16 @@ def _result_rows(html: str, base_url: str) -> list[tuple[str, str]]:
     return out
 
 
-def _relevance(title: str, terms: list[str], indicators: list) -> float:
+def _relevance(title: str, terms: list[str], indicators: list,
+               type_weights: tuple[tuple[str, float], ...] | None = None) -> float:
     """How much of the discovery budget this row deserves. See the module docstring's `_TYPE_
     WEIGHT` note for the statutory-hierarchy signal; combined with two more so a national Act
     that also happens to contain a search term outranks a plain hierarchy match, and a hit on
     an actual RDTII indicator phrase (rare in Indonesian, but not impossible for e.g. an
     English-titled sectoral circular) adds a little more on top.
+
+    `type_weights` replaces `_TYPE_WEIGHT` (see `_type_weights`: the source's `type_weights:`,
+    used only on a per-indicator run with `settings.discovery_type_weights` on).
 
     `discovery._score` is imported locally, matching the convention `adapter_china.py` and
     `adapter_timor.py` already use: `discovery.py` imports sibling adapters INSIDE its dispatch
@@ -267,8 +273,13 @@ def _relevance(title: str, terms: list[str], indicators: list) -> float:
     # Data Pribadi dalam Sistem Elektronik", never matched the term "pelindungan data pribadi".
     low = title.lower().replace("perlindungan", "pelindungan")
     type_weight = _DEFAULT_TYPE_WEIGHT
-    for needle, weight in _TYPE_WEIGHT:
-        if needle in low:
+    # The configured table is matched against the TYPE half of the title only ("Peraturan
+    # Pemerintah (PP) Nomor 46 Tahun 2014" of "… — Sistem Informasi Kesehatan"): the legacy
+    # table read the whole string, so a regulation whose SUBJECT names a law ("Pelaksanaan
+    # Undang-Undang Nomor …") took the statute's weight.
+    hay = low.split(" — ")[0] if type_weights else low
+    for needle, weight in (type_weights or _TYPE_WEIGHT):
+        if needle in hay:
             type_weight = weight
             break
     term_hits = sum(1 for t in terms if t and t.lower().replace("perlindungan", "pelindungan") in low)
@@ -277,50 +288,138 @@ def _relevance(title: str, terms: list[str], indicators: list) -> float:
     return round(min(0.99, max(0.05, 0.55 * type_weight + 0.30 * term_fit + 0.15 * topic_en)), 4)
 
 
-def _search_url(base: str, term: str) -> str:
-    """Page 1 of `/Search?keywords=<term>` -- see module docstring's PAGINATION note for why
-    page 1 only. `urlencode` matches the `+`-for-space form measured live off the portal's own
-    search box (`?keywords=data+pribadi`)."""
-    return base.rstrip("/") + "/Search?" + urllib.parse.urlencode({"keywords": term})
+def _search_url(base: str, term: str, page: int = 1, jenis: tuple = ()) -> str:
+    """`/Search?keywords=<term>[&jenis=<id>…][&p=<N>]`. `urlencode` matches the `+`-for-space
+    form measured live off the portal's own search box (`?keywords=data+pribadi`).
+
+    Page 1 with no type filter is exactly the URL this function always built (the legacy run's
+    URL, and the in-process/disk caches' key). `jenis` is the search form's own multi-select
+    instrument-type filter and `p` its own page parameter — both read off the live form and its
+    pager links (2026-12-19; see "DEPTH" in `search_id_bpk`), repeated `jenis=` as a browser
+    sends a multi-select."""
+    params: list[tuple[str, str]] = [("keywords", term)]
+    params += [("jenis", str(j)) for j in jenis]
+    if page > 1:
+        params.append(("p", str(page)))
+    return base.rstrip("/") + "/Search?" + urllib.parse.urlencode(params)
 
 
-def _search_terms(query: str, src: dict, indicators: list) -> list[str]:
-    """Terms to run through the search pass, capped at `_SEARCH_MAX_TERMS`.
+#: A full result page. Measured on every saved page: ten rows, the pager below them.
+_FULL_PAGE = 10
 
-    Prefers `src["queries_p6"]`/`src["queries_p7"]`, filtered to whichever pillar(s)
-    `indicators` covers -- the SAME vehicle `discovery._source_queries` already gives every
-    other portal-native lane its own query vocabulary through -- then falls back to the
-    `query` argument itself, so a call made before `data/sources.yaml` carries queries for this
-    adapter (or a direct call, as the unit tests make) still does something useful.
 
-    ⚠ ORDER IS LOAD-BEARING once `data/sources.yaml`'s `id_bpk` entry grows a `queries_p6`/
-    `queries_p7` list: config terms are appended BEFORE the passed `query`, so once either list
-    reaches `_SEARCH_MAX_TERMS` (6) entries, `query` becomes unreachable dead code -- the same
-    misclassification `adapter_china.py`'s `cn_portal` shipped with (found in the 2026-09-07
-    final review: its `queries_p6`/`queries_p7` each carry 13 terms, so `cn_portal` had to be
-    registered with `enumerates_portal=True` instead of being called once per query term).
-    `query` is only "live" today because this entry has no `queries_p6`/`queries_p7` yet --
-    re-check `portal.register("id_bpk", ...)`'s `enumerates_portal` once one is added.
+def _depth_config(src: dict) -> tuple[int, int]:
+    """(pages per term, deepest term rank paginated) for this run; (1, 0) = page 1 only.
+
+    Active only where per-indicator discovery is (`per_indicator.active_for`) AND
+    `settings.discovery_search_depth` is on, so the switch-off run is the legacy run."""
+    cfg = src.get("search_depth") or {}
+    if not (per_indicator.active_for(src) and settings.discovery_search_depth and cfg):
+        return 1, 0
+    return max(1, int(cfg.get("pages") or 1)), int(cfg.get("max_rank") or 0)
+
+
+def _type_passes(src: dict) -> tuple[list[dict], int, int]:
+    """(groups, deepest term rank re-run, pages) of the source's `type_passes:`; no groups when
+    inactive (same gating as `_depth_config`, own switch `discovery_type_passes`)."""
+    cfg = src.get("type_passes") or {}
+    if not (per_indicator.active_for(src) and settings.discovery_type_passes and cfg):
+        return [], 0, 1
+    groups = [g for g in (cfg.get("groups") or []) if g.get("jenis")]
+    return groups, int(cfg.get("max_rank") or 1), max(1, int(cfg.get("pages") or 1))
+
+
+def _type_weights(src: dict) -> tuple[tuple[str, float], ...] | None:
+    """The source's `type_weights:` (ordered needle -> weight, first match wins), or None for
+    the built-in `_TYPE_WEIGHT`. Same gating, own switch `discovery_type_weights`."""
+    cfg = src.get("type_weights")
+    if not (per_indicator.active_for(src) and settings.discovery_type_weights and cfg):
+        return None
+    if isinstance(cfg, dict):
+        cfg = list(cfg.items())
+    out = []
+    for item in cfg:
+        needle, weight = (item if isinstance(item, (list, tuple))
+                          else next(iter(item.items())))
+        out.append((str(needle).lower(), float(weight)))
+    return tuple(out) or None
+
+
+_ISSUER_STRIP = re.compile(r"\s*(?:\(|nomor\b|no\.).*$")
+
+
+def _issuer_key(title: str) -> str:
+    """The instrument type + issuer of a row ("peraturan badan siber dan sandi negara",
+    "undang-undang"), from the TYPE half of the title with the number and abbreviation cut."""
+    head = (title or "").split(" — ")[0].lower()
+    return _ISSUER_STRIP.sub("", head).strip()
+
+
+def _rerank(docs: list[DiscoveredDoc], cfg: dict,
+            best_pos: dict[str, int] | None = None) -> None:
+    """Title-free corrections to the title score, in place (`ranking:` on the source; part of
+    the `discovery_type_weights` switch, like the weights it corrects). Each is off at 0:
+
+      POSITION   the PORTAL's own order: a row BPK lists first for a term (with or without a
+                 type filter) gets + `position_bonus`, falling linearly to 0 at position
+                 `position_span`. Our score reads only the title; BPK's ranking also reads
+                 the abstract, and on a type-filtered topic search its first row is usually
+                 the principal instrument (jenis=80 "teknologi informasi" -> OJK's IT rule for
+                 commercial banks; jenis=78 "sistem pembayaran" -> BI's payment-system rule).
+      AGREEMENT  a row that several DISTINCT terms found is more central to the run than a row
+                 one term found: + `agreement_bonus` per extra term, at most `agreement_cap`.
+      ISSUER     one agency's administrative rules can fill a small budget on their own —
+                 measured 2026-12-19, pillar 7 at budget 22: seventeen rules of the cyber agency
+                 (training, competence dictionaries, staff awards), every title carrying
+                 "siber", above PP 71/2019. Past an issuer's first `issuer_free` rows, each
+                 further row loses `issuer_decay` more than the one before it.
     """
-    # The cap is PER PILLAR, so a call carrying both pillars' indicators runs both lists.
-    # (`discovery` calls this once per pillar, so production runs were never short of pillar-7
-    # terms; a combined call used to stop after queries_p6's six.)
-    pillars = {getattr(ind, "pillar", None) for ind in indicators}
-    lists = [(src.get(f"queries_p{p}") or [])[:_SEARCH_MAX_TERMS]
-             for p in (6, 7) if p in pillars]
-    terms = [t for group in zip_longest(*lists) for t in group if t]
-    if query:
-        terms.append(query)
-    cap = _SEARCH_MAX_TERMS * max(1, len(lists))
-    seen: set[str] = set()
-    out: list[str] = []
-    for t in terms:
-        if t and t not in seen:
-            seen.add(t)
-            out.append(t)
-        if len(out) >= cap:
-            break
+    bonus = float(cfg.get("agreement_bonus") or 0)
+    cap = float(cfg.get("agreement_cap") or 0)
+    free = int(cfg.get("issuer_free") or 0)
+    decay = float(cfg.get("issuer_decay") or 0)
+    pbonus = float(cfg.get("position_bonus") or 0)
+    span = max(1, int(cfg.get("position_span") or 10))
+    if pbonus and best_pos:
+        for d in docs:
+            p = best_pos.get(d.doc_id)
+            if p is not None and p < span:
+                d.relevance_score = round(min(0.99, d.relevance_score
+                                              + pbonus * (1 - p / span)), 4)
+    if bonus:
+        for d in docs:
+            extra = max(0, len(d.found_by_terms) - 1)
+            d.relevance_score = round(min(0.99, d.relevance_score + min(cap, bonus * extra)), 4)
+    if decay:
+        seen: dict[str, int] = {}
+        for d in sorted(docs, key=lambda d: d.relevance_score, reverse=True):
+            k = _issuer_key(d.title)
+            n = seen.get(k, 0)
+            seen[k] = n + 1
+            if n >= free:
+                d.relevance_score = round(max(0.05, d.relevance_score - decay * (n - free + 1)), 4)
+
+
+def _term_ranks(src: dict) -> dict[str, int]:
+    """Normalised term -> its best (lowest) position in any indicator's list. A term's rank says
+    what kind of term it is: rank 0-1 are the TOPIC words each list leads with (see the id_bpk
+    note in sources.yaml), later ranks are obligation phrases that return few rows anyway."""
+    out: dict[str, int] = {}
+    for terms in ((src.get("queries_by_indicator") or {}).values()):
+        for r, t in enumerate(terms or []):
+            k = " ".join(str(t).split()).casefold()
+            out[k] = min(out.get(k, r), r)
     return out
+
+
+def _search_terms(query: str, src: dict, indicators: list) -> list[per_indicator.Term]:
+    """Terms for the search pass: the shared picker (`per_indicator.pick_terms`).
+
+    Per indicator when `src` carries `queries_by_indicator:` and the switch is on — no cap.
+    Otherwise the legacy behaviour, unchanged: `queries_p6`/`queries_p7` for the pillars in
+    play, each capped at `_SEARCH_MAX_TERMS` (6) and interleaved, then `query`.
+    """
+    return per_indicator.pick_terms(src, indicators, query, legacy_pillar_cap=_SEARCH_MAX_TERMS)
 
 
 #: BPK's search ranks by loose full-text match unless the term is quoted. Measured 2026-09-26:
@@ -343,13 +442,19 @@ def _fetch_rows(url: str, label: str, log: Log) -> list[tuple[str, str]] | None:
         return []
 
 
-def _search_rows(base: str, term: str, i: int, n: int, log: Log) -> list[tuple[str, str]] | None:
-    """Result rows for one term: the quoted phrase first, the bare words if that finds little."""
-    label = f"term {i + 1}/{n}"
+def _search_rows(base: str, term: str, i: int, n: int, log: Log,
+                 jenis: tuple = (), pages: int = 1) -> list[tuple[str, str]] | None:
+    """Result rows for one term: the quoted phrase first, the bare words if that finds little.
+
+    `pages > 1` walks pages 2..`pages` of whichever form (quoted or bare) gave page 1, and
+    stops at the first page that is not full or brings nothing new — no request is made past
+    the end of a result list. `jenis` restricts every page to those instrument types."""
+    label = f"term {i + 1}/{n}" + (f" [jenis {','.join(map(str, jenis))}]" if jenis else "")
     tries = [f'"{term}"', term] if " " in term.strip() else [term]
     rows: list[tuple[str, str]] | None = None
+    used = None
     for q in tries:
-        url = _search_url(base, q)
+        url = _search_url(base, q, jenis=jenis)
         ok, why = robots.allowed(url, settings.crawl_user_agent)
         if not ok:
             log(f"[id_bpk] robots refused {label} ({url[:80]}) -- {why}")
@@ -358,8 +463,23 @@ def _search_rows(base: str, term: str, i: int, n: int, log: Log) -> list[tuple[s
         if got is None:
             continue
         if rows is None or len(got) > len(rows):
-            rows = got
+            rows, used = got, q
         if len(got) >= _PHRASE_MIN_ROWS:
+            break
+    if rows is None or pages <= 1 or len(rows) < _FULL_PAGE:
+        return rows
+    seen = {u for u, _ in rows}
+    for page in range(2, pages + 1):
+        url = _search_url(base, used, page=page, jenis=jenis)
+        ok, why = robots.allowed(url, settings.crawl_user_agent)
+        if not ok:
+            log(f"[id_bpk] robots refused {label} page {page} -- {why}")
+            break
+        got = _fetch_rows(url, f"{label} page {page}", log) or []
+        new = [(u, t) for u, t in got if u not in seen]
+        seen.update(u for u, _ in new)
+        rows = rows + new
+        if len(got) < _FULL_PAGE or not new:
             break
     return rows
 
@@ -393,34 +513,84 @@ def search_id_bpk(client, src: dict, query: str, economy: Economy, indicators: l
     if not terms:
         log("[id_bpk] no query terms available -- nothing to search for")
         return []
+    texts = [t.text for t in terms]
+
+    # DEPTH (2026-12-19), each part its own switch and all three inert on a legacy run:
+    #   * PAGINATION — BPK ranks ten rows a page by title match, so a topic word's page 1 is
+    #     the ten titles that repeat it most, not the ten best instruments. Each indicator's
+    #     leading TOPIC terms (rank < `search_depth.max_rank`) are walked to `pages`.
+    #   * TYPE PASSES — the search form's own `jenis` filter (instrument type, a multi-select;
+    #     read off the live form 2026-12-19: 78 = Peraturan Bank Indonesia, 80 = Peraturan OJK,
+    #     11 = Perpres …). "teknologi informasi" unfiltered is a page of statutes and regional
+    #     rules; with jenis=80 its first row is the OJK rule on IT in commercial banks. Each
+    #     group in `type_passes:` re-runs the topic terms restricted to its types.
+    #   * TYPE WEIGHTS — `type_weights:` replaces `_TYPE_WEIGHT` (see `_type_weights`).
+    pages, deep_rank = _depth_config(src)
+    groups, type_rank, type_pages = _type_passes(src)
+    weights = _type_weights(src)
+    ranks = _term_ranks(src) if (pages > 1 or groups) else {}
+
+    def _rank(term) -> int:
+        return ranks.get(" ".join(term.text.split()).casefold(), 1 << 30)
 
     out: list[DiscoveredDoc] = []
-    seen_ids: set[str] = set()
-    for i, term in enumerate(terms):
-        rows = _search_rows(base, term, i, len(terms), log)
-        if rows is None:
-            continue
+    seen: dict[str, DiscoveredDoc] = {}
+
+    best_pos: dict[str, int] = {}
+
+    def _admit(rows, term) -> int:
         added = 0
-        for link_url, title in rows:
-            score = _relevance(title, terms, indicators)
+        for pos, (link_url, title) in enumerate(rows):
+            score = _relevance(title, texts, indicators, weights)
             doc = portal.make_doc(economy, link_url, title, portal_name, score=score)
-            if doc.doc_id in seen_ids:
+            best_pos[doc.doc_id] = min(best_pos.get(doc.doc_id, pos), pos)
+            prev = seen.get(doc.doc_id)
+            if prev is not None:
+                per_indicator.attribute(prev, term)
                 continue
-            seen_ids.add(doc.doc_id)
+            per_indicator.attribute(doc, term)
+            seen[doc.doc_id] = doc
             out.append(doc)
             added += 1
-        log(f"[id_bpk] term {i + 1}/{len(terms)} ({term[:40]!r}) -> {added} new "
-            f"({len(rows)} parsed)")
+        return added
 
+    for i, term in enumerate(terms):
+        deep = pages if _rank(term) < deep_rank else 1
+        rows = _search_rows(base, term.text, i, len(terms), log, pages=deep)
+        if rows is None:
+            per_indicator.log_term_yield(log, "id_bpk", i + 1, len(terms), term, 0, 0)
+            continue
+        added = _admit(rows, term)
+        log(f"[id_bpk] term {i + 1}/{len(terms)} ({term.text[:40]!r}) -> {added} new "
+            f"({len(rows)} parsed)")
+        per_indicator.log_term_yield(log, "id_bpk", i + 1, len(terms), term, len(rows), added)
+
+    if groups:
+        topic = [t for t in terms if _rank(t) < type_rank]
+        n = len(topic) * len(groups)
+        k = 0
+        for g in groups:
+            jenis = tuple(g.get("jenis") or ())
+            label = g.get("label") or ",".join(map(str, jenis))
+            for term in topic:
+                rows = _search_rows(base, term.text, k, n, log, jenis=jenis, pages=type_pages)
+                k += 1
+                if rows is None:
+                    continue
+                added = _admit(rows, term)
+                log(f"[id_bpk] type pass {label!r}: {term.text[:40]!r} -> {added} new "
+                    f"({len(rows)} parsed)")
+                per_indicator.log_term_yield(log, f"id_bpk/{label}", k, n, term, len(rows),
+                                             added)
+
+    if weights is not None and src.get("ranking"):
+        _rerank(out, src.get("ranking") or {}, best_pos)
     return out
 
 
-#: `enumerates_portal=True` as of 2026-09-12, when `data/sources.yaml` gained this adapter's
-#: `queries_p6`/`queries_p7`. The flag does not claim the adapter walks a catalogue — it claims
-#: it consumes the WHOLE query list itself on one call and ignores the `query` argument, which
-#: is now true: `_search_terms` fills its six-term budget from the config lists before `query`
-#: is ever appended. Without it `discovery` would call this adapter once per generated query
-#: term, and each call would run all six of its own — thirty-six Scrapling round trips against
-#: a WAF-fronted host, per pillar. `adapter_china.py` opted in on 2026-09-07 for exactly this,
-#: and the docstring of `_search_terms` above predicted this change would be needed.
+#: `enumerates_portal=True`: the adapter consumes the WHOLE term list `per_indicator.pick_terms`
+#: returns for this source on one call (every indicator's terms with the switch on; the legacy
+#: six per pillar with it off), and `query` matters only as a fallback when no terms are
+#: configured. Without the flag `discovery` would call it once per term and each call would run
+#: every term again — a quadratic number of Scrapling round trips against a WAF-fronted host.
 portal.register("id_bpk", search_id_bpk, enumerates_portal=True)

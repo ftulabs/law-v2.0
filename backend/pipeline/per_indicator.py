@@ -1,0 +1,365 @@
+"""Per-indicator discovery: one term picker, one attribution record, one budget floor.
+
+WHY THE INDICATOR AND NOT THE PILLAR. `data/sources.yaml` used to key a portal's native
+queries per PILLAR (`queries_p6`, `queries_p7`), and three adapters each picked from those
+lists with their own hard-coded `for p in (6, 7)` loop and their own cap: China 6 terms in
+total, Indonesia 6 per pillar, Russia none. An indicator with no term inside the cap was never
+searched, and nothing reported it. A pillar list also cannot say WHICH indicator a term is
+for, so a document's provenance stopped at "something in pillar 6 found it".
+
+`queries_by_indicator:` on a source maps an indicator id (any of the 65, `P1-I1` …
+`P12-I4`) to that portal's terms for it. This module turns that into an ordered term list,
+records on each document which term(s) and indicator(s) found it, logs each term's yield, and
+keeps a per-indicator floor when the document budget cuts.
+
+WHY HERE, NOT IN `portal.py` OR `discovery.py`. `portal.py` is fetch mechanics plus title
+ranking, imported at the top of every adapter; the term picker is configuration semantics, and
+the off switch has to restore three different legacy behaviours, which does not belong next
+to a robots check. `discovery.py` cannot be imported by the adapters at module level (it
+imports them — a cycle). One small module holds the whole feature, so its ablation switch
+(`settings.discovery_per_indicator`) is read in one place.
+
+OFF SWITCH. With `DISCOVERY_PER_INDICATOR=false` — or on any source that carries no
+`queries_by_indicator:` — `pick_terms` returns exactly the list the pillar-keyed code returned,
+including each adapter's legacy cap; `cap_with_floor` is never called, so the cut is the plain
+score cut. `tests/test_per_indicator.py` pins the identity against frozen copies of the three
+deleted functions.
+"""
+from __future__ import annotations
+
+import re
+from collections import OrderedDict
+from dataclasses import dataclass
+from itertools import zip_longest
+from typing import Callable, Iterable, Sequence, TypeVar
+
+from ..config import settings
+
+Log = Callable[[str], None]
+T = TypeVar("T")
+
+#: Log prefix for every line this feature writes. Registered in `frontend/runview.py::STAGES`
+#: under "Discover", so the run screen files it under the right stage.
+PREFIX = "[discovery_terms]"
+
+
+@dataclass(frozen=True)
+class Term:
+    """One search term and the indicator(s) it is fired on behalf of. `indicators == ()` means
+    a legacy (per-pillar or caller-supplied) term with no indicator attribution."""
+    text: str
+    indicators: tuple[str, ...] = ()
+
+
+def enabled() -> bool:
+    return bool(settings.discovery_per_indicator)
+
+
+def active_for(src: dict) -> bool:
+    """True when this source is searched per indicator in this run."""
+    return enabled() and bool((src or {}).get("queries_by_indicator"))
+
+
+def _ind_id(ind) -> str:
+    return ind if isinstance(ind, str) else getattr(ind, "indicator_id", "")
+
+
+def _pillar_of(ind) -> int | None:
+    p = getattr(ind, "pillar", None)
+    if p is None:
+        m = re.match(r"P(\d+)-", _ind_id(ind))
+        p = int(m.group(1)) if m else None
+    try:
+        return int(p) if p is not None else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _as_list(fallback) -> list[str]:
+    if not fallback:
+        return []
+    if isinstance(fallback, str):
+        return [fallback]
+    return [f for f in fallback if f]
+
+
+def _norm(text: str) -> str:
+    return " ".join((text or "").split()).casefold()
+
+
+# ─────────────────────────── legacy (switch off) ───────────────────────────
+def legacy_terms(src: dict, indicators: Sequence, fallback=None, *,
+                 total_cap: int | None = None, pillar_cap: int | None = None,
+                 native_lang: str | None = None) -> list[str]:
+    """The pillar-keyed term list, exactly as the three deleted adapter copies built it.
+
+    China (`adapter_china._search_terms`):     total_cap=6, native_lang="zh"
+    Indonesia (`adapter_indonesia._search_terms`): pillar_cap=6 (interleaved, total 6 x lists)
+    Russia (`adapter_russia._queries`):        no cap
+    Each read `queries_p<N>` for the pillars `indicators` belong to (pillar-blind `queries:`
+    was never read by them), appended the caller's `query`, de-duplicated by exact string.
+    """
+    # (6, 7) on purpose: the legacy code read only those two lists, and the off switch must
+    # reproduce it exactly — including its blindness to any other pillar.
+    present = {_pillar_of(i) for i in indicators}
+    pillars = [p for p in (6, 7) if p in present]
+    if pillar_cap is not None:
+        lists = [(src.get(f"queries_p{p}") or [])[:pillar_cap] for p in pillars]
+        terms = [t for group in zip_longest(*lists) for t in group if t]
+        cap = pillar_cap * max(1, len(lists))
+    else:
+        terms = [t for p in pillars for t in (src.get(f"queries_p{p}") or [])]
+        cap = total_cap
+    terms.extend(_as_list(fallback))
+    if not terms and native_lang and indicators:
+        from ..rdtii.query_terms_i18n import NATIVE_QUERY_TERMS
+        native = NATIVE_QUERY_TERMS.get(native_lang, {})
+        for ind in indicators:
+            got = native.get(_ind_id(ind), [])
+            if got:
+                terms.append(got[0])
+    seen: set[str] = set()
+    out: list[str] = []
+    for t in terms:
+        if t and t not in seen:
+            seen.add(t)
+            out.append(t)
+        if cap is not None and len(out) >= cap:
+            break
+    return out
+
+
+# ─────────────────────────── the picker ───────────────────────────
+def pick_terms(src: dict, indicators: Sequence, fallback=None, *,
+               legacy_total_cap: int | None = None, legacy_pillar_cap: int | None = None,
+               native_lang: str | None = None, per_indicator: bool | None = None) -> list[Term]:
+    """Ordered `(term, indicator_ids)` list for this source and this run's indicators.
+
+    Per-indicator (switch on and `queries_by_indicator:` present):
+      * each indicator's configured terms, interleaved round-robin — every indicator's 1st
+        term before any indicator's 2nd — so no indicator is starved wherever a caller stops;
+      * de-duplicated on case/whitespace, with the indicator ids MERGED when two indicators
+        configure the same term (it is fired once, and its results count for both);
+      * NO term cap, unless `max_terms_per_indicator:` on the source or
+        `settings.discovery_terms_per_indicator_cap` sets one (WAF throttling only);
+      * an indicator with no configured term falls back, in order, to its pillar's legacy
+        `queries_p<N>` list, to the first native-language term (`native_lang`), then to the
+        caller's `fallback` — each attributed to the indicator(s) it stands in for, and the
+        gap is visible in `describe()` rather than silent.
+
+    Otherwise the legacy list (`legacy_terms`), unattributed.
+    """
+    on = enabled() if per_indicator is None else per_indicator
+    qbi = (src or {}).get("queries_by_indicator") or {}
+    if not (on and qbi):
+        return [Term(t) for t in legacy_terms(src or {}, indicators, fallback,
+                                              total_cap=legacy_total_cap,
+                                              pillar_cap=legacy_pillar_cap,
+                                              native_lang=native_lang)]
+
+    cap = int(src.get("max_terms_per_indicator") or settings.discovery_terms_per_indicator_cap
+              or 0) or None
+    lists: list[tuple[str, list[str]]] = []
+    uncovered: list = []
+    for ind in indicators:
+        terms = [t for t in (qbi.get(_ind_id(ind)) or []) if t and str(t).strip()]
+        if cap:
+            terms = terms[:cap]
+        if terms:
+            lists.append((_ind_id(ind), [str(t) for t in terms]))
+        else:
+            uncovered.append(ind)
+
+    merged: "OrderedDict[str, list]" = OrderedDict()
+
+    def _add(text: str, ids: Iterable[str]) -> None:
+        key = _norm(text)
+        if not key:
+            return
+        slot = merged.setdefault(key, [text, []])
+        for i in ids:
+            if i and i not in slot[1]:
+                slot[1].append(i)
+
+    depth = max((len(t) for _, t in lists), default=0)
+    for rank in range(depth):
+        for ind_id, terms in lists:
+            if rank < len(terms):
+                _add(terms[rank], [ind_id])
+
+    # Fallbacks for indicators the source has no vocabulary for (e.g. a pillar the config
+    # does not cover yet) — attributed to the indicators they stand in for.
+    still: list = []
+    by_pillar: dict[int | None, list] = {}
+    for ind in uncovered:
+        by_pillar.setdefault(_pillar_of(ind), []).append(ind)
+    for p, inds in by_pillar.items():
+        legacy = (src.get(f"queries_p{p}") or []) if p is not None else []
+        if legacy:
+            for t in legacy:
+                _add(t, [_ind_id(i) for i in inds])
+        else:
+            still.extend(inds)
+    if still and native_lang:
+        from ..rdtii.query_terms_i18n import NATIVE_QUERY_TERMS
+        native = NATIVE_QUERY_TERMS.get(native_lang, {})
+        rest = []
+        for ind in still:
+            got = native.get(_ind_id(ind), [])
+            if got:
+                _add(got[0], [_ind_id(ind)])
+            else:
+                rest.append(ind)
+        still = rest
+    if still:
+        for t in _as_list(fallback):
+            _add(t, [_ind_id(i) for i in still])
+    if not merged:
+        for t in _as_list(fallback):
+            _add(t, [])
+    return [Term(text, tuple(ids)) for text, ids in merged.values()]
+
+
+def describe(terms: Sequence[Term], indicators: Sequence) -> dict[str, int]:
+    """indicator id -> number of terms fired on its behalf (0 = never searched)."""
+    out = {_ind_id(i): 0 for i in indicators}
+    for t in terms:
+        for i in t.indicators:
+            out[i] = out.get(i, 0) + 1
+    return out
+
+
+# ─────────────────────────── attribution ───────────────────────────
+def attribute(doc, term: Term | str | None, indicators: Iterable[str] = ()) -> None:
+    """Record on `doc` that `term` (on behalf of its indicators) surfaced it. Idempotent."""
+    if term is None:
+        return
+    text = term.text if isinstance(term, Term) else str(term)
+    ids = list(term.indicators) if isinstance(term, Term) else []
+    ids += [i for i in indicators if i]
+    if text and text not in doc.found_by_terms:
+        doc.found_by_terms.append(text)
+    for i in ids:
+        if i not in doc.found_by_indicators:
+            doc.found_by_indicators.append(i)
+
+
+def merge_attribution(into, *others) -> None:
+    """Union the attribution of `others` into `into` (two records of one document)."""
+    for o in others:
+        if o is None or o is into:
+            continue
+        for t in o.found_by_terms:
+            if t not in into.found_by_terms:
+                into.found_by_terms.append(t)
+        for i in o.found_by_indicators:
+            if i not in into.found_by_indicators:
+                into.found_by_indicators.append(i)
+
+
+def log_term_yield(log: Log, lane: str, i: int, n: int, term: Term, returned: int,
+                   new: int) -> None:
+    """One line per term fired. Silent with the switch off, so OFF's log is today's log."""
+    if not enabled():
+        return
+    ids = ",".join(term.indicators) or "-"
+    log(f"{PREFIX} {lane} term {i}/{n} {term.text[:60]!r} for {ids}: "
+        f"{returned} returned, {new} new")
+
+
+# ─────────────────────────── the budget floor ───────────────────────────
+def cap_with_floor(items: Sequence[T], budget: int, indicator_order: Sequence[str], *,
+                   floor: int | None = None,
+                   indicators_of: Callable[[T], Iterable[str]] = lambda d: d.found_by_indicators,
+                   unit_of: Callable[[T], str] | None = None) -> list[T]:
+    """Keep `budget` units of `items` (already sorted best-first) with a per-indicator floor.
+
+    THE RULE. Units are documents, or laws when `unit_of` groups several records into one
+    (India Code ships sections; a law is admitted or not as a whole). Selection runs in two
+    passes, and the total is exactly `min(budget, number of units)`:
+
+      1. FLOOR, round-robin over the run's indicators: in round r (r < floor) every indicator
+         whose kept units number <= r takes its best not-yet-kept unit. A unit serving several
+         indicators counts once and counts for each of them — so a shared statute fills several
+         floors with one slot. Round-robin means that when floor x indicators exceeds the
+         budget, every indicator has its 1st before any has its 2nd.
+      2. FILL the rest of the budget in score order.
+
+    Output keeps the input (score) order. An indicator that found nothing reserves nothing.
+    """
+    floor = settings.discovery_indicator_floor if floor is None else floor
+    key = unit_of or (lambda d: str(id(d)))
+    units: "OrderedDict[str, list[T]]" = OrderedDict()
+    inds: dict[str, set[str]] = {}
+    for it in items:
+        k = key(it)
+        units.setdefault(k, []).append(it)
+        inds.setdefault(k, set()).update(i for i in indicators_of(it) if i)
+    order = list(units)
+    chosen: set[str] = set()
+    if floor > 0 and budget > 0:
+        count = {i: 0 for i in indicator_order}
+        for rank in range(floor):
+            for ind in indicator_order:
+                if len(chosen) >= budget:
+                    break
+                if count.get(ind, 0) > rank:
+                    continue
+                pick = next((k for k in order if k not in chosen and ind in inds[k]), None)
+                if pick is None:
+                    continue
+                chosen.add(pick)
+                for i in inds[pick]:
+                    count[i] = count.get(i, 0) + 1
+    for k in order:
+        if len(chosen) >= budget:
+            break
+        chosen.add(k)
+    return [it for k in order if k in chosen for it in units[k]]
+
+
+def floor_rescue(items: Sequence[T], indicator_order: Sequence[str], *,
+                 floor: int | None = None,
+                 indicators_of: Callable[[T], Iterable[str]] = lambda d: d.found_by_indicators
+                 ) -> list[T]:
+    """Each indicator's best `floor` items (score order assumed) — what an EARLY cut (a merge
+    break, a pre-fetch trim) must not drop, so the final floor has something to keep."""
+    floor = settings.discovery_indicator_floor if floor is None else floor
+    out: list[T] = []
+    seen: set[int] = set()
+    for ind in indicator_order:
+        n = 0
+        for it in items:
+            if n >= floor:
+                break
+            if ind in set(indicators_of(it)):
+                n += 1
+                if id(it) not in seen:
+                    seen.add(id(it))
+                    out.append(it)
+    return out
+
+
+def summarize(docs: Sequence, terms_fired: dict[str, int], indicator_order: Sequence[str],
+              log: Log, label: str = "",
+              unit_of: Callable[[object], str] | None = None) -> dict[str, int]:
+    """One line per indicator — terms fired, documents found — and a LOUD line for any
+    indicator with zero documents. Returns indicator -> documents (laws, with `unit_of`)."""
+    units: dict[str, set[str]] = {i: set() for i in indicator_order}
+    for n, d in enumerate(docs):
+        u = unit_of(d) if unit_of else str(n)
+        for i in d.found_by_indicators:
+            if i in units:
+                units[i].add(u)
+    found = {i: len(u) for i, u in units.items()}
+    tag = f" {label}" if label else ""
+    for i in indicator_order:
+        log(f"{PREFIX}{tag} {i}: {terms_fired.get(i, 0)} term(s) fired, {found[i]} document(s)")
+    for i in indicator_order:
+        if found[i] == 0:
+            why = ("no term was configured or fired for it" if not terms_fired.get(i)
+                   else f"its {terms_fired[i]} term(s) brought nothing that survived the cut")
+            log(f"{PREFIX}{tag} ZERO DOCUMENTS for {i} — {why}. This indicator was not "
+                f"searched successfully; an empty result for it is a discovery gap, not "
+                f"evidence of no law.")
+    return found
