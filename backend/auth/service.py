@@ -27,6 +27,16 @@ from ..storage.engine import get_engine, init_schema, user_sessions, users
 _EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 MIN_PASSWORD = 8
 
+# Two roles over the same data. An ADMIN runs (economy, pillar) analyses, picks engines and
+# reads what researchers decided; a RESEARCHER reads the latest stored result for a pair,
+# checks quotes and accepts or rejects rows — and can never start a run.
+ADMIN, RESEARCHER = "admin", "researcher"
+ROLES = (ADMIN, RESEARCHER)
+#: What a new account gets. Existing accounts were made admin by the schema migration
+#: (backend/storage/engine.init_schema); promote someone with
+#: `python -m backend.auth.roles set <email> admin`.
+DEFAULT_ROLE = RESEARCHER
+
 
 @dataclass(frozen=True)
 class User:
@@ -35,6 +45,11 @@ class User:
     name: str
     organisation: str | None = None
     auth_provider: str = "password"
+    role: str = DEFAULT_ROLE
+
+    @property
+    def is_admin(self) -> bool:
+        return self.role == ADMIN
 
     @property
     def display_name(self) -> str:
@@ -81,10 +96,24 @@ def _verify_password(pw: str, hashed: str | None) -> bool:
         return False
 
 
+def normalise_role(role: str | None) -> str:
+    """Anything that is not exactly a known role reads as researcher — least privilege, so a
+    NULL left by an old writer or a typo in the database can never grant the right to run."""
+    r = (role or "").strip().lower()
+    return r if r in ROLES else RESEARCHER
+
+
 def _row_to_user(row) -> User:
     m = row._mapping
     return User(user_id=m["user_id"], email=m["email"], name=m["name"] or "",
-                organisation=m["organisation"], auth_provider=m["auth_provider"] or "password")
+                organisation=m["organisation"], auth_provider=m["auth_provider"] or "password",
+                role=normalise_role(m.get("role")))
+
+
+def can_run(user) -> bool:
+    """The one test every run path asks. Server-side: app.py consults it before starting the
+    pipeline, whatever the widgets or session state say."""
+    return getattr(user, "role", None) == ADMIN
 
 
 def _token_hash(token: str) -> str:
@@ -111,12 +140,14 @@ def sign_up(email: str, password: str, name: str = "", organisation: str = "") -
     if get_user_by_email(email):
         raise AuthError("An account with that email already exists. Try signing in.")
     user = User(user_id=f"usr-{uuid.uuid4().hex[:12]}", email=email, name=(name or "").strip(),
-                organisation=(organisation or "").strip() or None, auth_provider="password")
+                organisation=(organisation or "").strip() or None, auth_provider="password",
+                role=DEFAULT_ROLE)
     with get_engine().begin() as c:
         c.execute(insert(users).values(
             user_id=user.user_id, email=user.email, name=user.name,
             organisation=user.organisation, password_hash=_hash_password(password),
-            auth_provider="password", created_at=utcnow(), last_login_at=utcnow(), is_active=1))
+            auth_provider="password", created_at=utcnow(), last_login_at=utcnow(), is_active=1,
+            role=user.role))
     return user
 
 
@@ -149,12 +180,12 @@ def sign_in_with_google(email: str, name: str = "") -> User:
                       .values(last_login_at=utcnow(), name=existing.name or (name or "").strip()))
         return existing
     user = User(user_id=f"usr-{uuid.uuid4().hex[:12]}", email=email,
-                name=(name or "").strip(), auth_provider="google")
+                name=(name or "").strip(), auth_provider="google", role=DEFAULT_ROLE)
     with get_engine().begin() as c:
         c.execute(insert(users).values(
             user_id=user.user_id, email=user.email, name=user.name, organisation=None,
             password_hash=None, auth_provider="google", created_at=utcnow(),
-            last_login_at=utcnow(), is_active=1))
+            last_login_at=utcnow(), is_active=1, role=user.role))
     return user
 
 
@@ -171,6 +202,27 @@ def change_password(user_id: str, current: str, new: str) -> None:
     with get_engine().begin() as c:
         c.execute(update(users).where(users.c.user_id == user_id)
                   .values(password_hash=_hash_password(new)))
+
+
+def set_role(email: str, role: str) -> User:
+    """Change an account's role. Raises AuthError for an unknown email or role."""
+    init_schema()
+    r = (role or "").strip().lower()
+    if r not in ROLES:
+        raise AuthError(f"Role must be one of: {', '.join(ROLES)}.")
+    existing = get_user_by_email(email)
+    if not existing:
+        raise AuthError("No account with that email.")
+    with get_engine().begin() as c:
+        c.execute(update(users).where(users.c.user_id == existing.user_id).values(role=r))
+    return get_user(existing.user_id)
+
+
+def list_users() -> list[User]:
+    init_schema()
+    with get_engine().connect() as c:
+        rows = c.execute(select(users).order_by(users.c.email)).fetchall()
+    return [_row_to_user(r) for r in rows]
 
 
 # ── sessions ─────────────────────────────────────────────────────────────

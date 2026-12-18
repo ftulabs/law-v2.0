@@ -56,7 +56,17 @@ def current_user() -> auth.User | None:
     (survives refresh)."""
     u = st.session_state.get("user")
     if u is not None:
-        return u
+        # Re-read the account on every rerun: the role decides what this session may do, so
+        # a role changed by an administrator must apply now, not at the next sign-in.
+        try:
+            fresh = auth.get_user(u.user_id)
+        except Exception:  # noqa: BLE001 — an unreadable store keeps the cached account
+            fresh = u
+        if fresh is None:              # account removed: sign the session out
+            st.session_state.pop("user", None)
+        else:
+            st.session_state["user"] = fresh
+            return fresh
     token = st.session_state.get("session_token") or _read_cookie()
     if token:
         user = auth.resolve_session(token)
@@ -427,14 +437,17 @@ def _auth_card_body() -> None:
                 st.login("google")
             except Exception:
                 st.error("Google sign-in isn't configured on this deployment.")
-    st.caption("Your email is used only to save your analysis history. "
+    st.caption("New accounts can read results, check quotes and accept or reject them; "
+               "an administrator runs the analyses. Your email is used only for your account. "
                "Passwords are stored hashed, never in plain text.")
 
 
 def require_user() -> auth.User:
     """Gate the app. Returns the signed-in user, or renders the landing page and stops."""
     if not settings.auth_enabled:                      # escape hatch for CLI-style demos
-        return auth.User(user_id="local", email="local@veritrade", name="Local user")
+        # Demo mode behaves as it always did: one local operator who can run everything.
+        return auth.User(user_id="local", email="local@veritrade", name="Local user",
+                         role=auth.ADMIN)
 
     user = current_user()
     if user is None:                                   # a completed Google flow counts as signed in
@@ -530,18 +543,28 @@ def account_control(user: auth.User) -> None:
         st.html('<div class="vt-menu"></div>')
 
         org = f" · {user.organisation}" if user.organisation else ""
+        role_word = "Administrator" if user.is_admin else "Researcher"
         st.html(f'<div class="vt-id"><div class="av">{user.initials}</div>'
                 f'<div><div class="nm">{user.display_name}</div>'
-                f'<div class="em">{user.email}{org}</div></div></div>')
+                f'<div class="em">{user.email}{org}</div>'
+                f'<div class="em">{role_word}</div></div></div>')
 
         # Real usage, straight from the audit store — tells you at a glance whether your
         # history is there, which is the thing you actually come to this menu unsure about.
+        # A researcher runs nothing, so their number is the decisions they have saved.
         try:
-            s = db.run_summary(user.user_id)
-            st.html('<div class="vt-usage">'
-                    f'<div><div class="n">{s["runs"]}</div><div class="k">analyses run</div></div>'
-                    f'<div><div class="n">{s["mappings"]}</div><div class="k">laws mapped</div></div>'
-                    '</div>')
+            if user.is_admin:
+                s = db.run_summary(user.user_id)
+                st.html('<div class="vt-usage">'
+                        f'<div><div class="n">{s["runs"]}</div><div class="k">analyses run</div></div>'
+                        f'<div><div class="n">{s["mappings"]}</div><div class="k">laws mapped</div></div>'
+                        '</div>')
+            else:
+                from backend.storage import verdicts
+                mine = verdicts.list_verdicts(reviewer_id=user.user_id, latest_only=False)
+                st.html('<div class="vt-usage">'
+                        f'<div><div class="n">{len(mine)}</div><div class="k">decisions saved</div></div>'
+                        '</div>')
         except Exception:
             pass
 

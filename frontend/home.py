@@ -56,7 +56,10 @@ PILLAR_SHORT = {
 LEVEL_WORD = {"measured": "measured end to end", "extracted": "provisions extracted",
               "reachable": "portal answers", "declared": "declared only"}
 
-MODES = {"run": "Run", "live": "Live test", "engines": "Engines", "cover": "Coverage"}
+# "decisions" is the administrator's read of what researchers accepted and rejected
+# (frontend/decisions.py). The whole start surface is admin-only: a researcher never sees it.
+MODES = {"run": "Run", "live": "Live test", "engines": "Engines", "cover": "Coverage",
+         "decisions": "Reviewer decisions"}
 
 CSS = """
   /* ── the selection column ─────────────────────────────────────────────── */

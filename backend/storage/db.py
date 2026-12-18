@@ -137,6 +137,42 @@ def list_runs(user_id: str | None = None, limit: int | None = None) -> list[dict
     return [dict(r._mapping) for r in rows]
 
 
+def latest_run_for(economy: str, pillar: int) -> dict | None:
+    """The most recent COMPLETED run that produced rows for (economy, pillar), or None.
+
+    This is what a researcher sees — no publish step: whatever an admin ran last is the
+    answer. "Completed" means the run recorded `finished_at` (a run that crashed half-way
+    never does) AND stored at least one row for this pillar, so a run that covered other
+    pillars only, or produced nothing, cannot blank out an earlier good result. Runs are
+    read across all accounts: the researcher did not launch them. Newest by finish time,
+    run id as the tie-break so the answer is deterministic.
+    """
+    code = str(getattr(economy, "value", economy) or "").upper()
+    has_rows = (select(mappings.c.run_id)
+                .where(mappings.c.pillar == int(pillar), mappings.c.economy == code)
+                .distinct())
+    q = (select(runs.c.run_id, runs.c.economy, runs.c.pillars, runs.c.started_at,
+                runs.c.finished_at, runs.c.user_id)
+         .where(runs.c.economy == code, runs.c.finished_at.is_not(None),
+                runs.c.run_id.in_(has_rows))
+         .order_by(runs.c.finished_at.desc(), runs.c.run_id.desc())
+         .limit(1))
+    with get_engine().connect() as c:
+        row = c.execute(q).fetchone()
+    return dict(row._mapping) if row else None
+
+
+def latest_result(economy: str, pillar: int) -> tuple[dict | None, list[EvidenceMapping]]:
+    """(run index row, that run's rows for this pillar) — `(None, [])` when nothing has been
+    run for the pair. The rows are `list_mappings` filtered to the pillar, so the Results
+    surface reads exactly what it reads for any other run."""
+    run = latest_run_for(economy, pillar)
+    if not run:
+        return None, []
+    rows = [m for m in list_mappings(run_id=run["run_id"]) if m.pillar == int(pillar)]
+    return run, rows
+
+
 def claim_run(run_id: str, user_id: str) -> None:
     """Attach a run to the account that launched it (set after the pipeline returns)."""
     with get_engine().begin() as c:

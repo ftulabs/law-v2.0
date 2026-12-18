@@ -69,7 +69,11 @@ from backend.schemas import ECONOMY_UN_NAME, PLACEHOLDER_LAW_NAMES, Economy, Run
 from backend.storage import db  # noqa: E402
 from backend.storage import verdicts  # noqa: E402
 
-from frontend import auth_ui, enginebench, geo, home, livetest, matrix, runview, sourcecheck, theme  # noqa: E402
+from backend import auth as _auth  # noqa: E402
+from frontend import (  # noqa: E402
+    auth_ui, decisions, enginebench, geo, home, livetest, matrix, researcher, runview,
+    sourcecheck, theme,
+)
 from frontend.theme import site_footer  # noqa: E402
 from backend.rdtii.indicators import get_indicator  # noqa: E402
 
@@ -144,6 +148,11 @@ theme.inject_css()          # tokens + typography + native-widget palette (both 
 # Renders the landing page and stops here when nobody is; everything below this
 # line therefore always has a real account to attribute runs to.
 USER = auth_ui.require_user()
+# Two interfaces over the same data. An admin gets everything below; a researcher gets
+# Country → Topic → the latest stored result (frontend/researcher.py decides what that
+# includes). The role is read from the account record on every rerun, never from a widget.
+IS_ADMIN = _auth.can_run(USER)
+SURFACE = researcher.surface(USER.role)
 
 # The palette follows Streamlit's active theme (see theme.py) — the app no longer
 # keeps a second, independent theme flag that could disagree with native widgets.
@@ -1033,6 +1042,22 @@ st.markdown(
     unsafe_allow_html=True,
 )
 
+# ── researcher: Country → Topic → latest stored result ───────────────────
+# No run, no engines, no past-run picker: the answer for a (country, topic) pair is whatever
+# an administrator ran last for it. The results below are then drawn by the same code the
+# admin's Results screen uses, so the two views cannot show different things.
+_latest = None
+if not IS_ADMIN:
+    _r_econ, _r_pillar = researcher.picker(st.session_state.get("economy", ""),
+                                           st.session_state.get("pillar", 6))
+    st.session_state["economy"], st.session_state["pillar"] = _r_econ, _r_pillar
+    _latest, _latest_rows = db.latest_result(_r_econ, _r_pillar)
+    if not _latest or not _latest_rows:
+        st.markdown(researcher.empty_state_html(_r_econ, _r_pillar), unsafe_allow_html=True)
+        site_footer()
+        st.stop()
+    st.markdown(researcher.latest_line_html(_latest), unsafe_allow_html=True)
+
 # ── run settings ───────────────────────────────────────────────────────────
 # There is no sidebar. Every control a researcher touches lives on the main screen, where
 # it can be as large and as self-explanatory as it needs to be; this block only READS what
@@ -1073,7 +1098,9 @@ top_k = 5   # grade-all ignores top_k on small corpora; large crawls scale it in
 
 # The Run button sets a flag and reruns rather than running inline: the controls must have
 # been drawn (and their values committed to the session) before the pipeline reads them.
-run_clicked = st.session_state.pop("run_requested", False)
+# Enforced HERE, not only by not drawing the button: a researcher's session can carry
+# `run_requested` (a stale tab, a crafted widget state) and it is simply dropped.
+run_clicked = st.session_state.pop("run_requested", False) and IS_ADMIN
 
 # scoped to the signed-in account, so one researcher never sees another's history
 prev = db.list_runs(user_id=USER.user_id, limit=200)
@@ -1103,7 +1130,7 @@ def past_run_picker(key: str, label: str = "Open a past analysis") -> None:
 
 
 # ── run / load state ─────────────────────────────────────────────────────
-if run_clicked and pillars:
+if run_clicked and pillars and _auth.can_run(USER):
     # Run the pipeline in a background thread so the main script thread stays free to keep
     # redrawing "while you wait" panels every ~0.25s — the log callback only ever pushes onto a
     # thread-safe queue (never calls into Streamlit directly, including from the pipeline's own
@@ -1221,7 +1248,7 @@ if run_clicked and pillars:
         st.session_state["run_id"] = None
         st.session_state["home_mode"] = "live"
         st.rerun()
-run_id = st.session_state.get("run_id")
+run_id = st.session_state.get("run_id") if IS_ADMIN else _latest["run_id"]
 if not run_id:
     # Four screens, not four tabs. A tab lives inside a completed run; on 15 October there is
     # no completed run, and the live-test surface is the first thing needed.
@@ -1264,6 +1291,10 @@ if not run_id:
     elif _mode == "cover":
         home.coverage_screen()
 
+    elif _mode == "decisions":
+        # What researchers accepted and rejected — the signal the harness is improved from.
+        decisions.render()
+
     else:
         st.session_state["_econ_names"] = ECON_NAME
         livetest.brief_screen(economy=economy, pillar=pillar,
@@ -1274,7 +1305,8 @@ if not run_id:
     st.stop()
 
 meta = db.get_run(run_id)
-mappings = db.list_mappings(run_id=run_id)
+# A researcher chose ONE topic; a run that covered two pillars shows only that one's rows.
+mappings = db.list_mappings(run_id=run_id) if IS_ADMIN else _latest_rows
 if not mappings:
     st.warning("No results were recorded for this analysis.")
     st.stop()
@@ -1336,7 +1368,7 @@ st.markdown(
 )
 
 # text-extraction quality — only when a scanned/OCR document was processed
-_ocr_panel = ocr_forensics_html(meta.ocr_reports if meta else [])
+_ocr_panel = ocr_forensics_html(meta.ocr_reports if meta else []) if SURFACE["ocr_panel"] else ""
 if _ocr_panel:
     st.markdown(_ocr_panel, unsafe_allow_html=True)
 
@@ -1347,19 +1379,20 @@ if _scorecard:
 
 # The run header carries what the sidebar used to: which run this is, and the way out of it.
 theme.inject_style(_RUNBAR_CSS)
-_hb = st.columns([2.2, 1.4, 1], gap="medium")
+_hb = st.columns([2.2, 1.4, 1], gap="medium") if SURFACE["past_runs"] else [st.container()]
 with _hb[0]:
     _when = (meta.started_at or "")[:16].replace("T", " ") if meta else ""
     st.markdown(f'<div class="rbsum big">{ECON_NAME.get(meta.economy.value, "—") if meta else "—"}'
                 f' · Pillar {", ".join(str(p) for p in sorted({m.pillar for m in mappings}))}'
                 f'<br><span>{_when} · {len(mappings)} results · run {run_id}</span></div>',
                 unsafe_allow_html=True)
-with _hb[1]:
-    past_run_picker("prev_results", "Open another analysis")
-with _hb[2]:
-    if st.button("New analysis", width="stretch", key="new_run"):
-        st.session_state.pop("run_id", None)
-        st.rerun()
+if SURFACE["past_runs"]:
+    with _hb[1]:
+        past_run_picker("prev_results", "Open another analysis")
+    with _hb[2]:
+        if st.button("New analysis", width="stretch", key="new_run"):
+            st.session_state.pop("run_id", None)
+            st.rerun()
 
 # No "Live test" tab here any more. It is a screen on the start surface now, because on the
 # day there is no completed run to open a tab from — and the tab's last line told the operator
@@ -1371,9 +1404,11 @@ with _hb[2]:
 # A key pins the tab set's identity as well (Streamlit >= 1.50), so an element appearing or
 # vanishing above it — the "set aside" count in the status strip — cannot reset it either.
 _tab_kw = {"key": f"result_tabs_{run_id}"} if "key" in inspect.signature(st.tabs).parameters else {}
-tab_ev, tab_review, tab_audit, tab_export, tab_eng = st.tabs(
-    ["Results", "Needs review", "Details", "Download", "Engines"], **_tab_kw
-)
+# The tab set comes from the role's surface: a researcher gets Results and Download only.
+_tabs = dict(zip(SURFACE["tabs"], st.tabs(list(SURFACE["tabs"]), **_tab_kw)))
+tab_ev, tab_export = _tabs["Results"], _tabs["Download"]
+tab_review, tab_audit, tab_eng = (_tabs.get("Needs review"), _tabs.get("Details"),
+                                  _tabs.get("Engines"))
 
 # ── results ────────────────────────────────────────────────────────────────
 with tab_ev:
@@ -1477,122 +1512,124 @@ with tab_ev:
         unsafe_allow_html=True)
 
 # ── needs review ───────────────────────────────────────────────────────────
-with tab_review:
-    queue = workflow.queue(run_id)
-    if queue:
-        st.markdown(f'<div class="kicker" style="margin:.4rem 0 .6rem">{len(queue)} '
-                    f'result{"s" if len(queue) != 1 else ""} waiting for a decision</div>',
-                    unsafe_allow_html=True)
-    if not queue:
-        st.markdown('<div class="quote">Nothing to review — no results fell in the amber '
-                    '“needs a check” band. You’re all set.</div>', unsafe_allow_html=True)
-    for m in queue:
-        with st.container(border=True):
-            st.markdown(
-                f'<div style="display:flex;justify-content:space-between;align-items:baseline;gap:1rem">'
-                f'<div class="law">{m.indicator_id} &middot; {m.law_name}'
-                f'<span class="cite"> — {m.article_section}</span></div></div>'
-                f'<div style="display:flex;gap:1rem;align-items:center;margin:.4rem 0 .2rem">'
-                f'<div style="max-width:300px;flex:1">{verdict_html(m.confidence_score)}</div>'
-                f'{score_stamp_html(m.raw_score, mini=True)}</div>'
-                f'<div class="quote"{_source_lang_tag(m.economy.value)}>{m.verbatim_snippet}</div>'
-                # The reviewer is being asked to approve or reject THIS row, so a snippet they
-                # cannot read is the one place a translation matters most.
-                + (f'<div class="cite" style="margin:.35rem 0 .2rem">Working '
-                   f'{m.translation_target or "English"} translation — machine-made, not the '
-                   f'citation</div><div class="quote">{m.snippet_translated}</div>'
-                   if m.snippet_translated else "")
-                + f'<div class="cite">Why this mapping · {m.mapping_rationale}</div>'
-                + (f'<div class="cite">Impact · {m.impact}</div>' if m.impact else ""),
-                unsafe_allow_html=True,
-            )
-            note = st.text_input("Note (optional)", key=f"note_{m.mapping_id}",
-                                 placeholder="optional — saved to the audit log")
-            b = st.columns([1, 1, 1.4, 1])
-            if b[0].button("Approve", key=f"ap_{m.mapping_id}", width="stretch"):
-                workflow.approve(m.mapping_id, "dashboard", note); st.rerun()
-            if b[1].button("Reject", key=f"rj_{m.mapping_id}", width="stretch"):
-                workflow.reject(m.mapping_id, "dashboard", note); st.rerun()
-            new_ind = b[2].text_input("indicator", value=m.indicator_id, key=f"ci_{m.mapping_id}",
-                                      label_visibility="collapsed")
-            if b[3].button("Fix indicator", key=f"co_{m.mapping_id}", width="stretch"):
-                workflow.correct(m.mapping_id, {"indicator_id": new_ind}, "dashboard", note); st.rerun()
+if tab_review is not None:   # admin only — see researcher.surface()
+    with tab_review:
+        queue = workflow.queue(run_id)
+        if queue:
+            st.markdown(f'<div class="kicker" style="margin:.4rem 0 .6rem">{len(queue)} '
+                        f'result{"s" if len(queue) != 1 else ""} waiting for a decision</div>',
+                        unsafe_allow_html=True)
+        if not queue:
+            st.markdown('<div class="quote">Nothing to review — no results fell in the amber '
+                        '“needs a check” band. You’re all set.</div>', unsafe_allow_html=True)
+        for m in queue:
+            with st.container(border=True):
+                st.markdown(
+                    f'<div style="display:flex;justify-content:space-between;align-items:baseline;gap:1rem">'
+                    f'<div class="law">{m.indicator_id} &middot; {m.law_name}'
+                    f'<span class="cite"> — {m.article_section}</span></div></div>'
+                    f'<div style="display:flex;gap:1rem;align-items:center;margin:.4rem 0 .2rem">'
+                    f'<div style="max-width:300px;flex:1">{verdict_html(m.confidence_score)}</div>'
+                    f'{score_stamp_html(m.raw_score, mini=True)}</div>'
+                    f'<div class="quote"{_source_lang_tag(m.economy.value)}>{m.verbatim_snippet}</div>'
+                    # The reviewer is being asked to approve or reject THIS row, so a snippet they
+                    # cannot read is the one place a translation matters most.
+                    + (f'<div class="cite" style="margin:.35rem 0 .2rem">Working '
+                       f'{m.translation_target or "English"} translation — machine-made, not the '
+                       f'citation</div><div class="quote">{m.snippet_translated}</div>'
+                       if m.snippet_translated else "")
+                    + f'<div class="cite">Why this mapping · {m.mapping_rationale}</div>'
+                    + (f'<div class="cite">Impact · {m.impact}</div>' if m.impact else ""),
+                    unsafe_allow_html=True,
+                )
+                note = st.text_input("Note (optional)", key=f"note_{m.mapping_id}",
+                                     placeholder="optional — saved to the audit log")
+                b = st.columns([1, 1, 1.4, 1])
+                if b[0].button("Approve", key=f"ap_{m.mapping_id}", width="stretch"):
+                    workflow.approve(m.mapping_id, "dashboard", note); st.rerun()
+                if b[1].button("Reject", key=f"rj_{m.mapping_id}", width="stretch"):
+                    workflow.reject(m.mapping_id, "dashboard", note); st.rerun()
+                new_ind = b[2].text_input("indicator", value=m.indicator_id, key=f"ci_{m.mapping_id}",
+                                          label_visibility="collapsed")
+                if b[3].button("Fix indicator", key=f"co_{m.mapping_id}", width="stretch"):
+                    workflow.correct(m.mapping_id, {"indicator_id": new_ind}, "dashboard", note); st.rerun()
 
 # ── details ────────────────────────────────────────────────────────────────
-with tab_audit:
-    ids = [f"{m.indicator_id} · {m.law_name[:30]} {m.article_section}" for m in mappings]
-    idx = st.selectbox("Pick a result to inspect", range(len(mappings)), format_func=lambda i: ids[i])
-    m = mappings[idx]
-    if is_no_evidence(m):
-        # A no-evidence row has nothing to score or quote — show a clean explanation instead
-        # of an all-zero confidence breakdown that reads as a broken result.
-        st.markdown(f"### {m.indicator_id} — No relevant law found")
-        st.markdown(f'<div class="cite">{m.economy.value} &middot; Pillar {m.pillar}</div>', unsafe_allow_html=True)
-        st.markdown('<div class="quote">The official portal was searched for this indicator and no active '
-                    'provision matched its legal test. It appears in the submission file as an explicit '
-                    '“No evidence” row, so the indicator is never left blank.</div>', unsafe_allow_html=True)
-        if m.source_url:
-            st.markdown(f'<div class="srcurl">Searched · <a href="{m.source_url}">{_host(m.source_url)}</a></div>',
-                        unsafe_allow_html=True)
-    else:
-        left, right = st.columns([1.3, 1])
-        with left:
-            st.markdown(f"### {m.indicator_id} — {m.law_name}")
-            st.markdown(f'<div class="cite">{m.article_section} &middot; {m.economy.value} &middot; Pillar {m.pillar} '
-                        f'&middot; {m.discovery_tag.value}</div>', unsafe_allow_html=True)
-            if m.law_name_translated:
-                st.markdown(f'<div class="cite">{m.law_name_translated}</div>',
+if tab_audit is not None:   # admin only — see researcher.surface()
+    with tab_audit:
+        ids = [f"{m.indicator_id} · {m.law_name[:30]} {m.article_section}" for m in mappings]
+        idx = st.selectbox("Pick a result to inspect", range(len(mappings)), format_func=lambda i: ids[i])
+        m = mappings[idx]
+        if is_no_evidence(m):
+            # A no-evidence row has nothing to score or quote — show a clean explanation instead
+            # of an all-zero confidence breakdown that reads as a broken result.
+            st.markdown(f"### {m.indicator_id} — No relevant law found")
+            st.markdown(f'<div class="cite">{m.economy.value} &middot; Pillar {m.pillar}</div>', unsafe_allow_html=True)
+            st.markdown('<div class="quote">The official portal was searched for this indicator and no active '
+                        'provision matched its legal test. It appears in the submission file as an explicit '
+                        '“No evidence” row, so the indicator is never left blank.</div>', unsafe_allow_html=True)
+            if m.source_url:
+                st.markdown(f'<div class="srcurl">Searched · <a href="{m.source_url}">{_host(m.source_url)}</a></div>',
                             unsafe_allow_html=True)
-            st.markdown('<div class="kicker" style="margin-top:.8rem">Exact quote</div>', unsafe_allow_html=True)
-            st.markdown(f'<div class="quote"{_source_lang_tag(m.economy.value)}>{m.verbatim_snippet}</div>',
-                        unsafe_allow_html=True)
-            if m.snippet_translated:
-                _target = m.translation_target or "English"
-                st.markdown(f'<div class="kicker" style="margin-top:.8rem">Working {_target} '
-                            f'translation — machine-made, not the citation</div>',
-                            unsafe_allow_html=True)
-                st.markdown(f'<div class="quote">{m.snippet_translated}</div>',
-                            unsafe_allow_html=True)
-            st.markdown(f'<div class="srcurl">Source · <a href="{m.source_url}">{m.source_url}</a></div>',
-                        unsafe_allow_html=True)
-            st.markdown(f'<div class="cite" style="margin-top:.6rem">Why this mapping · {m.mapping_rationale}</div>',
-                        unsafe_allow_html=True)
-            if m.raw_score is not None:
-                st.markdown('<div class="kicker" style="margin-top:.9rem">Restrictiveness score</div>', unsafe_allow_html=True)
-                st.markdown(f'<div style="display:flex;gap:.8rem;align-items:center">{score_stamp_html(m.raw_score)}'
-                            f'<span class="cite">Coverage · {m.coverage or "—"}</span></div>', unsafe_allow_html=True)
-                if m.impact:
-                    st.markdown(f'<div class="cite" style="margin-top:.5rem">Impact · {m.impact}</div>',
+        else:
+            left, right = st.columns([1.3, 1])
+            with left:
+                st.markdown(f"### {m.indicator_id} — {m.law_name}")
+                st.markdown(f'<div class="cite">{m.article_section} &middot; {m.economy.value} &middot; Pillar {m.pillar} '
+                            f'&middot; {m.discovery_tag.value}</div>', unsafe_allow_html=True)
+                if m.law_name_translated:
+                    st.markdown(f'<div class="cite">{m.law_name_translated}</div>',
                                 unsafe_allow_html=True)
-            if m.scope_flag:
-                st.markdown(f'<div style="margin-top:.7rem">{seal_html("scope").replace("s-review","s-flag")} '
-                            f'<span class="cite">{m.scope_flag} — capped so a sector-specific rule is not auto-accepted.</span></div>',
+                st.markdown('<div class="kicker" style="margin-top:.8rem">Exact quote</div>', unsafe_allow_html=True)
+                st.markdown(f'<div class="quote"{_source_lang_tag(m.economy.value)}>{m.verbatim_snippet}</div>',
                             unsafe_allow_html=True)
-        with right:
-            cb = m.confidence.model_dump()
-            _formula_plain = ("Weighted blend: 0.40 legal fit + 0.25 search + 0.20 quote grounding "
-                              "+ 0.15 scope. Caps: scope mismatch 0.55, off-topic 0.45.")
-            st.markdown('<div class="kicker">' + tip_html("How the confidence was scored",
-                        _formula_tip_inner(), right=True, plain=_formula_plain) + '</div>',
-                        unsafe_allow_html=True)
-            _LAB = {"retrieval_score": "search match", "legal_match": "legal fit",
-                    "snippet_grounding": "quote grounding", "scope_alignment": "scope fit"}
-            rows = [(k, cb[k]) for k in ("retrieval_score", "legal_match", "snippet_grounding", "scope_alignment")]
-            html = ""
-            for lab, v in rows:
-                html += (f'<div class="bd"><div class="lab">{_LAB.get(lab, lab.replace("_"," "))}</div>'
-                         f'<div class="track"><i style="width:{int(float(v)*100)}%"></i></div>'
-                         f'<div class="val">{float(v):.2f}</div></div>')
-            html += (f'<div class="bd"><div class="lab" style="color:var(--good);font-weight:600">overall</div>'
-                     f'<div class="track"><i class="final" style="width:{int(cb["final"]*100)}%"></i></div>'
-                     f'<div class="val">{cb["final"]:.2f}</div></div>')
-            st.markdown(html, unsafe_allow_html=True)
-            st.markdown(f'<div class="muted">{cb["explanation"]}</div>', unsafe_allow_html=True)
-            st.markdown('<div class="kicker" style="margin-top:.9rem">Text-reading metrics</div>', unsafe_allow_html=True)
-            st.json(m.ocr.model_dump(), expanded=False)
-            st.markdown('<div class="kicker">Search log</div>', unsafe_allow_html=True)
-            st.code("\n".join(m.retrieval_log) or "—")
-            st.markdown(f'<div class="muted">model · {m.model_version}</div>', unsafe_allow_html=True)
+                if m.snippet_translated:
+                    _target = m.translation_target or "English"
+                    st.markdown(f'<div class="kicker" style="margin-top:.8rem">Working {_target} '
+                                f'translation — machine-made, not the citation</div>',
+                                unsafe_allow_html=True)
+                    st.markdown(f'<div class="quote">{m.snippet_translated}</div>',
+                                unsafe_allow_html=True)
+                st.markdown(f'<div class="srcurl">Source · <a href="{m.source_url}">{m.source_url}</a></div>',
+                            unsafe_allow_html=True)
+                st.markdown(f'<div class="cite" style="margin-top:.6rem">Why this mapping · {m.mapping_rationale}</div>',
+                            unsafe_allow_html=True)
+                if m.raw_score is not None:
+                    st.markdown('<div class="kicker" style="margin-top:.9rem">Restrictiveness score</div>', unsafe_allow_html=True)
+                    st.markdown(f'<div style="display:flex;gap:.8rem;align-items:center">{score_stamp_html(m.raw_score)}'
+                                f'<span class="cite">Coverage · {m.coverage or "—"}</span></div>', unsafe_allow_html=True)
+                    if m.impact:
+                        st.markdown(f'<div class="cite" style="margin-top:.5rem">Impact · {m.impact}</div>',
+                                    unsafe_allow_html=True)
+                if m.scope_flag:
+                    st.markdown(f'<div style="margin-top:.7rem">{seal_html("scope").replace("s-review","s-flag")} '
+                                f'<span class="cite">{m.scope_flag} — capped so a sector-specific rule is not auto-accepted.</span></div>',
+                                unsafe_allow_html=True)
+            with right:
+                cb = m.confidence.model_dump()
+                _formula_plain = ("Weighted blend: 0.40 legal fit + 0.25 search + 0.20 quote grounding "
+                                  "+ 0.15 scope. Caps: scope mismatch 0.55, off-topic 0.45.")
+                st.markdown('<div class="kicker">' + tip_html("How the confidence was scored",
+                            _formula_tip_inner(), right=True, plain=_formula_plain) + '</div>',
+                            unsafe_allow_html=True)
+                _LAB = {"retrieval_score": "search match", "legal_match": "legal fit",
+                        "snippet_grounding": "quote grounding", "scope_alignment": "scope fit"}
+                rows = [(k, cb[k]) for k in ("retrieval_score", "legal_match", "snippet_grounding", "scope_alignment")]
+                html = ""
+                for lab, v in rows:
+                    html += (f'<div class="bd"><div class="lab">{_LAB.get(lab, lab.replace("_"," "))}</div>'
+                             f'<div class="track"><i style="width:{int(float(v)*100)}%"></i></div>'
+                             f'<div class="val">{float(v):.2f}</div></div>')
+                html += (f'<div class="bd"><div class="lab" style="color:var(--good);font-weight:600">overall</div>'
+                         f'<div class="track"><i class="final" style="width:{int(cb["final"]*100)}%"></i></div>'
+                         f'<div class="val">{cb["final"]:.2f}</div></div>')
+                st.markdown(html, unsafe_allow_html=True)
+                st.markdown(f'<div class="muted">{cb["explanation"]}</div>', unsafe_allow_html=True)
+                st.markdown('<div class="kicker" style="margin-top:.9rem">Text-reading metrics</div>', unsafe_allow_html=True)
+                st.json(m.ocr.model_dump(), expanded=False)
+                st.markdown('<div class="kicker">Search log</div>', unsafe_allow_html=True)
+                st.code("\n".join(m.retrieval_log) or "—")
+                st.markdown(f'<div class="muted">model · {m.model_version}</div>', unsafe_allow_html=True)
 
 # ── download ───────────────────────────────────────────────────────────────
 with tab_export:
@@ -1601,7 +1638,7 @@ with tab_export:
     # than buried in the JSON because the template requires it per run and per engine, and a
     # figure nobody sees is a figure nobody checks.
     _cost = meta.cost or {}
-    if _cost.get("llm") or _cost.get("ocr"):
+    if SURFACE["cost"] and (_cost.get("llm") or _cost.get("ocr")):
         _cols = st.columns(3)
         _cols[0].metric("This run cost", f"${_cost.get('total_usd', 0):.4f}")
         _cols[1].metric("Wall clock", f"{_cost.get('wall_seconds', 0):.0f}s")
@@ -1635,13 +1672,14 @@ with tab_export:
     st.dataframe(pd.read_csv(csv_path, dtype=str).fillna(""), width="stretch", height=380)
 
 # ── engines ────────────────────────────────────────────────────────────────
-with tab_eng:
-    st.markdown('<div class="quote">Changing an engine here applies to your <b>next</b> run — '
-                'this analysis keeps the engines it was made with, so the two stay comparable '
-                'side by side in your history.</div>', unsafe_allow_html=True)
-    enginebench.render(st.session_state.get("ocr_provider", settings.ocr_provider),
-                       st.session_state.get("llm_provider", settings.llm_provider),
-                       scope="tab")
+if tab_eng is not None:   # admin only — see researcher.surface()
+    with tab_eng:
+        st.markdown('<div class="quote">Changing an engine here applies to your <b>next</b> run — '
+                    'this analysis keeps the engines it was made with, so the two stay comparable '
+                    'side by side in your history.</div>', unsafe_allow_html=True)
+        enginebench.render(st.session_state.get("ocr_provider", settings.ocr_provider),
+                           st.session_state.get("llm_provider", settings.llm_provider),
+                           scope="tab")
 
 # every screen ends with the site footer, not mid-content
 site_footer()

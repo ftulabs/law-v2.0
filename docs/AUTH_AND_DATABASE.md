@@ -48,6 +48,30 @@ Sign-in issues an opaque random token. Only its **SHA-256** is stored in
 in a `vt_session` cookie (`SameSite=Lax`, `Secure` on HTTPS), which is what keeps you
 signed in across a browser refresh. Lifetime: `SESSION_DAYS` (default 14).
 
+### Roles — two interfaces over the same data
+
+| Role | Sees | Can do |
+|---|---|---|
+| `researcher` (default for new accounts) | Country → Topic → the **latest stored result** for that pair: coverage matrix, evidence panel, "Check the quote", Download | Accept / reject rows. **Cannot start a run**; sees no engine, model, OCR, key, scoring, cost or log controls |
+| `admin` | Everything: Run, Live test, Engines, Coverage, every past run, plus **Reviewer decisions** (researchers' verdicts, filterable, CSV export, rejections with reasons first) | Run analyses, change engines |
+
+- **Latest result** (`db.latest_result`): the newest run for that economy with `finished_at`
+  set AND at least one stored row for that pillar; runs from every account count. No publish
+  step — whatever an admin ran last is what researchers see. Nothing stored → a plain empty
+  state ("ask your administrator").
+- **Enforced server-side**: `app.py` drops a run request unless `auth.can_run(user)`, and the
+  role is re-read from `users` on every rerun, so a role change applies immediately.
+- **Migration**: on first boot `init_schema()` adds `users.role` and sets every existing
+  account to `admin`, so nobody loses the ability to run. A NULL/unknown role reads as
+  `researcher` (least privilege).
+- **Demo mode** (`AUTH_ENABLED=false`): the local user is an admin, as before.
+- **Change a role**:
+
+```bash
+python -m backend.auth.roles list
+python -m backend.auth.roles set someone@example.org admin
+```
+
 ---
 
 ## 3. Database
@@ -68,7 +92,7 @@ pip install "psycopg[binary]"
 
 | Table | Holds |
 |---|---|
-| `users` | account: email, name, organisation, bcrypt hash, provider, timestamps |
+| `users` | account: email, name, organisation, bcrypt hash, provider, timestamps, **role** (`admin` / `researcher`) |
 | `user_sessions` | SHA-256 of live session tokens + expiry |
 | `runs` | one row per analysis — now carries **`user_id`** (NULL for pre-accounts runs) |
 | `documents`, `provisions`, `mappings`, `review_log` | the existing audit trail, unchanged |

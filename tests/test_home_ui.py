@@ -118,7 +118,8 @@ def test_the_start_screen_offers_the_live_test_before_any_run_exists():
     """It used to be a tab inside the results, so on the day — with no earlier run — it could
     not be reached at all."""
     assert "live" in home.MODES
-    assert set(home.MODES) == {"run", "live", "engines", "cover"}
+    # "decisions" = the admin's Reviewer decisions screen (tests/test_roles_and_latest.py)
+    assert set(home.MODES) == {"run", "live", "engines", "cover", "decisions"}
 
 
 # ── the citation in a 52px cell ──────────────────────────────────────────────────────

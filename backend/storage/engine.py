@@ -8,7 +8,8 @@ file on one box. Everything now goes through a single engine built from
 The five original tables keep their EXACT historical column layout so an existing
 `outputs/veritrade.db` (hundreds of runs, ~220k provisions) keeps reading without a
 migration. New in this phase: `users` + `user_sessions`, and a nullable
-`runs.user_id` so every run is traceable to whoever launched it.
+`runs.user_id` so every run is traceable to whoever launched it. Later: `users.role`
+(admin / researcher), added in place by `init_schema` with existing accounts made admin.
 """
 from __future__ import annotations
 
@@ -71,6 +72,11 @@ users = Table(
     Column("auth_provider", String, default="password"),   # "password" | "google"
     Column("created_at", DateTime), Column("last_login_at", DateTime),
     Column("is_active", Integer, default=1),
+    # "admin" runs analyses and reads reviewers' decisions; "researcher" reads the latest
+    # result and accepts/rejects rows. Added after the table first shipped: init_schema adds
+    # the column and makes every account that existed before it an admin. NULL is read as
+    # researcher (least privilege) — see backend/auth/service.py.
+    Column("role", String),
 )
 user_sessions = Table(
     "user_sessions", metadata,
@@ -112,3 +118,11 @@ def init_schema() -> None:
         if "user_id" not in cols:
             with eng.begin() as c:
                 c.execute(text("ALTER TABLE runs ADD COLUMN user_id VARCHAR"))
+    if "users" in insp.get_table_names():
+        cols = {c["name"] for c in insp.get_columns("users")}
+        if "role" not in cols:
+            # One step, so no account is ever left without a role by this migration: the
+            # people who could run analyses before roles existed keep that ability.
+            with eng.begin() as c:
+                c.execute(text("ALTER TABLE users ADD COLUMN role VARCHAR"))
+                c.execute(text("UPDATE users SET role = 'admin' WHERE role IS NULL"))
