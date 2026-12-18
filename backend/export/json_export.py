@@ -11,6 +11,7 @@ from pathlib import Path
 
 from ..config import settings
 from ..schemas import EvidenceMapping, RunResult
+from . import source_text
 
 
 def build_payload(result: RunResult) -> dict:
@@ -71,6 +72,9 @@ def _mapping_payload(m: EvidenceMapping) -> dict:
         "review_status": m.review_status.value,
         "scope_flag": m.scope_flag,
         "provision_id": m.provision_id,
+        # Key of the cited document's extracted text in outputs/source_texts/ (see
+        # export/source_text.py) — what the "Check the quote" pane opens from this row.
+        "source_text_key": source_text.row_key(m),
         "raw_context": m.raw_context,                            # what the model saw (HITL)
         "raw_context_before": m.raw_context_before,              # README extended field
         "raw_context_after": m.raw_context_after,                # README extended field
@@ -98,6 +102,12 @@ def _mapping_payload(m: EvidenceMapping) -> dict:
 
 def export_json(result: RunResult, out_dir: Path | None = None, out_stem: str | None = None) -> Path:
     out_dir = out_dir or settings.output_path
+    # Keep the cited documents' text addressable after the cache is cleared. Best-effort and
+    # read-only with respect to the pipeline: it copies text that extraction already produced.
+    try:
+        source_text.persist_run(result)
+    except Exception:  # noqa: BLE001
+        pass
     path = Path(out_dir) / f"{out_stem or ('veritrade_' + result.meta.run_id)}.json"
     path.write_text(json.dumps(build_payload(result), indent=2, ensure_ascii=False), encoding="utf-8")
     return path

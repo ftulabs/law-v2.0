@@ -67,8 +67,9 @@ from backend.rdtii import get_indicators  # noqa: E402
 from backend.review import workflow  # noqa: E402
 from backend.schemas import ECONOMY_UN_NAME, PLACEHOLDER_LAW_NAMES, Economy, RunResult, SUBMISSION_COLUMNS, SUBMITTABLE_STATUSES  # noqa: E402
 from backend.storage import db  # noqa: E402
+from backend.storage import verdicts  # noqa: E402
 
-from frontend import auth_ui, enginebench, geo, home, livetest, matrix, runview, theme  # noqa: E402
+from frontend import auth_ui, enginebench, geo, home, livetest, matrix, runview, sourcecheck, theme  # noqa: E402
 from frontend.theme import site_footer  # noqa: E402
 from backend.rdtii.indicators import get_indicator  # noqa: E402
 
@@ -865,7 +866,7 @@ def translation_html(m) -> str:
             f'not the citation</b>{_esc(m.snippet_translated)}</div>')
 
 
-def evidence_panel_html(m) -> str:
+def evidence_panel_html(m, split: bool = False):
     """The evidence for one matrix cell, rendered beside the matrix.
 
     Deliberately leads with the indicator's own legal test and then the verbatim quote:
@@ -874,9 +875,10 @@ def evidence_panel_html(m) -> str:
     signals that produced it.
     """
     if m is None:
-        return ('<div class="evp empty"><div class="nofind">Press a cell in the matrix to read '
-                'the law behind it — the exact quote, why it was mapped there, and how '
-                'confident the system is.</div></div>')
+        html_ = ('<div class="evp empty"><div class="nofind">Press a cell in the matrix to read '
+                 'the law behind it — the exact quote, why it was mapped there, and how '
+                 'confident the system is.</div></div>')
+        return (html_, "") if split else html_
 
     ind = get_indicator(m.indicator_id)
     head = (f'<div class="evhead"><span class="evid">{matrix.num(m.indicator_id)}</span>'
@@ -885,7 +887,7 @@ def evidence_panel_html(m) -> str:
     if is_no_evidence(m):
         where = (f'<a class="evlink" href="{m.source_url}" target="_blank">'
                  f'Searched · {_host(m.source_url)}</a>') if m.source_url else ""
-        return (f'<div class="evp empty">{head}'
+        html_ = (f'<div class="evp empty">{head}'
                 f'<h4>No relevant law found</h4>'
                 f'<div class="evcite">{m.economy.value} · Pillar {m.pillar}</div>'
                 f'<div class="test"><b>{matrix.num(m.indicator_id)} '
@@ -894,6 +896,7 @@ def evidence_panel_html(m) -> str:
                 f'<div class="nofind">The official portal was searched and no active provision '
                 f'matched this test. It ships in the submission file as an explicit '
                 f'“no evidence” row, so the indicator is never left blank.</div>{where}</div>')
+        return (html_, "") if split else html_
 
     cb = m.confidence.model_dump()
     bars = "".join(
@@ -912,8 +915,8 @@ def evidence_panel_html(m) -> str:
     flag = (f'<div class="why" style="color:var(--flag)">Sector-flagged · {_esc(m.scope_flag)} '
             f'— capped so a sector-specific rule is not auto-accepted.</div>'
             if m.scope_flag else "")
-    return (
-        f'<div class="evp">{head}'
+    quote_part = (
+        f'{head}'
         f'<h4{_source_lang_tag(m.economy.value)}>{_esc(m.law_name)}</h4>'
         + (f'<div class="xname">{_esc(m.law_name_translated)}</div>'
            if getattr(m, "law_name_translated", None) else "") +
@@ -922,12 +925,17 @@ def evidence_panel_html(m) -> str:
         f'<div class="test"><b>{matrix.num(m.indicator_id)} {_esc(ind.title) if ind else ""}'
         f' — the legal test</b>{_esc(ind.legal_test) if ind else ""}</div>'
         f'<blockquote{_source_lang_tag(m.economy.value)}>{_esc(m.verbatim_snippet)}</blockquote>'
-        + translation_html(m) +
+        + translation_html(m))
+    rest_part = (
         f'<p class="why"><b>Why this mapping.</b> {_esc(m.mapping_rationale)}</p>{flag}'
         f'<div class="bars">{bars}</div>'
         f'<div style="margin-top:.7rem">{score}</div>'
-        f'<a class="evlink" href="{m.source_url}" target="_blank">{m.source_url}</a>'
-        f'</div>')
+        f'<a class="evlink" href="{m.source_url}" target="_blank">{m.source_url}</a>')
+    if split:
+        # The "Check the quote" control goes between the two halves, directly under the quote
+        # it checks — so the panel is drawn as two cards with the control between them.
+        return f'<div class="evp evtop">{quote_part}</div>', f'<div class="evp evbot">{rest_part}</div>'
+    return f'<div class="evp">{quote_part}{rest_part}</div>'
 
 
 def _money(v) -> str:
@@ -1433,7 +1441,33 @@ with tab_ev:
                                        f" · {_cands[i].confidence_score:.2f}"),
                 key=f"prov_{run_id}_{picked}")
             _shown = _cands[_i]
-        st.markdown(evidence_panel_html(_shown), unsafe_allow_html=True)
+        _ev_top, _ev_rest = evidence_panel_html(_shown, split=True)
+        st.markdown(_ev_top, unsafe_allow_html=True)
+        # "Check the quote" sits directly under the quote it checks. It opens the law's own
+        # text BELOW this row (frontend/sourcecheck.py), beside a copy of the result and the
+        # Accept / Reject decision — the matrix and this panel stay where they are.
+        _qc_flag = f"qc_on_{run_id}"
+        if _shown is not None and not is_no_evidence(_shown):
+            theme.inject_style(sourcecheck.CSS)
+            try:
+                _prior = verdicts.latest_for(_shown)
+            except Exception:  # noqa: BLE001 — an unreadable store must not hide the result
+                _prior = None
+            if _prior:
+                st.markdown(sourcecheck.prior_html(_prior, run_id), unsafe_allow_html=True)
+            _qc_open = st.session_state.get(_qc_flag, False)
+            if st.button("Hide the law text" if _qc_open else "Check the quote in the law",
+                         key=f"qc_btn_{run_id}", icon=":material/fact_check:", width="stretch",
+                         help="Open the law's own text with this quote highlighted, and record "
+                              "whether it matches."):
+                st.session_state[_qc_flag] = not _qc_open
+                st.rerun()
+        if _ev_rest:
+            st.markdown(_ev_rest, unsafe_allow_html=True)
+
+    if (st.session_state.get(f"qc_on_{run_id}") and _shown is not None
+            and not is_no_evidence(_shown)):
+        sourcecheck.section(_shown, meta, USER, run_id)
 
     # The column headers are abbreviated to fit; the full official titles go here so the
     # abbreviation never has to carry meaning on its own.

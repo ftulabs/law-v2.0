@@ -1,0 +1,173 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<style>
+  *{box-sizing:border-box;margin:0;padding:0}
+  html,body{background:transparent;color:var(--ink);
+    font-family:Inter,-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif}
+  #wrap{border:1px solid var(--rule);border-radius:14px;background:var(--panel);
+    box-shadow:var(--shadow);overflow:hidden;display:flex;flex-direction:column}
+  /* The finding first: what the check found, in words, before any of the law's text. */
+  .bar{display:flex;gap:12px;align-items:flex-start;padding:12px 14px;
+    border-bottom:1px solid var(--rule);background:var(--panel-2)}
+  .ico{flex:0 0 28px;height:28px;border-radius:8px;display:grid;place-items:center;
+    border:1px solid var(--rule);background:var(--panel)}
+  .ico svg{width:16px;height:16px;stroke:currentColor;fill:none;stroke-width:2.2;
+    stroke-linecap:round;stroke-linejoin:round}
+  .ico.found{color:var(--good)} .ico.approx{color:var(--warn)} .ico.missing{color:var(--bad)}
+  .msg{flex:1;min-width:0}
+  .msg b{display:block;font-size:14px;font-weight:600;line-height:1.35}
+  .msg span{display:block;font-size:12.5px;line-height:1.5;color:var(--ink-soft);margin-top:2px}
+  .go{flex:0 0 auto;font:inherit;font-size:12.5px;font-weight:600;color:var(--accent);
+    background:var(--panel);border:1px solid var(--rule);border-radius:8px;
+    padding:6px 10px;min-height:32px;cursor:pointer}
+  .go:hover{border-color:var(--accent)}
+  .go:focus-visible,#text:focus-visible{outline:3px solid var(--ring);outline-offset:2px}
+  .notes{display:flex;flex-direction:column;gap:6px;padding:8px 14px 0}
+  .note{font-size:12px;line-height:1.5;color:var(--ink-soft);background:var(--paper-2);
+    border:1px solid var(--rule);border-radius:8px;padding:6px 10px}
+  .note b{color:var(--ink);font-weight:600}
+  #text{position:relative;overflow-y:auto;padding:12px 16px 16px;white-space:pre-wrap;overflow-wrap:anywhere;
+    font-size:14px;line-height:1.75;color:var(--ink)}
+  .cut{display:block;font-size:12px;color:var(--ink-faint);font-style:italic;margin:2px 0 8px}
+  /* The quoted passage. Yellow, as asked — with its own dark ink so the text inside keeps
+     4.5:1 on either theme, and a 2px edge so the marked region keeps 3:1 against the panel
+     even on white, where pale yellow alone does not. Values: frontend/sourcecheck.py. */
+  mark{background:var(--hl-bg);color:var(--hl-ink);border-radius:3px;
+    box-shadow:0 0 0 2px var(--hl-edge);-webkit-box-decoration-break:clone;
+    box-decoration-break:clone;padding:0 1px}
+  /* Approximate: same colour, dashed edge — and the bar above says so in words. */
+  mark.approx{box-shadow:none;outline:2px dashed var(--hl-edge);outline-offset:1px}
+  .head{font-weight:700;background:var(--accent-soft);border-radius:3px;padding:0 2px}
+</style>
+</head>
+<body>
+<div id="wrap" role="region" aria-label="The law's text">
+  <div class="bar" id="bar"></div>
+  <div class="notes" id="notes"></div>
+  <div id="text" tabindex="0" aria-label="Law text — use the arrow keys to scroll"></div>
+</div>
+
+<script>
+/* Streamlit component protocol by hand, the same handshake as the coverage matrix. A
+   component rather than st.markdown because the highlighted passage has to be scrolled into
+   view inside a scrollable pane, which markdown cannot do reliably. */
+var P = window.parent;
+function send(type, data){
+  var m = {isStreamlitMessage:true, type:type};
+  for (var k in (data||{})) m[k] = data[k];
+  P.postMessage(m, "*");
+}
+function fitHeight(){
+  var w = document.getElementById("wrap");
+  var h = w ? Math.ceil(w.getBoundingClientRect().height) : 0;
+  if (h > 0) send("streamlit:setFrameHeight", {height: h + 4});
+}
+var ICON = {
+  found:  '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>',
+  approx: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9.5c3-3 5 3 8 0s5 3 8 0"/><path d="M4 15.5c3-3 5 3 8 0s5 3 8 0"/></svg>',
+  missing:'<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/><path d="M8.5 8.5l5 5M13.5 8.5l-5 5"/></svg>'
+};
+var lastOpen = null;
+var reduce = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+function el(tag, cls, text){
+  var e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text != null) e.textContent = text;
+  return e;
+}
+
+function toQuote(smooth){
+  var box = document.getElementById("text"), mk = document.getElementById("quote");
+  if (!box || !mk) return;
+  var top = mk.offsetTop - Math.round(box.clientHeight / 3);
+  box.scrollTo({top: Math.max(0, top), behavior: (smooth && !reduce) ? "smooth" : "auto"});
+}
+
+/* Bring the pane on screen VERTICALLY only. scrollIntoView() also scrolls sideways, and the
+   app's main column is wider than the window (hidden tooltips), so it used to shift the whole
+   results page ~400px to the left. */
+function bringIntoView(){
+  var f = window.frameElement;
+  if (!f) return;
+  var sc = f.parentElement;
+  while (sc && !(sc.scrollHeight > sc.clientHeight &&
+                 /(auto|scroll)/.test(getComputedStyle(sc).overflowY))) sc = sc.parentElement;
+  if (!sc) return;
+  var fr = f.getBoundingClientRect(), sr = sc.getBoundingClientRect();
+  var dy = 0;
+  if (fr.bottom > sr.bottom) dy = Math.min(fr.bottom - sr.bottom + 16, fr.top - sr.top - 16);
+  else if (fr.top < sr.top) dy = fr.top - sr.top - 16;
+  if (dy) sc.scrollBy({top: dy, left: 0, behavior: reduce ? "auto" : "smooth"});
+}
+
+window.addEventListener("message", function(e){
+  if (!e.data || e.data.type !== "streamlit:render") return;
+  var a = e.data.args || {};
+  for (var k in (a.tokens || {})) document.documentElement.style.setProperty(k, a.tokens[k]);
+
+  var bar = document.getElementById("bar");
+  bar.innerHTML = "";
+  var ico = el("div", "ico " + (a.tone || "missing"));
+  ico.innerHTML = ICON[a.tone] || ICON.missing;
+  var msg = el("div", "msg");
+  msg.setAttribute("role", "status");
+  msg.appendChild(el("b", null, a.title || ""));
+  if (a.detail) msg.appendChild(el("span", null, a.detail));
+  bar.appendChild(ico); bar.appendChild(msg);
+  if (a.has_mark){
+    var go = el("button", "go", "Go to the quote");
+    go.type = "button";
+    go.onclick = function(){ toQuote(true); };
+    bar.appendChild(go);
+  }
+
+  var notes = document.getElementById("notes");
+  notes.innerHTML = "";
+  (a.notes || []).forEach(function(n){
+    var d = el("div", "note");
+    if (n.lead) d.appendChild(el("b", null, n.lead + " "));
+    d.appendChild(document.createTextNode(n.text || ""));
+    notes.appendChild(d);
+  });
+  notes.style.display = (a.notes && a.notes.length) ? "flex" : "none";
+
+  var box = document.getElementById("text");
+  box.style.height = (a.height || 520) + "px";
+  if (a.lang) box.setAttribute("lang", a.lang); else box.removeAttribute("lang");
+  box.innerHTML = "";
+  if (a.cut_before) box.appendChild(el("span", "cut", a.cut_before_text || "…"));
+  (a.segments || []).forEach(function(s){
+    if (s.k === "m"){
+      var m = el("mark", a.approx ? "approx" : null, s.t);
+      m.id = "quote";
+      m.setAttribute("aria-label", a.approx ? "closest passage to the quote" : "the quoted passage");
+      box.appendChild(m);
+    } else if (s.k === "h"){
+      box.appendChild(el("span", "head", s.t));
+    } else {
+      box.appendChild(document.createTextNode(s.t));
+    }
+  });
+  if (a.cut_after) box.appendChild(el("span", "cut", a.cut_after_text || "…"));
+
+  fitHeight();
+  // Scroll only when a DIFFERENT row is opened: a rerun caused by typing a reason must not
+  // yank the reader back to the quote after they have scrolled away to read around it.
+  if (a.open_id !== lastOpen){
+    lastOpen = a.open_id;
+    requestAnimationFrame(function(){
+      toQuote(false);
+      try { bringIntoView(); }
+      catch (err) { /* cross-origin host: the pane is still on screen below the result */ }
+    });
+  }
+});
+
+send("streamlit:componentReady", {apiVersion: 1});
+fitHeight();
+</script>
+</body>
+</html>
