@@ -26,6 +26,9 @@ The ladder is deliberately checked top-down and stops at the first rung that fai
 law that was never fetched cannot also have a splitting bug — reporting both would double-count
 the same root cause and inflate whichever fix is measured next.
 
+The full-pipeline version — every gold item given one stage, shortlist and grading included,
+over either the panel workbooks or the benchmark — is `tools/stage_ledger.py`.
+
 Matching reuses the scorecard's rules (law by normalised name OR document URL, article by
 parent/child containment), so a provision counted MISSING there is looked up the same way here.
 """
@@ -40,7 +43,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from backend.corpus import store                          # noqa: E402
 from backend.eval.harness import section_key              # noqa: E402
-from backend.eval.linkage import _norm                    # noqa: E402
+from backend.eval import law_identity as li              # noqa: E402
 from tools.compare_to_key import url_keys                 # noqa: E402
 from tools.provision_scorecard import (_same_provision, key_provisions,  # noqa: E402
                                        newest, our_rows, _same_law)
@@ -54,7 +57,9 @@ def catalogue(econ: str) -> list[dict]:
     vers = store.versions_for([l["law_id"] for l in laws])
     for l in laws:
         l["_version"] = vers.get(l["law_id"])
-        l["_names"] = {n for n in (_norm(l.get("title") or ""),) if n}
+        # the same name keys the scorecard builds for the panel side, or Thai and Chinese
+        # titles never meet the panel's names (same rule as provision_scorecard._same_law)
+        l["_names"] = li.name_keys([l.get("title") or ""])
         l["_urls"] = url_keys(l.get("source_url") or "") | url_keys(l.get("body_url") or "")
     return laws
 
@@ -70,7 +75,7 @@ def law_matches(k: dict, law: dict) -> bool:
     first, for exactly this reason; this is the same key, applied here.
     """
     for ours in law["_names"]:
-        if any(n in ours or ours in n for n in k["names"]):
+        if any(li.names_match(n, ours) for n in k["names"]):
             return True
     if k.get("act_nos") and (law.get("law_number") or "").upper() in k["act_nos"]:
         return True

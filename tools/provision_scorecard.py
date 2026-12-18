@@ -34,6 +34,7 @@ from __future__ import annotations
 import csv
 import glob
 import os
+import re
 import sys
 from collections import defaultdict
 from pathlib import Path
@@ -42,8 +43,19 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from backend.eval.ground_truth import _ABSENCE_RE, load_labels   # noqa: E402
 from backend.eval.harness import label_section_key, section_key   # noqa: E402
-from backend.eval.linkage import _ACTNO_RE, _norm          # noqa: E402
+from backend.eval import law_identity as li               # noqa: E402
+from backend.eval.law_identity import norm_name as _norm   # noqa: E402,F401 (tools import it)
 from tools.compare_to_key import IND, url_keys             # noqa: E402
+
+ROOT_DIR = Path(__file__).resolve().parent.parent
+
+# Names are compared through `law_identity` (the same rule tools/stage_ledger.py uses):
+# non-ASCII digits folded, Buddhist-era years dropped, combining marks kept, an
+# "English (native)" citation split into its two names, spaceless keys, and containment
+# guarded by year, instrument kind, amending-vs-principal and coverage. Plain `linkage._norm`
+# left the panel's "พ.ศ. 2562" and the portal's "พ.ศ. ๒๕๖๒" as two different names, so Thai
+# rows citing the right Act at the right article scored MISSING; bare containment credited a
+# row from "X Act" to the panel's "X Code of Practice" / "X Standard" / "Notification under X".
 
 
 def key_provisions(econ: str) -> list[dict]:
@@ -52,14 +64,15 @@ def key_provisions(econ: str) -> list[dict]:
     for r in load_labels():
         if r.economy != econ or r.kind != "provision" or not r.sections:
             continue
-        names = {n for n in (_norm(x) for x in r.laws if len(x) > 4) if n}
+        laws = [x for x in r.laws if len(x) > 4]
+        names = li.name_keys(laws)
         # The act number, read from the RAW name before `_norm` strips the word "act".
         # Malaysia's "Services Tax Act (Act 807) 2018" is catalogued as "SERVICE TAX ACT 2018":
         # a plural and a year-versus-number apart, so containment fails in both directions, and
         # the panel cites a mirror so the URLs never meet. The number is the exact key —
         # `linkage.link_law` has always tried it first — and without it the Act read as never
         # discovered when it was in the catalogue all along.
-        act_nos = {m.group(1).upper() for x in r.laws for m in [_ACTNO_RE.search(x)] if m}
+        act_nos = li.act_numbers(r.laws)
         urls = set()
         for u in r.portal_urls + r.other_urls:
             urls |= url_keys(u)
@@ -80,7 +93,7 @@ def key_provisions(econ: str) -> list[dict]:
             if k:
                 out.append({"indicator": r.indicator_id, "names": names, "urls": urls,
                             "act_nos": act_nos, "section": k, "contested": contested,
-                            "label": f"{r.indicator_id} {sorted(names)[:1]} s.{sec}"})
+                            "label": f"{r.indicator_id} {laws[:1]} s.{sec}"})
     return out
 
 
@@ -92,11 +105,11 @@ def our_rows(path: str) -> list[dict]:
             if not law or "no evidence" in law.lower():
                 continue
             ind = (row.get("Indicator ID") or "").strip()
-            m = _ACTNO_RE.search(law)
+            acts = li.act_numbers([law])
             out.append({
                 "indicator": IND.get(ind, ind),
-                "name": _norm(law), "raw_name": law,
-                "act_no": m.group(1).upper() if m else None,
+                "name": _norm(law), "names": li.name_keys([law]), "raw_name": law,
+                "act_no": next(iter(acts)) if acts else None,
                 "urls": url_keys(row.get("Source URL") or ""),
                 "section": section_key(row.get("Article/Section") or
                                        row.get("Article / Section") or ""),
@@ -107,7 +120,7 @@ def our_rows(path: str) -> list[dict]:
 
 
 def _same_law(k: dict, r: dict) -> bool:
-    if r["name"] and any(n in r["name"] or r["name"] in n for n in k["names"]):
+    if any(li.names_match(n, ours) for n in k["names"] for ours in r["names"]):
         return True
     # An act number is an exact identifier and beats every fuzzy name rule: two instruments
     # never share one within an economy, which is what the number is for.
@@ -170,20 +183,35 @@ def score(econ: str, path: str, detail: bool = False) -> dict:
     return res
 
 
-#: Where an exported run may live, NEWEST FIRST. Every scoring tool resolves an economy's run
-#: through `newest`, so a fresh batch landing in a new directory is scored only once that
-#: directory is named here — otherwise the tools keep reporting the PREVIOUS run's numbers and
-#: nothing says so. Override for a one-off with VERITRADE_RUN_DIRS (os.pathsep-separated).
-RUN_DIRS = ("outputs/after_fixes", "outputs/budget_check", "outputs/rt_check")
+#: Where an exported run may live. Override for a one-off with VERITRADE_RUN_DIRS
+#: (os.pathsep-separated, searched in the order given).
+#:
+#: The default used to be a FIXED list of directories, and when a batch landed somewhere new
+#: every tool kept reporting the previous run's numbers — and once those directories were
+#: cleaned away, reported "no run found" for every economy. The default is now whatever
+#: exists: every directory under outputs/ holding a `<EC>_P67_<ts>.csv`, newest batch first.
+_TS = re.compile(r"_(\d{8}-\d{6})\.csv$")
+
+
+def run_dirs() -> list[str]:
+    env = [d for d in (os.environ.get("VERITRADE_RUN_DIRS") or "").split(os.pathsep) if d]
+    if env:
+        return env
+    newest_in: dict[str, str] = {}
+    for f in glob.glob(str(ROOT_DIR / "outputs" / "**" / "*_P67_*.csv"), recursive=True):
+        m = _TS.search(f)
+        if m:
+            d = os.path.dirname(f)
+            newest_in[d] = max(newest_in.get(d, ""), m.group(1))
+    return sorted(newest_in, key=lambda d: newest_in[d], reverse=True)
 
 
 def newest(econ: str) -> str | None:
-    dirs = [d for d in (os.environ.get("VERITRADE_RUN_DIRS") or "").split(os.pathsep) if d] \
-        or list(RUN_DIRS)
-    for d in dirs:
-        hits = sorted(glob.glob(f"{d}/{econ}_P67_*.csv"))
+    """The newest `<econ>_P67_<ts>.csv` in the first run directory that has one."""
+    for d in run_dirs():
+        hits = [h for h in glob.glob(os.path.join(d, f"{econ}_P67_*.csv")) if _TS.search(h)]
         if hits:
-            return hits[-1]
+            return max(hits, key=lambda h: _TS.search(h).group(1))
     return None
 
 

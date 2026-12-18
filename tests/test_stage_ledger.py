@@ -1,0 +1,260 @@
+"""Stage ledger (tools/stage_ledger.py) and the gold-item loader (backend/eval/gold_items.py).
+
+Every fixture here is INVENTED. The benchmark lives in a private repository and nothing from
+it may enter this one, so the only test that touches it reads it at runtime and skips when it
+is absent — and asserts shape, never content.
+"""
+from __future__ import annotations
+
+import csv
+
+import pytest
+
+from backend.eval.gold_items import (GoldItem, GoldSourceUnavailable, load_gold_items,
+                                     norm_indicator)
+from tools import stage_ledger as sl
+
+
+# ─────────────────────────── helpers ───────────────────────────
+def _item(article="26", level="article", ind="P6-I4", names=("Data Shield Act 2001",),
+          nums=(), urls=(), econ="XX", **kw) -> GoldItem:
+    return GoldItem(item_id=kw.pop("item_id", "t1"), source="test", split="dev", economy=econ,
+                    pillar=int(ind[1]), indicator_id=ind, level=level, law_names=list(names),
+                    law_numbers=list(nums), urls=list(urls),
+                    article=article if level == "article" else "", **kw)
+
+
+def _row(ind="6.4", law="Data Shield Act 2001", section="Section 26", num="", url="", **kw):
+    return sl._row(ind, law, num, section, url, **kw)
+
+
+# ─────────────────────────── identity ───────────────────────────
+def test_norm_indicator_forms():
+    assert norm_indicator("6.1") == "P6-I1"
+    assert norm_indicator("P7-I5") == "P7-I5"
+    assert norm_indicator("p12.i3") == "P12-I3"
+    assert norm_indicator("Pillar 6") is None
+
+
+def test_name_key_folds_thai_digits_and_buddhist_era_year():
+    a = sl.name_key("พระราชบัญญัติทดสอบ พ.ศ. ๒๕๕๐")
+    b = sl.name_key("Test Act B.E.2550 (พระราชบัญญัติทดสอบ พ.ศ. 2550)")
+    assert a and a in b
+
+
+def test_name_key_ignores_spacing_differences():
+    assert sl.name_key("ТЕСТ МЭДЭЭЛЭЛ ХУУЛЬ") == sl.name_key("ТЕСТ МЭДЭЭЛЭЛХУУЛЬ")
+
+
+def test_number_keys():
+    assert sl._num_keys(["Federal Law of 01.02.2003 № 77-ФЗ"]) >= {"77-FZ"}
+    assert "77-FZ" in sl._num_keys(["77-FZ"])
+    assert sl._num_keys(["71"]) == set()                       # bare integer: not an identity
+    assert sl._num_keys([], ["Order 2020-07-01 and 1/2/2020"]) == set()   # dates are not numbers
+    assert "9/ABC.01/2021" in sl._num_keys(["9/ABC.01/2021"])
+
+
+def test_same_law_routes():
+    k = sl.gold_key(_item(names=["Federal Law No. 77-FZ On Testing"],
+                          urls=["https://portal.example/doc?id=123456"]))
+    assert sl.same_law(k, _row(law="О тестировании", num="№ 77-ФЗ")) == "number"
+    assert sl.same_law(k, _row(law="Другой закон", url="https://portal.example/doc/123456")) \
+        == "url"
+    assert sl.same_law(k, _row(law="Other Act", num="№ 78-ФЗ")) == ""
+
+
+def test_bare_number_alone_never_links_two_laws():
+    k = sl.gold_key(_item(names=["Regulation No.71 on Things 2019"], nums=["71"]))
+    assert sl.same_law(k, _row(law="Peraturan Lain", num="71")) == ""
+
+
+@pytest.mark.parametrize("ours", ["Section 26", "s 26", "§26", "Article 26(1)", "第二十六条",
+                                  "มาตรา ๒๖", "Pasal 26", "26 дугаар зүйл"])
+def test_article_variants_cover_the_cited_article(ours):
+    k = sl.gold_key(_item(article="26"))
+    assert sl._covers(k, sl.section_key(ours))
+
+
+@pytest.mark.parametrize("ours", ["Section 26A", "Section 260", "Part 26", "Section 2"])
+def test_article_non_matches(ours):
+    k = sl.gold_key(_item(article="26"))
+    assert not sl._covers(k, sl.section_key(ours))
+
+
+def test_clause_citation_is_covered_by_its_article():
+    k = sl.gold_key(_item(article="12.7"))
+    assert sl._covers(k, sl.section_key("12 дугаар зүйл"))
+
+
+# ─────────────────────────── output side ───────────────────────────
+def test_classify_output_hit_wrong_graded_missing():
+    k = sl.gold_key(_item())
+    assert sl.classify_output(k, [_row()], [])[1] == "hit"
+    out = sl.classify_output(k, [_row(ind="7.1")], [])
+    assert out[0] == "wrong_indicator" and "P7-I1" in out[2]
+    q = _row(status="quarantined", rank=7, confidence=0.4)
+    out = sl.classify_output(k, [], [q])
+    assert out[:2] == ("missing", "graded_away") and "rank 7" in out[2]
+    assert sl.classify_output(k, [_row(section="Section 27")], [])[:2] == ("missing", None)
+
+
+def test_law_level_item_ignores_article():
+    k = sl.gold_key(_item(level="law"))
+    assert sl.classify_output(k, [_row(section="Section 99")], [])[1] == "hit"
+
+
+# ─────────────────────────── corpus side ───────────────────────────
+def _law(law_id, title, state=None, error=""):
+    d = sl._ident([title])
+    d.update(law_id=law_id, title=title, state=state, error=error)
+    return d
+
+
+def _view(state="split", sections=("25", "26"), shortlist=None):
+    return sl.CorpusView(laws=[_law("L1", "Data Shield Act 2001", state, "HTTP 404")],
+                         sections={"L1": list(sections)} if state == "split" else {},
+                         shortlist=shortlist, k={"P6-I4": 40}, n_provisions=500)
+
+
+def test_corpus_ladder_top_down():
+    k = sl.gold_key(_item())
+    other = sl.CorpusView(laws=[_law("L9", "Unrelated Matters Act")], sections={})
+    assert sl.classify_corpus(k, other)[0] == "not_catalogued"
+    assert sl.classify_corpus(k, _view(state=None))[0] == sl.UNFETCHED
+    st, ev, _ = sl.classify_corpus(k, _view(state="failed"))
+    assert st == "fetch_failed" and "404" in ev
+    assert sl.classify_corpus(k, _view(state="shell"))[0] == "not_split"
+    assert sl.classify_corpus(k, _view(sections=("25", "27")))[0] == "not_split"
+    assert sl.classify_corpus(k, _view())[0] == sl.UNRANKED
+    sl_miss = {"P6-I4": {"L1": [(3, "25")]}}
+    assert sl.classify_corpus(k, _view(shortlist=sl_miss))[0] == "not_shortlisted"
+    sl_hit = {"P6-I4": {"L1": [(3, "25"), (11, "26")]}}
+    st, ev, ids = sl.classify_corpus(k, _view(shortlist=sl_hit))
+    assert st == "graded_away" and "rank 11" in ev and ids == ["L1"]
+
+
+def test_linkage_ids_count_as_a_catalogue_match():
+    k = sl.gold_key(_item(names=["Completely Different Wording"]))
+    v = _view()
+    v.linked = {"Completely Different Wording": {"L1"}}
+    assert sl.classify_corpus(k, v, ["Completely Different Wording"])[0] == sl.UNRANKED
+
+
+# ─────────────────────────── ledger + summary ───────────────────────────
+def test_no_corpus_is_unknown_never_guessed_and_run_side_is_recorded():
+    items = [_item(item_id="a"), _item(item_id="b", names=["Never Seen Act"], article="5")]
+    docs = [sl._ident(["Data Shield Act 2001"])]
+    rows = sl.ledger_rows(items, runs={}, corpus={"XX": None},
+                          run_data={"XX": ([], [], docs)})
+    assert [r["stage"] for r in rows] == [sl.UNKNOWN, sl.UNKNOWN]
+    assert [r["run_side"] for r in rows] == ["law_in_run_docs", "law_not_in_run_docs"]
+    assert all(r["output_stage"] == "missing" for r in rows)
+
+
+def test_output_stage_wins_over_corpus():
+    rows = sl.ledger_rows([_item()], runs={}, corpus={"XX": _view(state="failed")},
+                          run_data={"XX": ([_row()], [], None)})
+    assert rows[0]["stage"] == "hit" and rows[0]["basis"] == "output"
+
+
+def test_summary_counts_and_markdown():
+    rows = [{"economy": "XX", "indicator": "P6-I4", "stage": "hit", "run_side": ""},
+            {"economy": "XX", "indicator": "P6-I4", "stage": sl.UNKNOWN,
+             "run_side": "law_not_in_run_docs"},
+            {"economy": "YY", "indicator": "P7-I1", "stage": "not_split", "run_side": ""}]
+    s = sl.summarise(rows)
+    tot = next(x for x in s if x["economy"] == "ALL")
+    assert tot["n"] == 3 and tot["hit"] == 1 and tot["unk_not_in_docs"] == 1
+    md = sl.render_markdown(s)
+    assert "| **ALL** | **ALL** | **3** |" in md and "not_split" in md
+
+
+def test_find_runs_picks_newest_timestamp(tmp_path):
+    for ts in ("20260101-000000", "20260301-000000"):
+        (tmp_path / f"XX_P67_{ts}.csv").write_text("x", encoding="utf-8")
+    (tmp_path / "XX_P67_20260301-000000.json").write_text("{}", encoding="utf-8")
+    runs = sl.find_runs(["XX", "ZZ"], [str(tmp_path)])
+    assert runs["XX"][0].endswith("20260301-000000.csv") and runs["XX"][1]
+    assert "ZZ" not in runs
+
+
+# ─────────────────────────── benchmark loader ───────────────────────────
+_ITEM_COLS = ["item_id", "split", "iso3", "pillar", "indicator_id", "finding", "gold_score",
+              "law_name", "law_name_en", "law_name_native", "law_number", "gold_urls",
+              "url_scope", "article"]
+
+
+def _write(path, cols, rows):
+    with open(path, "w", encoding="utf-8-sig", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=cols)
+        w.writeheader()
+        w.writerows(rows)
+
+
+@pytest.fixture
+def fake_bench(tmp_path):
+    base = dict(split="dev", iso3="SGP", pillar="6", indicator_id="6.4", finding="restriction",
+                gold_score="1.0", law_name="Data Shield Act 2001", law_name_en="Data Shield Act 2001",
+                law_name_native="", law_number="", gold_urls="https://law.example/act/42",
+                url_scope="law", article="26(1)")
+    rows = [dict(base, item_id="i1"),
+            dict(base, item_id="i2", article="", url_scope="cell",
+                 gold_urls="https://cell.example/page"),
+            dict(base, item_id="i3", split="pool", pillar="8", indicator_id="8.1"),
+            dict(base, item_id="i4", iso3="ZZZ", finding="no_restriction")]
+    _write(tmp_path / "items.csv", _ITEM_COLS, rows)
+    _write(tmp_path / "law_aliases.csv", ["iso3", "law_name_en", "law_name_native", "law_number"],
+           [{"iso3": "SGP", "law_name_en": "Data Shield Act 2001",
+             "law_name_native": "Akta Perisai Data 2001", "law_number": "Act 42"}])
+    return tmp_path
+
+
+def test_benchmark_loader_filters_and_shapes(fake_bench):
+    items = load_gold_items("benchmark", directory=fake_bench, splits=["dev"],
+                            economies=["SG"], pillars=[6])
+    assert [i.item_id for i in items] == ["i1", "i2"]
+    a, b = items
+    assert (a.economy, a.indicator_id, a.level, a.article) == ("SG", "P6-I4", "article", "26(1)")
+    assert b.level == "law"
+    assert "Akta Perisai Data 2001" in a.law_names and "Act 42" in a.law_numbers
+    # a cell-scoped URL is not an identity; the law-scoped one is pooled onto the sibling item
+    assert "https://cell.example/page" not in b.urls
+    assert "https://law.example/act/42" in b.urls
+    allx = load_gold_items("benchmark", directory=fake_bench)
+    assert {i.economy for i in allx} == {"SG", "ZZZ"}
+    assert next(i for i in allx if i.item_id == "i4").contested
+
+
+def test_benchmark_missing_is_a_clear_error(tmp_path, monkeypatch):
+    monkeypatch.setenv("VERITRADE_BENCHMARK_DIR", str(tmp_path / "nowhere"))
+    with pytest.raises(GoldSourceUnavailable, match="items.csv"):
+        load_gold_items("benchmark")
+    with pytest.raises(ValueError):
+        load_gold_items("elsewhere")
+
+
+def test_real_benchmark_shape_if_present():
+    """Reads the private benchmark at runtime; skipped where it is not cloned."""
+    try:
+        items = load_gold_items("benchmark", splits=["dev"], pillars=[6, 7])
+    except GoldSourceUnavailable as exc:
+        pytest.skip(str(exc))
+    assert items
+    assert all(i.split == "dev" and i.pillar in (6, 7) for i in items)
+    assert all(norm_indicator(i.indicator_id) == i.indicator_id for i in items)
+    assert all(i.level in ("article", "law") for i in items)
+
+
+def test_panel_items_mirror_the_scorecard_key():
+    """The ledger's output-side numbers must reproduce provision_scorecard's on the same run:
+    the article-level panel items are exactly its key_provisions, in order."""
+    from backend.eval.ground_truth import DATABASE_XLSX
+    from backend.config import ROOT
+    if not (ROOT / DATABASE_XLSX).exists():
+        pytest.skip("panel workbook not present")
+    from tools.provision_scorecard import key_provisions
+    for econ in ("SG", "MY"):
+        keys = key_provisions(econ)
+        items = [i for i in load_gold_items("panel", economies=[econ]) if i.level == "article"]
+        assert [(k["indicator"], k["section"]) for k in keys] == \
+               [(i.indicator_id, sl.gold_key(i)["section"]) for i in items]
