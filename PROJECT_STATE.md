@@ -86,6 +86,144 @@ from their real portal enumerators and are the only ones whose numbers are self-
 
 Priority order. `[ ]` not started · `[~]` in progress · `[x]` done (move to §5 and prune).
 
+### Next direction — set by the team 2026-12-19 (order: C first, then B, then A)
+
+> **Reviewed the same day — read [`docs/next-direction-2026-12.md`](docs/next-direction-2026-12.md)
+> before acting on C/B/A below.** It proposes the stored corpus (`docs/precompute-corpus.md`,
+> L4–L6 unwired) as the backbone for all three, a measurement phase first, and lists four
+> decisions the team still owes. The C/B/A order below is the team's original; the review's
+> phase order is NOT yet approved.
+>
+> **Decided 2026-12-19:** the hackathon is over — this is now a research harness for a paper,
+> so §1's panel rules are history, not constraints. **All paid LLM grading is ON HOLD** (cost);
+> near-term work is the zero-API part of the plan. Periodic runs + corpus store go on the Sager
+> host (the whole machine is off Tailscale since ~2026-12-15, not just `cloudflared`; the team
+> restarts it). Grading moves to the team's own `ml` host, which now serves `Qwen4-35B-A3B` —
+> `.env` still names the old model and must be fixed before any local-grader run.
+>
+> **Paper constraints (read `research/PROGRESS.md` — a private repo nested at `research/`):**
+> the product side opens answer-key labels for **pillars 6 and 7 only**; pillars 8, 9, 12 are
+> held out and every other pillar is unassigned, so neither is parsed, whatever item C below
+> says about "extend `ground_truth.py` first". Harness freeze (`harness-v1` tag) is the first
+> week of January 2027; submission 28 January. Every new component needs an off switch for
+> ablation. The DTRI benchmark is already built under `research/benchmark/`. Plan re-cut:
+> `docs/next-direction-2026-12.md` §7.
+
+- **Stage ledger, benchmark dev split, 448 items, runs of 2026-09-29/30** (`tools/stage_ledger.py`,
+  `logs/stage_ledger_benchmark-dev_20261219-022916.md`, law identity in
+  `backend/eval/law_identity.py`): **hit 93 · wrong indicator 72 · graded away 1 · law in the
+  run's documents but lost later 94 · law never discovered 188** (IN 52, ID 50, TH 32, CN 19,
+  RU 13, SG 9, AU 7, MY 3, MN 3). Discovery is the largest loss. **What is missing is mostly
+  not statutes**: regulator and subordinate instruments on hosts with no lane — OJK / BI /
+  Perpres / Permen (ID); IFSCA, RBI, IRDAI, DoT, CERT-In, Rules under Acts (IN); PDPC, NCSC,
+  NBTC, BoT notifications (TH). List: `logs/discovery_misses_dev.csv`. Earlier figures
+  (116 hits, 153 undiscovered) were wrong in both directions: loose name/URL matching credited
+  38 laws that were not there. Local grader measured the same day: `ml`, Qwen4-35B-A3B,
+  2.65 calls/s at 16-way, kappa 0.641 vs the paid grader (`logs/grader_bench_ml/`).
+- **Per-indicator discovery built 2026-12-19** (`backend/pipeline/per_indicator.py`; switch
+  `DISCOVERY_PER_INDICATOR`, floor `DISCOVERY_INDICATOR_FLOOR`; `queries_by_indicator` in
+  `sources.yaml` for cn_portal / id_bpk / ru_ips / in_dspace, pillars 6–7). Discovery-only,
+  gold (indicator, law) pairs found, OFF → ON at budget 40 (`tools/measure_discovery.py`,
+  `logs/measure_discovery/`): **CN P6 2→9 of 15 · CN P7 5→8 of 23 · ID P6 10→12 of 21 ·
+  ID P7 14→20 of 32 · IN P6 3→4 of 15 · IN P7 7→8 of 33 · RU not measured** (pravo.gov.ru
+  unreachable from this network that day). Lessons: (i) on a title-ranked search (BPK),
+  obligation phrases alone did WORSE than the legacy list — each indicator must lead with a
+  short topic term; (ii) remaining misses are depth, not vocabulary: ID 17/18 are on BPK below
+  page 1; IN 26/33 and CN 12/20 sit on other official hosts with no lane. China's figure
+  excludes `cn_gazette`. India ON is CPU-slow (~400 s, 2,533 candidates, cause not found).
+  Follow-ups running: ID pagination/type passes + CN notice filter; regulator-listing lanes
+  for IN and TH.
+- **Discovery depth, same day** (`tests/test_discovery_depth.py`; switches
+  `discovery_search_depth`, `discovery_type_passes`, `discovery_type_weights`,
+  `discovery_cn_issuance_notices`). ID ON at budget 40: **P6 11→15 of 21, P7 20→20 (21 at 80)
+  of 32** — BPK pagination + passes filtered by the portal's own `jenis` type ids + type weights
+  that actually match BPK's labels ("peraturan ojk" never matched "Peraturan Otoritas Jasa
+  Keuangan"). CN cn_portal-only ON at 40: **P6 9→10, P7 8→11** (issuance notices 关于印发…的通知
+  are opened and kept when they carry the instrument's text). ⚠ **CN as deployed (portal +
+  gazette, default budget 52): ON is NOT reliably better than OFF** (P6 OFF 10 / ON 7; P7 OFF 7 /
+  ON 9, non-monotonic in budget) — a law found by both lanes keeps the lower-scored copy and
+  gazette rows carry no indicator attribution; fix in progress. ⚠ ID re-rank constants were
+  tuned on the same dev set they are scored on — treat the ID gain as optimistic until checked
+  on other economies/pillars.
+- **"Wrong indicator" is mostly a COUNTING artefact, not a grading fault** (2026-12-19, all 72
+  read; `tools/indicator_confusion.py`, `logs/indicator_confusion/diagnosis.md`). 56 of 72 are
+  the ledger's own counting: 38 are ABSENCE findings (the key cites an article to show the
+  indicator is NOT met — we were right not to file it), 14 law-level items, 4 inverted 7.2
+  items. 8 look miscoded in the gold. Only ~8 are real losses, and those are lost UPSTREAM
+  (shortlist / September grader / second-pass check, e.g. TH PDPA s42 refused because the
+  element wording demands words *appointing* a DPO) — each (provision, indicator) pair is graded
+  independently, so there is no P7-I1 "magnet" and no legal_test rewrite is justified.
+  **TODO in `tools/stage_ledger.py`:** separate absence findings (7 of the 93 "hits" are also
+  absence findings) and report quarantined-under-gold-indicator as graded_away. Until then the
+  ledger's hit / wrong-indicator numbers are not a clean denominator. Grading prompt v2
+  (`GRADER_PROMPT_VERSION`, commit e270b3f) replaces the leaked PIPL art.40 example; on a
+  138-pair regression set with Qwen4 on `ml`: v1 0.964 / 0.964, v2 0.971. ⚠ The new Chinese
+  example was written from memory — check its text against the official source. ⚠ Other gold
+  answers still sit in the prompt (examples 3, 5, 6, 2b; PIPL art 40 + DPDP s16 inside P6-I4's
+  legal_test, which also feeds retrieval). ⚠ `ml` returned one connection error at 16-way.
+- ⚠ **Corpus-first, first measurement (Malaysia, 2026-12-19): whole catalogue is WORSE at the
+  shipped budget.** Store complete (1,412 laws, 60,766 provisions, ~1.3 GB with source files /
+  0.25 GB without). L4 `backend/corpus/select.py` built (commit ca5e701, `SELECTOR_VERSION`).
+  Of 60 dev gold items: cited provision present in the store 45; in the shortlist at k=150 —
+  **September run's 36 documents: 27 · whole store: 21 · whole store at 2×: 24**. The two laws
+  the catalogue adds (SOSMA, Computer Crimes Act) do not reach the shortlist. Cause found:
+  duplicate documents (PDPA stored 3×, guidance 2×) hold 25% of shortlist slots; 15 items are
+  code-of-practice clauses split at Part level, not per clause (`not_split`). **Do not switch
+  to corpus-first until** (i) a selector `@v2` drops provisions whose text already exists in
+  another stored version, (ii) codes of practice are split per clause, and (iii) re-measured.
+  Six ledger identity bugs fixed on this first real corpus run (see commit).
+- **Regulator-listing lanes, India + Thailand (2026-12-19, commit e51a706,
+  `backend/pipeline/adapter_regulator_listing.py`, switch `DISCOVERY_REGULATOR_LANES`).**
+  Discovery only, gold pairs at default budget: **IN P6 4→7 of 15 · IN P7 8→10 of 33 ·
+  TH P6 4→4 of 7 · TH P7 13→13 of 25** (16 by a Thai subject-line check — the listing writes
+  "กมช." where the gold writes the committee's full name). In: ifsca.gov.in (JSON API),
+  rbi.org.in, sebi.gov.in, meity.gov.in (WP REST), India Code RULE/REGULATION collections
+  (`in_subordinate`), ncsa.or.th, bot.or.th, mdes.go.th. **Out, disclosed:** irdai.gov.in,
+  pfrda.org.in, drive.ncsa.or.th (robots refuse); cert-in.org.in, mca.gov.in (unreachable);
+  dot.gov.in (file ids 404); pdpc.or.th, nbtc.go.th, moph.go.th, creditinfocommittee.or.th
+  (bot challenge — not attempted). Open: IFSCA's top-10 cut is unstable run to run; RBI's 2025
+  consolidation renamed the directions the gold cites; Thai gazette PDFs have a garbled text
+  layer (title-only screening). **Nothing in the discovery work has been graded end to end —
+  the 93/448 hit baseline is unchanged until a full run on `ml`.**
+- **Roles + review (commits 0b67166, b990fae):** "Check the quote" pane (law text beside the
+  result, quote highlighted, exact / approximate / not found) and `quote_verdicts` keyed to
+  survive re-runs; researcher surface (latest result only, no run controls, enforced
+  server-side) and admin "Reviewer decisions". Roles via `python -m backend.auth.roles`.
+  Finding: 133 of 152 AU rows and 53 SG rows match the stored text only approximately — the
+  split provision drops connective lines; check the splitter, the snippet must be verbatim.
+  Not built: scheduler; merging `review_log` with `quote_verdicts`.
+- [~] **C. Discovery per INDICATOR, not per pillar — ALL 12 pillars (65 indicators), not just
+  6 and 7** (scope set 2026-12-19). Law coverage is lost at the keyword stage because the search
+  unit is too coarse: `data/sources.yaml` keys native portal queries as `queries_p<N>`, which
+  REPLACE the per-indicator generic list (`discovery.py` `terms = _source_queries(...) or
+  queries`), and CN/ID adapters cap at 6 terms per pass — an indicator with no term in the
+  first 6 is never searched, silently. Retrieval (`retrieval.retrieve`) is already per
+  indicator; the change is in discovery. Terms stay legal concepts, never law names.
+  Starting point, measured 2026-12-19: P6/P7's 9 indicators have name/desc split
+  (`keywords.INDICATOR_SEARCH_TERMS`) + native terms for zh/mn/pt/th/ru/id; the other 56
+  indicators have only shared English `query_terms` (`indicators_wide.py`), no split, no
+  native terms, no Lao anywhere. The Round-1 Database carries labels for all 12 pillars
+  (AU/MY/SG sheets), but `backend/eval/ground_truth.py` parses only P6/P7 — extend it first so
+  the other 56 can be measured. Do not change measured retrieval parameters (§4).
+  Catalogue-walking lanes (SG/TH/LA/TL) ARE keyword-bound too: they list every title, rank by
+  `portal.title_relevance`, and only the top `discovery_max_docs` (22) get fetched and split.
+  That ranking reads `title_terms.name_fragments` (empty for any pillar but 6/7) and
+  `NATIVE_NAME_FRAGMENTS` (one flat list per language — not per indicator, not per pillar), so
+  a non-6/7 run ranks those catalogues on nothing topical. The three `_search_terms`/`_queries`
+  copies (CN/ID/RU) all hard-code pillars `(6, 7)` and have drifted (CN: 6 total, ID: 6 per
+  pillar, RU: no cap). Decided 2026-12-19: no fixed per-indicator term cap (admin runs are
+  offline, time is not the constraint); log each term's new-document yield instead.
+- [ ] **B. Admin runs, researcher reads.** Only admin starts (economy, pillar) runs; runs are
+  scheduled periodically; a finished run is shown to researchers **immediately, no publish
+  step** (decided 2026-12-19). Researchers never re-run. Every researcher accept/reject is
+  stored for admin as harness-improvement data, keyed to provision + law version (not run id)
+  so a verdict survives the next scheduled run.
+- [ ] **A. Two interfaces.** Researcher: pick economy + pillar, read latest result,
+  accept/reject — nothing else. Admin: a dashboard holding every other function.
+  Verbatim-snippet check sits in the cell; opening it shows the source document alongside with
+  the quoted passage highlighted yellow (needs snippet offsets in text, and OCR boxes for scans
+  — neither is stored today). `backend/auth/` has no role field yet.
+
 ### Scored against the panel's 2025 database — the six committed economies (2026-08-30)
 
 All six re-run live on current code, exported CSV diffed against the answer key
