@@ -104,6 +104,7 @@ sys.path.insert(0, str(ROOT_DIR))
 
 from backend.eval.gold_items import (GoldItem, GoldSourceUnavailable,  # noqa: E402
                                      load_gold_items, norm_indicator)
+from backend import run_reach                                             # noqa: E402
 from backend.eval import law_identity as li                             # noqa: E402
 from backend.eval.harness import label_section_key, section_key        # noqa: E402
 from backend.schemas import is_absence_note                            # noqa: E402
@@ -248,13 +249,16 @@ _RANK_RE = re.compile(r"shortlist rank=(\d+)")
 
 def find_runs(economies, run_dirs=None) -> dict[str, tuple[str, str | None]]:
     """{economy: (csv, json-or-None)} — the newest `<EC>_P67_<ts>.csv` by its timestamp,
-    searched in `run_dirs` or, by default, everywhere under outputs/."""
+    searched in `run_dirs` or, by default, everywhere under outputs/. Runs set aside as invalid
+    (`not_a_result`) are skipped, and naming such a folder is an error."""
+    for d in run_dirs or ():
+        run_reach.refuse_set_aside(d)
     pats = [f"{d}/{{e}}_P67_*.csv" for d in run_dirs] if run_dirs \
         else [str(ROOT_DIR / "outputs" / "**" / "{e}_P67_*.csv")]
     out = {}
     for e in economies:
         hits = [h for p in pats for h in glob.glob(p.format(e=e), recursive=True)]
-        hits = [h for h in hits if _TS_RE.search(h)]
+        hits = [h for h in hits if _TS_RE.search(h) and not run_reach.is_set_aside(h)]
         if not hits:
             continue
         best = max(hits, key=lambda h: _TS_RE.search(h).group(1))

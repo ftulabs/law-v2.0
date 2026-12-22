@@ -37,14 +37,18 @@ def _row(d: dict, economy: str) -> SimpleNamespace:
 
 def rows_of(target: Path, latest: bool) -> dict[str, list]:
     """{economy: rows}. A folder gives its newest run per economy; a database likewise."""
+    from backend import run_reach
     from backend.schemas import PLACEHOLDER_LAW_NAMES
+    run_reach.refuse_set_aside(target)
     out: dict[str, list] = {}
     if latest:
         import sqlite3
         c = sqlite3.connect(f"file:{target.as_posix()}?mode=ro", uri=True)
         newest = {}
+        invalid = run_reach.set_aside_runs(target.parent)
         for rid, ec in c.execute("select run_id, economy from runs order by started_at"):
-            newest[ec] = rid
+            if rid not in invalid:
+                newest[ec] = rid
         for ec, rid in newest.items():
             out[ec] = [_row(json.loads(j), ec) for (j,) in c.execute(
                 "select mapping_json from mappings where run_id=?", (rid,))]

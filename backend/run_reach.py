@@ -17,6 +17,8 @@ Everything that states or shows an absence asks here and nowhere else: the absen
 """
 from __future__ import annotations
 
+import json
+from pathlib import Path
 from urllib.parse import urlsplit
 
 from .schemas import (FINDING_ABSENCE, FINDING_NOT_ASSESSED, EvidenceMapping, ReviewStatus,
@@ -31,6 +33,35 @@ MAX_MISSING_SHARE = 0.20
 #: Listing pages are retried and overlap, so one lost page costs little: half of them, and at
 #: least three, before the list of laws itself is in doubt.
 MAX_LISTING_SHARE, MIN_LISTING_LOST = 0.50, 3
+
+#: A run found invalid AFTER it finished has its files moved into a folder of this name, beside
+#: the good ones. Its database row stays as it was written (history is not edited), so whatever
+#: reads finished runs from disk asks the three functions below first.
+NOT_A_RESULT = "not_a_result"
+
+
+def is_set_aside(path) -> bool:
+    return NOT_A_RESULT in (p.lower() for p in Path(path).resolve().parts)
+
+
+def refuse_set_aside(path) -> None:
+    if is_set_aside(path):
+        raise SystemExit(f"{path}: refused. Runs under '{NOT_A_RESULT}' were found invalid "
+                         f"and may not be loaded or scored.")
+
+
+def set_aside_runs(folder) -> set[str]:
+    """Ids of the runs set aside in `folder`, which its database still lists as finished."""
+    ids = set()
+    for f in (Path(folder) / NOT_A_RESULT).rglob("*.json"):
+        try:
+            data = json.loads(f.read_text(encoding="utf-8"))
+        except ValueError:
+            continue
+        run = data.get("run") if isinstance(data, dict) else None
+        if isinstance(run, dict) and run.get("run_id"):
+            ids.add(run["run_id"])
+    return ids
 
 
 def _search_gaps(search) -> dict[str, str]:

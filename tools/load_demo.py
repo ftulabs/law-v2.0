@@ -6,6 +6,9 @@
 
 Runs already in the demo stay; the interfaces show the newest finished run of each economy. The
 database is copied to outputs/demo/backup_<time>.db first.
+
+Refused: a folder under `not_a_result`, and any run whose files were moved into
+`<folder>/not_a_result/`, though <folder>/runs.db still lists it as finished.
 """
 from __future__ import annotations
 
@@ -28,6 +31,8 @@ from backend.schemas import RunMeta                               # noqa: E402
 
 def load(folder: Path, economies: list[str]) -> list[str]:
     """Copy the newest finished run of each economy out of `folder`/runs.db. Its run ids."""
+    run_reach.refuse_set_aside(folder)
+    invalid = run_reach.set_aside_runs(folder)
     src = sqlite3.connect(f"file:{(folder / 'runs.db').as_posix()}?mode=ro", uri=True)
     dst = sqlite3.connect(DEMO, timeout=30)
     owner = dst.execute("SELECT user_id FROM runs WHERE user_id IS NOT NULL LIMIT 1").fetchone()
@@ -38,7 +43,7 @@ def load(folder: Path, economies: list[str]) -> list[str]:
             run = next(((rid,) for rid, meta in src.execute(
                 "SELECT run_id, meta_json FROM runs WHERE economy=? AND finished_at IS NOT NULL "
                 "ORDER BY started_at DESC", (ec,)).fetchall()
-                if run_reach.can_say_absent(run_reach.of(RunMeta.model_validate_json(meta)))), None)
+                if rid not in invalid and run_reach.can_say_absent(run_reach.of(RunMeta.model_validate_json(meta)))), None)
             if not run:
                 sys.exit(f"no finished and complete {ec} run in {folder}")
             if dst.execute("SELECT 1 FROM runs WHERE run_id=?", run).fetchone():
@@ -66,6 +71,7 @@ def main() -> None:
     ap.add_argument("--store-only", action="store_true")
     a = ap.parse_args()
     if a.folder and not a.store_only:
+        run_reach.refuse_set_aside(a.folder)
         copy = DEMO.with_name(f"backup_{dt.datetime.now():%Y%m%d-%H%M%S}.db")
         with sqlite3.connect(DEMO) as one, sqlite3.connect(copy) as two:
             one.backup(two)

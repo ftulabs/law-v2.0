@@ -19,6 +19,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from backend import run_reach                                        # noqa: E402
 from backend.rdtii import baseline                                   # noqa: E402
 from backend.schemas import (ECONOMY_UN_NAME, PLACEHOLDER_LAW_NAMES,  # noqa: E402
                              is_absence_note)
@@ -55,6 +56,7 @@ def main(paths: list[str]) -> None:
     code_of = {v: k.value if hasattr(k, "value") else k for k, v in ECONOMY_UN_NAME.items()}
     rows_by = defaultdict(list)
     for p in paths:
+        run_reach.refuse_set_aside(p)
         for r in csv.DictReader(open(p, encoding="utf-8-sig")):
             if (r["Law Name"] in PLACEHOLDER_LAW_NAMES or not r.get("Indicator ID")
                     or is_absence_note(r.get("Notes"))):

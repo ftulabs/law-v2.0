@@ -43,6 +43,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from backend.eval.ground_truth import _ABSENCE_RE, load_labels   # noqa: E402
 from backend.eval.harness import label_section_key, section_key   # noqa: E402
+from backend import run_reach                                             # noqa: E402
 from backend.eval import law_identity as li               # noqa: E402
 from backend.eval.law_identity import norm_name as _norm   # noqa: E402,F401 (tools import it)
 from backend.schemas import is_absence_note             # noqa: E402
@@ -197,11 +198,13 @@ _TS = re.compile(r"_(\d{8}-\d{6})\.csv$")
 def run_dirs() -> list[str]:
     env = [d for d in (os.environ.get("VERITRADE_RUN_DIRS") or "").split(os.pathsep) if d]
     if env:
+        for d in env:
+            run_reach.refuse_set_aside(d)
         return env
     newest_in: dict[str, str] = {}
     for f in glob.glob(str(ROOT_DIR / "outputs" / "**" / "*_P67_*.csv"), recursive=True):
         m = _TS.search(f)
-        if m:
+        if m and not run_reach.is_set_aside(f):
             d = os.path.dirname(f)
             newest_in[d] = max(newest_in.get(d, ""), m.group(1))
     return sorted(newest_in, key=lambda d: newest_in[d], reverse=True)
