@@ -26,7 +26,7 @@ import unicodedata
 from dataclasses import dataclass, field
 
 from ..rdtii.codes import to_rdtii_code
-from ..schemas import PLACEHOLDER_LAW_NAMES, SUBMITTABLE_STATUSES
+from ..schemas import FINDING_ABSENCE, PLACEHOLDER_LAW_NAMES, SUBMITTABLE_STATUSES
 
 #: Column order of the exported sheet. Plain words, because the reader is a steward.
 COLUMNS = [
@@ -48,11 +48,13 @@ def _status(m) -> str:
 
 
 def exported(mappings) -> list:
-    """The rows an engine actually handed in: not placeholders, and a submittable status —
-    the same set `csv_text` writes to that engine's evidence file."""
+    """The measures an engine actually handed in: a submittable status, and neither a placeholder
+    nor an absence row. Both of those are in the evidence file too, but they state that
+    something was NOT found, so counting them as evidence would credit an engine for a gap."""
     out = []
     for m in mappings or []:
-        if (getattr(m, "law_name", "") or "") in PLACEHOLDER_LAW_NAMES:
+        if (getattr(m, "law_name", "") or "") in PLACEHOLDER_LAW_NAMES \
+                or getattr(m, "finding", None) == FINDING_ABSENCE:
             continue
         st = _status(m)
         if st and st not in SUBMITTABLE_STATUSES:

@@ -844,12 +844,16 @@ def map_provisions(
     min_retrieval: float = 0.05,
     log=lambda *_: None,
     gaps: dict | None = None,
+    shortlists: dict | None = None,
 ) -> list[EvidenceMapping]:
     """Grade every (indicator, shortlisted provision) pair and return the accepted mappings.
 
     `gaps`, when given, is filled with {indicator_id: (calls that failed or were never sent,
     calls planned)} for every indicator that lost at least one call — so the caller can tell
     "graded and found nothing" from "could not grade", which the CSV must not conflate.
+
+    `shortlists`, when given, is filled with {indicator_id: [Retrieved, best first]} — the
+    provisions this run put in front of the grader, for the absence step (`absence.py`).
     """
     llm = llm or get_llm_provider()
     checker = _checker_llm(llm, log)
@@ -939,6 +943,8 @@ def map_provisions(
         for rank, r in enumerate(candidates, 1):
             if grade_all or r.score >= min_retrieval:
                 work.append((ind, r, rank))
+                if shortlists is not None:
+                    shortlists.setdefault(ind.indicator_id, []).append(r)
 
     # ── grade each pairing (one independent LLM call) concurrently ────────────────────────
     def _grade(item):

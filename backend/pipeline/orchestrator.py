@@ -16,9 +16,10 @@ from ..console import safe_log
 from ..schemas import ECONOMY_UN_NAME
 from ..providers import get_llm_provider, get_ocr_provider
 from ..rdtii import get_indicators
-from ..schemas import PLACEHOLDER_LAW_NAMES, Economy, OCRMetrics, OCRReport, RunMeta, RunResult
+from ..schemas import (FINDING_MEASURE, FINDING_NOT_ASSESSED, PLACEHOLDER_LAW_NAMES, Economy,
+                       OCRMetrics, OCRReport, RunMeta, RunResult)
 from ..storage import db
-from . import discovery, extraction, mapping, scoring, translate, websearch
+from . import absence, discovery, extraction, mapping, scoring, translate, websearch
 from .ocr import get_document_text
 
 
@@ -342,6 +343,52 @@ def _explain_lost_cached_bodies(economy: Economy, requested: int, log=safe_log) 
     return out
 
 
+def _tag_discoveries(mappings: list, log) -> None:
+    """Set the Discovery Tag of each row, provision by provision, in place."""
+    # ── Discovery Tag, decided PER PROVISION against the panel's 2025 baseline ──────────
+    #
+    # The template defines NEW as "your tool found it and it is not in the 2025 baseline you
+    # hold" — per provision, not per law. The old rule matched a law name and a URL with no
+    # article anywhere in the signature, which gives away our own credit: if the panel cites
+    # PDPA s.26 and we independently surface s.11(3), a law-level match reports the second one
+    # as something we were handed.
+    #
+    # rdtii/baseline.py compares the law AND the article, reducing both sides to a numeric
+    # spine so "Section 199", "s. 26(1)", 第四十条 and "14 дүгээр зүйл" all compare. Where the
+    # baseline names the law but no article the answer is unknowable, so it reports KNOWN and
+    # says why in Notes — overstating our own discovery is the error a judge can check against
+    # the database they wrote.
+    #
+    # The sample kit stays as the fallback for an economy the baseline does not cover.
+    from ..rdtii import baseline
+    from ..schemas import DiscoveryTag
+    from . import sample_kit
+
+    kit = sample_kit.load_known(settings.sample_kit_path or None)
+    has_baseline = bool(baseline.load())
+    if has_baseline or kit is not None:
+        n_known = 0
+        for m in mappings:
+            if m.law_name in PLACEHOLDER_LAW_NAMES:
+                continue                      # a placeholder is neither found nor handed to us
+            economy_name = ECONOMY_UN_NAME.get(m.economy.value, m.economy.value)
+            tag, note = baseline.classify(economy_name, m.indicator_id, m.law_name,
+                                          m.article_section, m.source_url or "",
+                                          m.law_number or "")
+            if tag == "NEW" and note is None and kit is not None:
+                # The baseline has nothing for this (economy, indicator). Fall back to the
+                # law-level sample kit rather than claiming a discovery by default.
+                if sample_kit.is_known(m.economy.value, m.pillar, m.law_name, m.source_url, kit):
+                    tag, note = "KNOWN", None
+            m.discovery_tag = DiscoveryTag.KNOWN if tag == "KNOWN" else DiscoveryTag.NEW
+            if note:
+                m.notes = f"{m.notes}  {note}".strip() if m.notes else note
+            n_known += tag == "KNOWN"
+        scored = [m for m in mappings if m.law_name not in PLACEHOLDER_LAW_NAMES]
+        log(f"[tag] provision-level vs 2025 baseline — KNOWN={n_known} "
+            f"NEW={len(scored) - n_known}")
+
+
 _CODE_FINGERPRINT: str | None = None
 
 
@@ -377,9 +424,11 @@ def _result_cache_file(economy, pillars, use_samples, ocr, llm, top_k, do_score,
     # Translation is part of the key because it changes the output: two columns and the
     # evidence panel. Without it, a run with translation off answered a request with it on.
     fp = _code_fingerprint()
+    absent = (f"{settings.absence_findings}/{settings.absence_alongside_measures}/"
+              f"{settings.absence_max_provisions}/{settings.absence_max_rows}")
     key = (f"{economy.value}|{sorted(pillars)}|{use_samples}|{ocr.name}|{llm.name}|"
            f"{llm.model_version}|{top_k}|{do_score}|{pdf_path or ''}|"
-           f"{do_translate}|{settings.translation_target_lang if do_translate else ''}|{fp}")
+           f"{do_translate}|{settings.translation_target_lang if do_translate else ''}|{absent}|{fp}")
     h = hashlib.sha1(key.encode()).hexdigest()[:16]
     d = settings.cache_path / "_results"
     d.mkdir(parents=True, exist_ok=True)
@@ -710,6 +759,7 @@ def run_pipeline(
     indicators = [i for pillar in pillars for i in get_indicators(pillar)]
     log(f"[map] {len(provisions)} provisions × {len(indicators)} indicators (LLM={llm.name})")
     grading_gaps: dict = {}
+    shortlists: dict = {}
     mappings = mapping.map_provisions(
         run_id=run_id,
         provisions=provisions,
@@ -721,6 +771,7 @@ def run_pipeline(
         top_k=top_k,
         log=log,
         gaps=grading_gaps,
+        shortlists=shortlists,
     )
     log(f"[timing] mapping total {time.perf_counter() - _t:.1f}s")
     # A run that had to leave the pinned provider is still a valid run, but it is no longer a
@@ -730,48 +781,7 @@ def run_pipeline(
         log("[warn] the pinned upstream provider refused at least one call and the run fell "
             "back to OpenRouter's default routing — these results are NOT reproducible; "
             "re-run when it is available before submitting")
-    # ── Discovery Tag, decided PER PROVISION against the panel's 2025 baseline ──────────
-    #
-    # The template defines NEW as "your tool found it and it is not in the 2025 baseline you
-    # hold" — per provision, not per law. The old rule matched a law name and a URL with no
-    # article anywhere in the signature, which gives away our own credit: if the panel cites
-    # PDPA s.26 and we independently surface s.11(3), a law-level match reports the second one
-    # as something we were handed.
-    #
-    # rdtii/baseline.py compares the law AND the article, reducing both sides to a numeric
-    # spine so "Section 199", "s. 26(1)", 第四十条 and "14 дүгээр зүйл" all compare. Where the
-    # baseline names the law but no article the answer is unknowable, so it reports KNOWN and
-    # says why in Notes — overstating our own discovery is the error a judge can check against
-    # the database they wrote.
-    #
-    # The sample kit stays as the fallback for an economy the baseline does not cover.
-    from ..rdtii import baseline
-    from ..schemas import DiscoveryTag
-    from . import sample_kit
-
-    kit = sample_kit.load_known(settings.sample_kit_path or None)
-    has_baseline = bool(baseline.load())
-    if has_baseline or kit is not None:
-        n_known = 0
-        for m in mappings:
-            if m.law_name in PLACEHOLDER_LAW_NAMES:
-                continue                      # a placeholder is neither found nor handed to us
-            economy_name = ECONOMY_UN_NAME.get(m.economy.value, m.economy.value)
-            tag, note = baseline.classify(economy_name, m.indicator_id, m.law_name,
-                                          m.article_section, m.source_url or "",
-                                          m.law_number or "")
-            if tag == "NEW" and note is None and kit is not None:
-                # The baseline has nothing for this (economy, indicator). Fall back to the
-                # law-level sample kit rather than claiming a discovery by default.
-                if sample_kit.is_known(m.economy.value, m.pillar, m.law_name, m.source_url, kit):
-                    tag, note = "KNOWN", None
-            m.discovery_tag = DiscoveryTag.KNOWN if tag == "KNOWN" else DiscoveryTag.NEW
-            if note:
-                m.notes = f"{m.notes}  {note}".strip() if m.notes else note
-            n_known += tag == "KNOWN"
-        scored = [m for m in mappings if m.law_name not in PLACEHOLDER_LAW_NAMES]
-        log(f"[tag] provision-level vs 2025 baseline — KNOWN={n_known} "
-            f"NEW={len(scored) - n_known}")
+    _tag_discoveries(mappings, log)
 
     # The same provision reached through two documents (a mirror the document-level dedup
     # could not tie to its original) is one piece of evidence, not two rows.
@@ -788,9 +798,31 @@ def run_pipeline(
     # A draft or a repealed instrument is not evidence, whatever it says.
     mappings = _drop_instruments_with_no_force(mappings, log)
 
+    # Absence findings: for an indicator left with no accepted measure, the provisions that show
+    # the measure is not imposed. After the force filter, because dropping a draft can empty an
+    # indicator; tagged like any row, never scored by the LLM (an absence has
+    # one possible score). See pipeline/absence.py.
+    if settings.absence_findings:
+        _t = time.perf_counter()
+        for m in mappings:
+            m.finding = FINDING_MEASURE
+        absent, _rep = absence.find_absences(
+            run_id, indicators, provisions, mappings, shortlists, llm, docs=docs,
+            doc_tags=doc_tags, gaps=grading_gaps, with_score=do_score, log=log)
+        if absent:
+            _tag_discoveries(absent, log)
+            mappings.extend(absent)
+        log(f"[timing] absence step {time.perf_counter() - _t:.1f}s")
+
     # indicators with no evidence still need an explicit placeholder row (blank = penalty)
-    mappings.extend(_no_evidence_placeholders(run_id, economy, indicators, mappings, log,
-                                              provisions, grading_gaps))
+    placeholders = _no_evidence_placeholders(run_id, economy, indicators, mappings, log,
+                                             provisions, grading_gaps)
+    if settings.absence_findings:
+        absence.annotate_plain_rows(placeholders, docs, provisions, shortlists, do_score)
+        for m in placeholders:
+            m.finding = m.finding or (FINDING_NOT_ASSESSED if m.law_name == "Not assessed"
+                                      else None)
+    mappings.extend(placeholders)
 
     # Working translation of Law Name + Verbatim Snippet, for a reviewer who does not read the
     # statute language. LAST, and after the placeholders, on purpose: it reads the final row

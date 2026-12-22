@@ -45,6 +45,7 @@ from backend.eval.ground_truth import _ABSENCE_RE, load_labels   # noqa: E402
 from backend.eval.harness import label_section_key, section_key   # noqa: E402
 from backend.eval import law_identity as li               # noqa: E402
 from backend.eval.law_identity import norm_name as _norm   # noqa: E402,F401 (tools import it)
+from backend.schemas import is_absence_note             # noqa: E402
 from tools.compare_to_key import IND, url_keys             # noqa: E402
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
@@ -102,7 +103,7 @@ def our_rows(path: str) -> list[dict]:
     with open(path, encoding="utf-8-sig", newline="") as f:
         for row in csv.DictReader(f):
             law = (row.get("Law Name") or "").strip()
-            if not law or "no evidence" in law.lower():
+            if not law or "no evidence" in law.lower() or is_absence_note(row.get("Notes")):
                 continue
             ind = (row.get("Indicator ID") or "").strip()
             acts = li.act_numbers([law])

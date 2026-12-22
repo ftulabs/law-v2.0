@@ -642,6 +642,20 @@ class Settings(BaseSettings):
     # written into the official 14-col submission CSV (see NOTES_FOR_JUDGES.md).
     scoring_enabled: bool = False
 
+    # Absence findings (backend/pipeline/absence.py). The panel's analysts do not leave an
+    # indicator blank when a measure does not exist: they cite the provision that SHOWS it is not
+    # imposed and score it as absent. On → an indicator with no accepted measure gets a second,
+    # bounded question to the grader over its own shortlist, and the provisions that answer it are
+    # exported as absence rows. Off → exactly the "No provision found" row alone (ablation).
+    absence_findings: bool = True
+    # Also look for absence evidence in laws with no accepted row when OTHER laws did yield a
+    # measure for the indicator. The panel does this too, but only for a minority of the
+    # indicators it found measures for, and it has not been measured here — so off by default.
+    absence_alongside_measures: bool = False
+    # Bounds, per indicator: provisions asked about (one LLM call each) and rows exported.
+    absence_max_provisions: int = 12
+    absence_max_rows: int = 3
+
     @property
     def db_path(self) -> Path:
         p = (ROOT / self.veritrade_db) if not Path(self.veritrade_db).is_absolute() else Path(self.veritrade_db)

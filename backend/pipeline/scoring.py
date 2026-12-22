@@ -22,7 +22,7 @@ from ..config import settings
 from ..providers import get_llm_provider
 from ..providers.llm_base import LLMProvider
 from ..rdtii import coerce_score, get_rubric
-from ..schemas import EvidenceMapping
+from ..schemas import FINDING_ABSENCE, EvidenceMapping
 
 SCORE_SYSTEM = (
     "You are a scoring officer for the UNESCAP RDTII 2.1 framework. A legal MEASURE has "
@@ -129,7 +129,9 @@ def aggregate_indicator_scores(mappings: list[EvidenceMapping]) -> dict[str, dic
     the BEST framework found wins (min) — if any dedicated HORIZONTAL framework exists the
     indicator scores 0, even when sectoral instruments also turn up (e.g. SG 7.2 = 0 from the
     Cybersecurity Act 2018 despite a sectoral MAS cyber notice scoring 0.5 on its own). The
-    answer key confirms this min behaviour. Indicators with no mapped measure are absent.
+    answer key confirms this min behaviour. An indicator whose only rows are absence findings
+    takes the absence score (0; 1 when inverted); beside a measure they never count. Indicators
+    with no scored row are absent.
     Returns {indicator_id: {score, n_measures, n_half, basis}}."""
     from ..rdtii import get_rubric
     by_ind: dict[str, list[EvidenceMapping]] = defaultdict(list)
@@ -139,6 +141,12 @@ def aggregate_indicator_scores(mappings: list[EvidenceMapping]) -> dict[str, dic
 
     out: dict[str, dict] = {}
     for ind, ms in by_ind.items():
+        measures = [m for m in ms if m.finding != FINDING_ABSENCE]
+        if not measures:
+            out[ind] = {"score": ms[0].raw_score, "n_measures": 0, "n_half": 0,
+                        "basis": "absence finding — no measure identified"}
+            continue
+        ms = measures
         scores = [m.raw_score for m in ms]
         n_half = sum(1 for s in scores if s == 0.5)
         rb = get_rubric(ind)

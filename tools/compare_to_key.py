@@ -26,6 +26,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from backend.eval.ground_truth import load_labels     # noqa: E402
+from backend.schemas import is_absence_note             # noqa: E402
 from backend.eval.linkage import _norm                # noqa: E402
 
 IND = {f"{p}.{i}": f"P{p}-I{i}" for p in (6, 7) for i in range(1, 6)}
@@ -91,7 +92,7 @@ def rows_of(path: str) -> dict[str, tuple[set[str], set[str]]]:
             law = (row.get("Law Name") or row.get("Law/Regulation Name") or "").strip()
             # "No evidence" rows are a deliberate output, not a citation — see the placeholder
             # stage in the orchestrator. Counting them as coverage would score an absence as a hit.
-            if not law or "no evidence" in law.lower():
+            if not law or "no evidence" in law.lower() or is_absence_note(row.get("Notes")):
                 continue
             names, urls = out.setdefault(ind, (set(), set()))
             names.add(_norm(law))

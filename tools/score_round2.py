@@ -55,6 +55,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from backend.config import ROOT                                        # noqa: E402
 from backend.rdtii import codes as rdtii_codes                         # noqa: E402
+from backend.schemas import is_absence_note                            # noqa: E402
 
 DB = ROOT / "ESCAP-RDTII-2.1_ Round 2 Database.xlsx"
 
@@ -189,7 +190,8 @@ def our_rows(path: Path) -> dict[str, list[dict]]:
         for row in csv.DictReader(fh):
             law = (row.get("Law Name") or "").strip()
             code = (row.get("Indicator ID") or "").strip()
-            if not law or law == "No provision found" or not rdtii_codes.is_valid(code):
+            if (not law or law == "No provision found" or not rdtii_codes.is_valid(code)
+                    or is_absence_note(row.get("Notes"))):
                 continue
             out.setdefault(code, []).append(
                 {"name": law, "url": url_key(row.get("Source URL") or "")})

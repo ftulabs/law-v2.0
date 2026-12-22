@@ -48,6 +48,9 @@ def _summary(mappings: list[EvidenceMapping]) -> dict:
 def _mapping_payload(m: EvidenceMapping) -> dict:
     ocr = m.ocr.model_dump()
     return {
+        # "measure" | "absence" | "not_assessed" — written only when the run made absence
+        # findings, so a run with them switched off keeps its old payload.
+        **({"finding": m.finding} if m.finding else {}),
         "mapping_id": m.mapping_id,
         "economy": m.economy.value,
         "pillar": m.pillar,

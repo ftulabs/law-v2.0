@@ -277,6 +277,12 @@ class EvidenceMapping(BaseModel):
     # Malay and English editions of the same Act, and Timor-Leste serves Portuguese and Tetum.
     language_of_source: Optional[str] = None
     review_status: ReviewStatus
+    # What the row SAYS about its indicator: "measure" (the provision satisfies the legal test),
+    # "absence" (cited to show the measure is NOT imposed, or the plain statement that none was
+    # identified), "not_assessed" (grading was lost, so the run cannot say). None when absence
+    # findings are switched off or the row predates them. A consumer that counts evidence must
+    # skip "absence": its citation is real, but it is evidence of the opposite.
+    finding: Optional[str] = None
 
     # ── Zone 3 (optional scoring layer) — RDTII Raw Score for THIS measure ──
     # raw_score ∈ {0, 0.5, 1}: compliance-cost / restrictiveness grade per the methodology
@@ -412,6 +418,18 @@ TRANSLATION_COLUMNS = [
 #: the run graded it and found nothing, "Not assessed" when grading calls were lost and the run
 #: cannot say. Neither is a law; every consumer that skips placeholders must skip both.
 PLACEHOLDER_LAW_NAMES = frozenset({"No provision found", "Not assessed"})
+
+#: `finding` values, and the words that open the Notes cell of every absence row. The official
+#: 14 columns have no field for "this row records an absence", so the CSV says it in Notes, in
+#: fixed words a reader and a program can both recognise.
+FINDING_MEASURE, FINDING_ABSENCE, FINDING_NOT_ASSESSED = "measure", "absence", "not_assessed"
+ABSENCE_NOTE_PREFIX = "ABSENCE FINDING"
+
+
+def is_absence_note(notes: str | None) -> bool:
+    """True for the Notes cell of an exported absence row."""
+    return (notes or "").lstrip().startswith(ABSENCE_NOTE_PREFIX)
+
 
 # Statuses that belong in a submission (exclude rejected/quarantined by default)
 SUBMITTABLE_STATUSES = {"auto_accepted", "approved", "corrected", "pending_review"}
