@@ -477,3 +477,16 @@ def test_a_different_thai_mark_is_said_to_differ():
     got = original_pdf.locate_pages("ข้อ ๕ ผู้ให้บริการไม่ต้องแจ้งต่อสำนักงานคณะกรรมการ", 1, page.__getitem__)
     assert got["status"] == "approximate" and got["pieces"]
 
+
+
+def test_an_editors_note_under_the_page_is_not_a_missing_line():
+    pages = ["12. (1) Every reporting entity shall maintain a record of all transactions\n"
+             "1. Subs. by Act 2 of 2013, s. 9, for section 12 (w.e.f. 15-2-2013).\n16",
+             "and furnish it to the Director within the time that may be prescribed."]
+    got = original_pdf.locate_pages("12. (1) Every reporting entity shall maintain a record of all transactions "
+                                    "and furnish it to the Director within the time that may be prescribed.",
+                                    2, pages.__getitem__)
+    assert got["left_out"] == [] and got["status"] == "exact"
+    # the same words in the middle of a page are not an editor's note under it
+    pages[0] = pages[0].replace("\n16", "\nand keep each record for five years after the transaction ends\n")
+    assert original_pdf._law_lines("1. Subs. by Act 2 of 2013, s. 9, for section 12.\n", 0, 2, pages.__getitem__)

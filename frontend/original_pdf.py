@@ -40,7 +40,7 @@ else:                                           # run as the worker script
 from backend.pipeline.thai_text import gazette_heading          # noqa: E402
 
 VERSION = 1                    # raise when drawing changes: pictures kept on disk are ignored
-LOCATE_VERSION = 4             # the same for locating: answers about a quote are worked out again
+LOCATE_VERSION = 5             # the same for locating: answers about a quote are worked out again
 VIEW_WIDTH = 1100              # pixels: readable at twice the pane's text size, ~100-200 KB
 OCR_DPI = 300                  # the resolution the pipeline's own reader uses
 SEED = 16                      # letters that must agree before the quote is taken up again
@@ -84,6 +84,9 @@ _NOTE = re.compile(r"^[\[(]?\s*(?:S\s*)?\d+/\d{4}(?:\s*[;,]\s*(?:S\s*)?\d+/\d{4}
 # "Section 31AA" alone at the head of a page: the running header names a different one each time.
 _RUNNING = re.compile(r"^(?:Sections?|Articles?|Parts?|Divisions?|Chapters?|Schedules?)\s+[\w.-]{1,8}$"
                       r"|[—–-]\s*continued$", re.I)
+# "1. Subs. by Act 2 of 2013, s. 9, for section 12": the editor's note under the page (India).
+_FOOTNOTE = re.compile(r"^\d{1,2}\.\s*(?:Subs|Ins|Omitted|Rep|Added|Clauses?|Sub-sections?|The words?|Certain words)\b"
+                       r".*\b(?:Act|ibid|s\.|w\.e\.f|Schedule)", re.I)
 _EDGE_LINES = 8
 _HAS_MARKS = re.compile(r"[\u0e31-\u0e4e\u0eb1-\u0ecd]")      # Thai, Lao
 
@@ -117,6 +120,9 @@ def _law_lines(gap: str, page: int, n: int, text: Callable[[int], str]) -> list[
     lines = [ln for ln in lines if not _NOTE.match(ln) and not gazette_heading(ln)]
     if not lines:
         return []
+    note = next((i for i, ln in enumerate(lines) if _FOOTNOTE.match(ln)), None)
+    if note is not None and _tight(text(page)).endswith(_tight(gap)):     # down to the page's end
+        lines = lines[:note]
     own = _edges(text(page))
     near: set[str] = set()
     for q in range(max(0, page - 4), min(n, page + 5)):
