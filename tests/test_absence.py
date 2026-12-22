@@ -90,11 +90,43 @@ def test_an_answer_that_cannot_stand_as_a_citation_is_dropped(bad):
 
 def test_an_indicator_with_a_measure_is_not_asked_about_unless_switched_on():
     p1, p2 = _prov("p1"), _prov("p2", law="Ledger Act 1990")
+    general = _map(_prov("g1", sec="Section 3"), "P7-I1")     # marks the general law
+    maps = [_map(p2, "P6-I1"), general]
     llm = _LLM(_yes())
-    assert _find(llm, [p1, p2], [_map(p2, "P6-I1")])[0] == [] and llm.seen == []
-    rows, _ = _find(llm, [p1, p2], [_map(p2, "P6-I1")], alongside=True)
+    assert _find(llm, [p1, p2], maps, alongside=False)[0] == [] and llm.seen == []
+    rows, _ = _find(llm, [p1, p2], maps, alongside=True)
     assert [m.law_name for m in rows] == ["Data Shield Act 2001"]        # never the measure's law
     assert "this law does not impose" in rows[0].notes
+
+
+def test_alongside_a_measure_only_the_general_law_is_asked_about():
+    """The key pairs a measure row (a sectoral law) with an absence row (the general law). So the
+    question is not asked when the general law itself imposes the measure, when no general law was
+    recognised, or for an indicator that says "no framework exists"."""
+    shield, ledger = _prov("s1"), _prov("l1", law="Ledger Act 1990")
+    other = _prov("o1", law="Harbour Act 1970")
+    general = _map(_prov("g1", sec="Section 3"), "P7-I1")
+    inds = [get_indicator("P6-I2"), get_indicator("P7-I2")]
+
+    def codes(maps):
+        return [i.indicator_id for i, _s in absence.eligible_indicators(inds, maps, None, True)]
+    sectoral = [_map(ledger, "P6-I2"), _map(ledger, "P7-I2")]
+    assert codes([general, *sectoral]) == ["P6-I2"]
+    assert codes([general, _map(shield, "P6-I2"), *sectoral]) == []
+    assert codes(sectoral) == []                      # fallback: the Ledger Act is the main law
+    short = [Retrieved(p, 0.5, "", []) for p in (other, ledger, shield)]
+    got = absence.candidates(inds[0], short, [general, *sectoral], {}, {"ledger act 1990"}, 12)
+    assert [r.provision.provision_id for r in got] == ["s1"]
+
+
+def test_the_framework_law_is_read_from_the_runs_own_rows():
+    a, b = _prov("a1"), _prov("b1", law="Ledger Act 1990")
+    a2 = _prov("a2", sec="Section 27")
+    maps = [_map(b, "P7-I1"), _map(a, "P7-I1"), _map(a2, "P7-I1"),
+            _map(_prov("c1", law="Harbour Act 1970"), "P7-I1", ReviewStatus.QUARANTINED)]
+    assert absence.framework_laws(maps) == ["data shield act 2001", "ledger act 1990"]
+    assert absence.framework_laws([_map(b, "P6-I4")]) == ["ledger act 1990"]
+    assert absence.framework_laws([]) == []
 
 
 def test_a_quarantined_candidate_is_not_a_measure_but_is_mentioned():
@@ -121,6 +153,17 @@ def test_calls_and_rows_are_bounded(monkeypatch):
     provs = [_prov(f"p{i}", sec=f"Section {i}") for i in range(30)]
     rows, rep = _find(_LLM(_yes()), provs)
     assert rep.calls == 5 and len(rows) == 2
+
+
+def test_candidates_go_deep_in_the_framework_laws_before_the_rest():
+    sect = [_prov(f"x{i}", law=f"Sector Act {i}") for i in range(20)]
+    shield = [_prov(f"s{i:02d}", sec=f"Section {i}") for i in range(12)]
+    code = [_prov(f"c{i}", law="Conduct Code 2010", sec=f"Clause {i}") for i in range(6)]
+    maps = [_map(shield[0], "P7-I1"), _map(shield[1], "P7-I1"), _map(code[0], "P7-I1")]
+    short = [Retrieved(p, 0.5, "", []) for p in (*sect, *shield, *code)]
+    got = [r.provision.provision_id
+           for r in absence.candidates(get_indicator("P6-I3"), short, maps, {}, set(), 14)]
+    assert got == [f"s{i:02d}" for i in range(8)] + ["c0", "c1", "c2", "c3"] + ["x0", "x1"]
 
 
 def test_candidates_prefer_neighbours_and_spread_over_laws():

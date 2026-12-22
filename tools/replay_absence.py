@@ -1,6 +1,7 @@
 """Replay the absence step (backend/pipeline/absence.py) over runs already on disk.
 
     python tools/replay_absence.py prepare --economies SG MN ID     # no model call, no portal
+    python tools/replay_absence.py coverage --economies SG MN ID    # is the cited article asked about?
     python tools/replay_absence.py grade   --economies SG MN ID     # the local grader only
     python tools/replay_absence.py report  --economies SG MN ID     # ledger before / after
 
@@ -225,6 +226,54 @@ def cmd_grade(a) -> int:
     return cmd_report(a)
 
 
+def cmd_coverage(a) -> int:
+    """How often the provision the analysts cite for an absence is among the questions asked.
+    No model call: it measures the candidate rule, not the grader."""
+    from collections import Counter
+    head = ["economy", "absence items", "law read", "article read", "asked, no measure only",
+            "calls", "asked, + alongside", "calls", "our measure rows cite that law"]
+    print("| " + " | ".join(head) + " |\n|" + "---|" * len(head))
+    total, misses = [0] * 8, []
+    for econ in a.economies:
+        items = [i for i in sl.load_gold_items("benchmark", economies=[econ], pillars=[6, 7],
+                                               splits=["dev"]) if i.kind == "absence"]
+        provs, short, maps, _docs, _r = _load(econ, a.run_dir)
+        by = {p.provision_id: p for p in provs}
+        rows = {p.provision_id: sl._row("", p.law_name, p.law_number or "", p.article_section,
+                                        p.source_url, econ=econ) for p in provs}
+        cells = [len(items), 0, 0]
+        cites = {}
+        for it in items:
+            k = sl.gold_key(it)
+            law = {pid for pid, r in rows.items() if sl.same_law(k, r)}
+            cites[it.item_id] = {pid for pid in law if sl._covers(k, rows[pid]["section"])}
+            cells[1] += bool(law)
+            cells[2] += bool(cites[it.item_id])
+        for alongside in (False, True):
+            asked, calls = {}, 0
+            for ind, skip in absence.eligible_indicators(_indicators(), maps, None, alongside):
+                got = absence.candidates(ind, short[ind.indicator_id], maps, by, skip,
+                                         settings.absence_max_provisions)
+                asked[ind.indicator_id] = {r.provision.provision_id for r in got}
+                calls += len(got)
+            hit = [it for it in items if cites[it.item_id] & asked.get(it.indicator_id, set())]
+            cells += [len(hit), calls]
+        # No candidate rule can reach these: the run accepted this law as IMPOSING the measure.
+        filed = {i.indicator_id: s for i, s in
+                 ((i, {absence._law_key(m.law_name) for m in absence._accepted(maps)
+                       if m.indicator_id == i.indicator_id}) for i in _indicators())}
+        cells.append(sum(1 for it in items if cites[it.item_id] and it not in hit and
+                         {absence._law_key(by[p].law_name) for p in cites[it.item_id]}
+                         <= filed[it.indicator_id]))
+        misses += [it for it in items if cites[it.item_id] and it not in hit]
+        total = [x + y for x, y in zip(total, cells)]
+        print(f"| {econ} | " + " | ".join(map(str, cells)) + " |")
+    print("| ALL | " + " | ".join(map(str, total)) + " |")
+    print("read but not asked about, by indicator:",
+          dict(sorted(Counter(i.indicator_id for i in misses).items())))
+    return 0
+
+
 def _as_ledger_row(m: EvidenceMapping) -> dict:
     return sl._row(m.indicator_id, m.law_name, m.law_number or "", m.article_section,
                    m.source_url, econ=m.economy.value, confidence=f"{m.confidence_score:.2f}",
@@ -276,7 +325,7 @@ def cmd_report(a) -> int:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("cmd", choices=("prepare", "plan", "grade", "report"))
+    ap.add_argument("cmd", choices=("prepare", "plan", "coverage", "grade", "report"))
     ap.add_argument("--economies", nargs="+", default=["SG", "MN", "ID"])
     ap.add_argument("--run-dir", default="outputs/rt_0930")
     ap.add_argument("--budget", type=int, default=1200)
@@ -289,7 +338,8 @@ def main() -> int:
         sys.stdout.reconfigure(encoding="utf-8")
     except Exception:  # noqa: BLE001
         pass
-    return {"prepare": cmd_prepare, "plan": _plan, "grade": cmd_grade, "report": cmd_report}[a.cmd](a)
+    return {"prepare": cmd_prepare, "plan": _plan, "coverage": cmd_coverage,
+            "grade": cmd_grade, "report": cmd_report}[a.cmd](a)
 
 
 if __name__ == "__main__":

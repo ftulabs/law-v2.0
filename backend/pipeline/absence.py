@@ -48,6 +48,13 @@ from .retrieval import Retrieved
 BASES = ("permits_opposite", "limited_form", "governs_without")
 #: Below this the model itself is not sure the provision shows anything.
 MIN_STRENGTH = 0.6
+#: The indicator whose accepted rows identify the economy's general framework law.
+FRAMEWORK_INDICATOR = "P7-I1"
+#: Questions reserved per indicator (of `ABSENCE_MAX_PROVISIONS`): for rules accepted under a
+#: sibling indicator, and for the first and second framework law. Coverage of the answer key is
+#: flat over every split tried (tools/replay_absence.py coverage), so these are round numbers.
+NEIGHBOUR_PLACES = 3
+FRAMEWORK_PLACES = (8, 4)
 #: Consecutive ordinary failures (nothing ever answered) after which the step gives up.
 MAX_FAILURES = 5
 
@@ -160,35 +167,82 @@ def _law_key(name: str) -> str:
     return " ".join((name or "").casefold().split())
 
 
+def _accepted(mappings) -> list:
+    return [m for m in mappings if m.review_status.value in SUBMITTABLE_STATUSES
+            and m.finding != FINDING_ABSENCE]
+
+
+def framework_laws(mappings) -> list[str]:
+    """The economy's general data-protection law first, then the other laws carrying part of the
+    framework: laws by how many of their provisions were accepted under `FRAMEWORK_INDICATOR`.
+
+    A run that did not cover that indicator falls back to the laws with most accepted rows of any
+    kind. Nothing is named here: which law it is comes from this run's own accepted rows."""
+    rows = _accepted(mappings)
+    marked = [m for m in rows if m.indicator_id == FRAMEWORK_INDICATOR] or rows
+    held: dict[str, set[str]] = {}
+    for m in marked:
+        held.setdefault(_law_key(m.law_name), set()).add(m.provision_id)
+    return sorted(held, key=lambda law: (-len(held[law]), law))
+
+
 def eligible_indicators(indicators, mappings, gaps: dict | None = None,
                         alongside: bool | None = None) -> list[tuple[object, set[str]]]:
     """[(indicator, laws to leave out)] this step may speak about.
 
-    An indicator with no accepted measure: every law is a candidate. One with accepted measures
-    is included only under `alongside`, and then the laws that yielded them are left out — the
-    question is whether ANOTHER law shows it does not impose the measure. An indicator that lost
-    grading calls is never included: the run cannot say what it did not read."""
+    An indicator with no accepted measure: every law is a candidate.
+
+    One with accepted measures is included only under `alongside`, and then only when the
+    economy's main framework law is not among the laws that yielded them: the answer key has a
+    measure row and an absence row for one indicator when a SECTORAL law imposes the measure and
+    the GENERAL law is cited to show there is no general requirement. The laws that yielded the
+    measures are left out. Never for an inverted indicator: "no framework exists" is false as
+    soon as one is accepted.
+
+    An indicator that lost grading calls is never included: the run cannot say what it did not
+    read."""
     alongside = settings.absence_alongside_measures if alongside is None else alongside
     with_rows: dict[str, set[str]] = {}
-    for m in mappings:
-        if m.review_status.value in SUBMITTABLE_STATUSES and m.finding != FINDING_ABSENCE:
-            with_rows.setdefault(m.indicator_id, set()).add(_law_key(m.law_name))
+    for m in _accepted(mappings):
+        with_rows.setdefault(m.indicator_id, set()).add(_law_key(m.law_name))
+    main = framework_laws(mappings)[:1]
     out = []
     for ind in indicators:
         if ind.indicator_id in (gaps or {}):
             continue
         laws = with_rows.get(ind.indicator_id, set())
-        if not laws or alongside:
+        rb = get_rubric(ind.indicator_id)
+        if not laws or (alongside and main and main[0] not in laws and not (rb and rb.inverted)):
             out.append((ind, laws))
     return out
 
 
+def _spread(items, law_of) -> list:
+    """Each law's best before any law's second, so one long Act cannot use every place."""
+    seen: dict[str, int] = {}
+    keyed = []
+    for i, x in enumerate(items):
+        depth = seen.get(law_of(x), 0)
+        seen[law_of(x)] = depth + 1
+        keyed.append((depth, i, x))
+    return [x for _d, _i, x in sorted(keyed, key=lambda t: t[:2])]
+
+
 def candidates(ind, shortlist: list[Retrieved], mappings, provisions_by_id: dict,
                skip_laws: set[str], limit: int) -> list[Retrieved]:
-    """The provisions to ask about: half from those the run accepted under a NEIGHBOURING
-    indicator (same pillar) — a rule that does something else on the same subject is exactly what
-    the analysts cite — and the rest from the top of this indicator's own shortlist, taking each
-    law's best before any law's second, so one long Act cannot use every place."""
+    """The provisions to ask about, following what the analysts cite for an absence. Read over
+    the answer key's absence rows of pillars 6-7 (2026-12-22): nearly every one cites the
+    economy's general data-protection law, or the one or two other laws that carry part of its
+    framework, at the article closest to the measure's subject - not the best-ranked provision
+    of the whole corpus, which is usually a sectoral rule. So, in this order:
+
+      1. `NEIGHBOUR_PLACES` provisions accepted under a sibling indicator of the same pillar, one
+         law at a time: a rule doing something else on the same subject (the conditional-transfer
+         article under "ban") is evidence that this measure is not what the law chose;
+      2. `FRAMEWORK_PLACES`: the best of the main framework law, then of the second one, in this
+         indicator's own shortlist order;
+      3. the rest of the shortlist, spread over laws - only where NO law yielded the measure.
+         Beside an accepted measure the question is about the general law alone."""
     if limit <= 0:
         return []
 
@@ -197,13 +251,15 @@ def candidates(ind, shortlist: list[Retrieved], mappings, provisions_by_id: dict
         return (_law_key(prov.law_name) not in skip_laws and instrument.classify(prov.law_name)
                 not in (instrument.Status.DRAFT, instrument.Status.REPEALED))
 
+    def _law(r: Retrieved) -> str:
+        return _law_key(r.provision.law_name)
+
     short = [r for r in shortlist if _usable(r.provision)]
     by_id = {r.provision.provision_id: r for r in short}
     order = {pid: i for i, pid in enumerate(by_id)}
-    neighbour_ids = {m.provision_id for m in mappings
+    neighbour_ids = {m.provision_id for m in _accepted(mappings)
                      if m.pillar == ind.pillar and m.indicator_id != ind.indicator_id
-                     and m.review_status.value in SUBMITTABLE_STATUSES
-                     and m.finding != FINDING_ABSENCE}
+                     and not (get_rubric(m.indicator_id) and get_rubric(m.indicator_id).inverted)}
     neighbours = [by_id.get(pid) or Retrieved(provisions_by_id[pid], 0.0,
                                               provisions_by_id[pid].verbatim_snippet, [])
                   for pid in neighbour_ids
@@ -212,26 +268,23 @@ def candidates(ind, shortlist: list[Retrieved], mappings, provisions_by_id: dict
     neighbours.sort(key=lambda r: (order.get(r.provision.provision_id, len(order)),
                                    r.provision.provision_id))
 
-    seen_per_law: dict[str, int] = {}
-    ranked = []
-    for i, r in enumerate(short):
-        law = _law_key(r.provision.law_name)
-        depth = seen_per_law.get(law, 0)
-        seen_per_law[law] = depth + 1
-        ranked.append((depth, i, r))
-    ranked.sort(key=lambda t: t[:2])
-
     out: dict[str, Retrieved] = {}
-    for r in neighbours[:(limit + 1) // 2]:
-        out[r.provision.provision_id] = r
-    for _d, _i, r in ranked:
-        if len(out) >= limit:
-            break
-        out.setdefault(r.provision.provision_id, r)
-    for r in neighbours:                       # a short shortlist leaves room for more of them
-        if len(out) >= limit:
-            break
-        out.setdefault(r.provision.provision_id, r)
+
+    def _take(items, n: int) -> None:
+        for r in items:
+            if n <= 0 or len(out) >= limit:
+                return
+            if r.provision.provision_id not in out:
+                out[r.provision.provision_id] = r
+                n -= 1
+
+    _take(_spread(neighbours, _law), NEIGHBOUR_PLACES)
+    laws = [law for law in framework_laws(mappings) if law not in skip_laws]
+    for law, places in zip(laws, FRAMEWORK_PLACES):
+        _take([r for r in short if _law(r) == law], places)
+    if not skip_laws:
+        _take(_spread(short, _law), limit)
+        _take(neighbours, limit)               # a short shortlist leaves room for more of them
     return list(out.values())
 
 
