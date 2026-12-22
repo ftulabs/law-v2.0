@@ -27,7 +27,7 @@ DROP = {"script", "style", "noscript", "iframe", "frame", "frameset", "object", 
         "input", "button", "select", "textarea", "option", "link", "meta", "base", "head",
         "template", "svg", "math", "canvas", "audio", "video", "source", "track", "picture",
         "img", "map", "area", "portal", "dialog", "title"}
-KEEP = {"html", "body", "div", "p", "span", "br", "hr", "h1", "h2", "h3", "h4", "h5", "h6", "table",
+KEEP = {"div", "p", "span", "br", "hr", "h1", "h2", "h3", "h4", "h5", "h6", "table",
         "thead", "tbody", "tfoot", "tr", "td", "th", "caption", "colgroup", "col", "ul", "ol", "li",
         "dl", "dt", "dd", "b", "strong", "i", "em", "u", "s", "sub", "sup", "small", "big", "center",
         "blockquote", "pre", "code", "section", "article", "main", "header", "footer", "nav",
@@ -126,7 +126,11 @@ def build(raw: str, quote: str) -> dict:
             node.replace_with(NavigableString(t[:s]), mk, NavigableString(t[e:]))
         if first:
             status = "not_found"
-    body = soup.body.decode_contents() if soup.body else soup.decode()
+    # The WHOLE tree, not soup.body: on gov.cn the article stands after </html>. <html> and <body>
+    # are not in KEEP, so they are already unwrapped.
+    body = soup.decode(formatter="minimal")
+    if status != "not_found" and 'id="quote"' not in body:      # never claim a mark not drawn
+        status = "not_found"
     doc = (f'<!DOCTYPE html><html><head><meta charset="utf-8">'
            f'<meta http-equiv="Content-Security-Policy" content="{_html.escape(CSP)}">'
            f"<style>{PAGE_CSS}</style></head><body>{body}</body></html>")

@@ -154,7 +154,53 @@ text-align:center" class=x>Section 9. A keeper <b>must</b> register.</p></form>
 <iframe src="//evil"></iframe><object data=x></object><img src=//evil/i.png onerror=alert(4)>
 <svg onload=alert(5)><script>alert(6)</script></svg><a href="javascript:alert(7)">link words</a>
 <a href="https://evil/">more</a><input value="typed"><!-- <script>alert(8)</script> -->
-<p title="&quot;><script>alert(9)</script>">&lt;script&gt;shown as text&lt;/script&gt;</p></body>"""
+<p title="&quot;><script>alert(9)</script>">&lt;script&gt;shown as text&lt;/script&gt;</p></body></html>
+<div>Section 10. This stands after the end of the page.</div>"""
+
+
+def test_text_after_the_closing_tag_is_shown_and_marked():
+    """gov.cn puts the article after </html>. The first version located the quote there, said it
+    matched, and showed a page without it."""
+    out = original_html.build(HOSTILE, "This stands after the end of the page.")
+    assert out["status"] == "exact"
+    assert '<mark id="quote">This stands after the end of the page.</mark>' in out["html"]
+
+
+def test_a_quote_that_drops_a_line_is_said_to_leave_words_out():
+    page = "Overview\nPart 1 sets out principles on\nprivacy of personal information, including\nopen management."
+    got = original_pdf.locate_pages("Overview\nprivacy of personal information, including\nopen management.",
+                                    1, lambda _i: page)
+    assert got["status"] == "approximate" and got["left_out"] == ["Part 1 sets out principles on"]
+    # the dropped line is not inside the marked ranges
+    assert "Part 1" not in "".join(page[s:e] for _p, s, e in got["pieces"])
+    _tone, title, detail = original.describe("approximate", got["score"], "on page 1", "published PDF",
+                                             left_out=got["left_out"])
+    assert "leaves out words" in title and "Part 1 sets out principles on" in detail
+    got = original_pdf.locate_pages("Overview\nPart 1 sets out principles on\nsecrecy of personal information, including\nopen management.",
+                                    1, lambda _i: page)
+    assert got["status"] == "approximate" and not got["left_out"]
+
+
+def test_running_headers_and_amendment_notes_are_not_words_left_out():
+    body = ["The keeper must hold a register of widgets [40/2020]\nin the form that is prescribed",
+            "and must show it to an inspector on request.", "The keeper may destroy it later."]
+    pages = [f"{b}\nWidgets Act 1999 {i + 7}\nSection {i + 1}A" for i, b in enumerate(body)]
+    got = original_pdf.locate_pages("The keeper must hold a register of widgets in the form that is "
+                                    "prescribed and must show it to an inspector on request.",
+                                    3, pages.__getitem__)
+    assert got["status"] == "exact" and got["left_out"] == []
+    marked = " ".join(pages[p][s:e] for p, s, e in got["pieces"])
+    assert "2020" not in marked and "1999" not in marked
+
+
+def test_a_line_that_repeats_in_the_law_itself_is_still_law():
+    """Australia's Acts repeat "(a) a recovery order is in force; and" page after page. Repeating
+    does not make it a header, and a quote without it has lost words."""
+    fill = "\n".join(f"filler line {c} of the page" for c in "abcdefghij")
+    page = f"{fill}\nAn officer may apply if:\n(a) an order is in force; and\n(b) the officer needs a warrant.\n{fill}"
+    got = original_pdf.locate_pages("An officer may apply if:\n(b) the officer needs a warrant.", 3,
+                                    lambda _i: page, 1)
+    assert got["status"] == "approximate" and got["left_out"] == ["(a) an order is in force; and"]
 
 
 def test_the_sanitiser_removes_everything_that_runs_or_loads():
@@ -240,3 +286,31 @@ def test_a_path_from_another_machine_is_found_by_its_name(store):
     p = _put(b"<p>law</p>", "html")
     assert source_file.find(f"/srv/app/data/cache/{p.name}") == p
     assert source_file.find(f"D:\\elsewhere\\data\\cache\\{p.name}") == p
+
+
+# ── scans: which pages are read ────────────────────────────────────────────────────────
+def _scan(n=60):
+    pages = [f"Clause {i} opens page {i}\n" + "\n".join(f"line {j} of leaf {i} speaks of widget {i * 31 + j}"
+                                                        for j in range(20)) for i in range(n)]
+    read = []
+
+    def text(p):
+        if p not in read:
+            read.append(p)
+        return pages[p]
+    return pages, read, text
+
+
+def test_a_scan_is_searched_by_steering_not_by_reading_it_all():
+    pages, read, text = _scan()
+    quote = "\n".join(pages[37].splitlines()[-3:] + pages[38].splitlines()[:3])
+    got = original_pdf._locate_scan(quote, 30, 60, text, "\n".join(pages))      # the row says page 31
+    assert got["status"] == "exact" and [p for p, _s, _e in got["pieces"]] == [37, 38]
+    assert len(read) <= original_pdf.SCAN_PAGES
+
+
+def test_a_scan_without_stored_text_is_read_on_three_pages_only():
+    pages, read, text = _scan()
+    got = original_pdf._locate_scan(pages[31].splitlines()[4], 30, 60, text)
+    assert got["status"] == "exact" and got["pieces"][0][0] == 31
+    assert original_pdf._locate_scan(pages[50], 30, 60, text)["pieces"] == [] and sorted(read) == [29, 30, 31]

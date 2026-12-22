@@ -238,7 +238,8 @@ def _cached_view(mapping_id: str, run_id: str, whole: bool, _m, _meta) -> dict:
     return v
 
 
-@st.cache_data(show_spinner=False, max_entries=12)
+# Kept ten minutes, so a file that failed to open on a busy machine is tried again.
+@st.cache_data(show_spinner=False, max_entries=12, ttl=600)
 def _cached_original(mapping_id: str, run_id: str, page: int | None, _m) -> dict:
     return original.load(_m, page)
 
@@ -363,7 +364,7 @@ def _original_pane(m, run_id: str, orig: dict, view: dict) -> None:
         c[0].button("Previous page", icon=":material/chevron_left:", key=f"{page_key}_prev",
                     disabled=page <= 1, on_click=_turn, args=(page_key, page - 1), width="stretch")
         c[1].markdown(f'<p class="vt-small" style="text-align:center;margin:0">Page {page} of '
-                      f'{orig["pages"]}{"" if rects else ", nothing marked here"}</p>',
+                      f'{orig["pages"]}{"" if rects else "<br>Nothing marked here"}</p>',
                       unsafe_allow_html=True)
         c[2].button("Next page", icon=":material/chevron_right:", icon_position="right",
                     key=f"{page_key}_next", disabled=page >= orig["pages"], on_click=_turn,

@@ -18,7 +18,7 @@ import re
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from backend.export import source_file
+from backend.export import source_file, source_text
 
 from . import original_html, original_pdf
 
@@ -59,7 +59,8 @@ def _pages_words(pages: list[int]) -> str:
     return "pages " + ", ".join(map(str, pages[:-1])) + f" and {pages[-1]}"
 
 
-def describe(status: str, score: float, where: str, kind: str, reader: str = "text") -> tuple[str, str, str]:
+def describe(status: str, score: float, where: str, kind: str, reader: str = "text",
+             left_out: list[str] = ()) -> tuple[str, str, str]:
     """(tone, title, detail). `where` is e.g. "on page 5"; `kind` "published PDF"/"web page"."""
     by_ocr = (" The page is a picture, so its words were read by OCR to find the quote."
               if reader == "ocr" else "")
@@ -68,6 +69,12 @@ def describe(status: str, score: float, where: str, kind: str, reader: str = "te
     if status == "normalised":
         return ("found", "Matches the original",
                 f"The same words appear {where}; only spacing or punctuation differs.{by_ocr}")
+    if status == "approximate" and left_out:
+        some = "; ".join(f"“{x[:70]}{'…' if len(x) > 70 else ''}”" for x in left_out[:2])
+        rest = f" and {len(left_out) - 2} more" if len(left_out) > 2 else ""
+        return ("approx", "The quote leaves out words that are in the original",
+                f"All of its own words are marked {where}. Between them the law also says {some}"
+                f"{rest}, left unmarked. Read what is missing before you accept.{by_ocr}")
     if status == "approximate":
         return ("approx", "Close match, not word for word",
                 f"The marked passage {where} is the closest one: it and the quote agree on about "
@@ -77,8 +84,10 @@ def describe(status: str, score: float, where: str, kind: str, reader: str = "te
                 "The page could not be read well enough on this computer to find the quote on it. "
                 "Compare the page with the extracted text shown below it.")
     return ("unmarked", "Quote not found in the original, so nothing is marked",
-            f"The quoted words were not found in the {kind}. Compare it with the extracted text "
-            f"shown below it.")
+            ("These pages are pictures. The ones around the quote were read by OCR, and the quoted "
+             "words were not found on them." if reader == "ocr" else
+             f"The quoted words were not found in the {kind}.")
+            + " Compare it with the extracted text shown below it.")
 
 
 def load(m, found_page: int | None = None) -> dict:
@@ -104,10 +113,15 @@ def load(m, found_page: int | None = None) -> dict:
 
 def _pdf(m, src: Path, found_page: int | None) -> dict:
     economy = getattr(m.economy, "value", m.economy)
-    a = original_pdf.open_at_quote(str(src), m.verbatim_snippet, page_hint(m, found_page), economy)
+    steer = ""
+    if getattr(getattr(m, "ocr", None), "used", False):
+        kept = source_text.find_text(m.source_pdf_path)
+        steer = kept.text if kept else ""
+    a = original_pdf.open_at_quote(str(src), m.verbatim_snippet, page_hint(m, found_page), economy, steer)
     marked = sorted(int(p) for p in a["marks"])
     where = f"on {_pages_words(marked)}" if marked else ""
-    tone, title, detail = describe(a["status"], a["score"], where, "published PDF", a["reader"])
+    tone, title, detail = describe(a["status"], a["score"], where, "published PDF", a["reader"],
+                                   a["left_out"])
     if len(marked) > 1:
         detail += " It runs over a page break; turn the page to see the rest."
     return {"kind": "pdf", "path": str(src), "pages": a["pages"], "open": a["open"],

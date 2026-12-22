@@ -22,6 +22,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -38,9 +39,12 @@ else:                                           # run as the worker script
 VERSION = 1                    # raise when locating or drawing changes: old answers are ignored
 VIEW_WIDTH = 1100              # pixels: readable at twice the pane's text size, ~100-200 KB
 OCR_DPI = 300                  # the resolution the pipeline's own reader uses
-MIN_PIECE = 24                 # letters a page must hold before it counts as part of the quote
-EDGE = 400                     # letters of header or footer allowed at a page break
+SEED = 16                      # letters that must agree before the quote is taken up again
+GAP = 3000                     # letters of the page that may stand between two parts of a quote
+SCAN_PAGES = 6                 # pages of a scan read for one quote; 2-5 seconds each, then kept
 MIN_TEXT = 40                  # fewer letters than this on a page: a picture, not text
+STAMPED = 250                  # the same, for a document the pipeline read by OCR: some scans have a
+                               # typed header and page number laid over the picture
 #: Scripts the light OCR package can read. The rest need an engine that takes gigabytes of
 #: memory to load, which is not something to start because someone turned a page.
 OCR_ECONOMIES = {"SG", "AU", "MY", "TL", "ID", "CN"}
@@ -54,72 +58,103 @@ def _tight(s: str) -> str:
                    and unicodedata.category(c) != "Cc")
 
 
-def _longest_prefix(ns: str, nt: str) -> int:
-    """How many leading characters of `ns` occur together somewhere in `nt`."""
-    lo, hi = 0, min(len(ns), len(nt))
-    while lo < hi:
-        mid = (lo + hi + 1) // 2
-        if ns[:mid] in nt:
-            lo = mid
-        else:
-            hi = mid - 1
-    return lo
-
-
 def _line_key(line: str) -> str:
     return "".join(c for c in ql.normalise(line)[0] if not c.isnumeric())
 
 
-def _is_furniture(gap: str, page: int, n: int, text: Callable[[int], str]) -> bool:
-    """True when every line of `gap` is a page number or a header/footer repeated nearby."""
-    lines = [k for k in map(_line_key, gap.splitlines()) if k]
+# "[40/2020]", "[27/2015; S 73/2021]": the amendment notes Singapore prints beside each subsection.
+_NOTE = re.compile(r"^[\[(]?\s*(?:S\s*)?\d+/\d{4}(?:\s*[;,]\s*(?:S\s*)?\d+/\d{4})*\s*[\])]?$")
+# "Section 31AA" alone at the head of a page: the running header names a different one each time.
+_RUNNING = re.compile(r"^(?:Sections?|Articles?|Parts?|Divisions?|Chapters?|Schedules?)\s+[\w.-]{1,8}$"
+                      r"|[—–-]\s*continued$", re.I)
+_EDGE_LINES = 8
+
+
+def _edges(page_text: str) -> set[str]:
+    keys = [k for k in map(_line_key, page_text.splitlines()) if k]
+    return set(keys[:_EDGE_LINES] + keys[-_EDGE_LINES:])
+
+
+def _law_lines(gap: str, page: int, n: int, text: Callable[[int], str]) -> list[str]:
+    """The lines of `gap` (text of page `page` the quote does not have) that are words of the law:
+    not a page number, not a header or footer repeated on the pages around it, not an amendment
+    note. A line that repeats in the BODY of the law is kept: it is law, however often it occurs."""
+    lines = [ln.strip() for ln in gap.splitlines() if _line_key(ln) or _NOTE.match(ln.strip())]
+    lines = [ln for ln in lines if not _NOTE.match(ln)]
     if not lines:
-        return True
+        return []
+    own = _edges(text(page))
     near: set[str] = set()
     for q in range(max(0, page - 4), min(n, page + 5)):
-        if q == page:
-            continue
-        ls = [k for k in map(_line_key, text(q).splitlines()) if k]
-        near.update(ls[:6] + ls[-6:])
-    return all(k in near for k in lines)
+        if q != page:
+            near |= _edges(text(q))
+    return [ln for ln in lines
+            if not (_line_key(ln) in own and (_line_key(ln) in near or _RUNNING.search(ln)))]
 
 
-def _across(ns: str, first: int, n: int, text) -> tuple[list[tuple[int, int, int]], bool] | None:
-    """The quote starting at the foot of page `first` and going on at the head of the next.
-    ([(page, start, end)], was everything skipped a header or footer) or None."""
-    out: list[tuple[int, int, int]] = []
-    clean = True
-    rest, p = ns, first
-    while rest and p < n:
-        nt, idx = ql.normalise(text(p))
-        whole = nt.find(rest)
-        k = len(rest) if whole >= 0 else _longest_prefix(rest, nt)
-        if k < min(MIN_PIECE, len(rest)):
+def _follow(ns: str, nt: str, start: int, word: set[int] | frozenset = frozenset()) -> list[tuple[int, int]] | None:
+    """Read the quote `ns` along the text `nt` from `start`, letter by letter. Where they part,
+    the text may have something the quote lacks (a page header, a dropped line): look a little
+    further on for the quote's next letters. `word` holds the positions in `nt` where a word
+    begins: it settles which of two equal readings is the right one. The ranges of `nt` that make up the WHOLE quote, or
+    None when the quote has letters the text does not."""
+    out, pos, cur = [], 0, start
+    while True:
+        k, most = 0, min(len(ns) - pos, len(nt) - cur)
+        while k < most and ns[pos:pos + 256] == nt[cur + k:cur + k + 256] and k + 256 <= most:
+            k, pos = k + 256, pos + 256
+        while k < most and pos < len(ns) and ns[pos] == nt[cur + k]:
+            k, pos = k + 1, pos + 1
+        end = cur + k
+        if pos == len(ns):
+            out.append((cur, end))
+            return out
+        best = None
+        for size in (SEED, SEED // 2):
+            for back in range(0, 4):           # "...sale 1" / "1": a letter matched by chance
+                want = ns[pos - back:pos - back + size]
+                if back >= k or len(want) < min(size, len(ns) - pos):
+                    continue
+                hit = nt.find(want, end - back + 1, end + GAP + size)
+                if hit < 0:
+                    continue
+                rank = (hit + back, hit not in word)
+                if best is None or rank < best[2]:
+                    best = (hit, back, rank)
+            if best:
+                break
+        if best is None:
             return None
-        done = whole >= 0
-        if not done and p + 1 < n:
-            # The match can run a letter or two into the footer by chance ("...sale 1" / "1").
-            follow = ql.normalise(text(p + 1))[0]
-            for back in range(0, 4):
-                tail = rest[k - back:]
-                if k - back >= MIN_PIECE and tail[:MIN_PIECE] in follow:
-                    k -= back
-                    break
-        # the last place it occurs is the one nearest the page break
-        at = whole if done else nt.rfind(rest[:k])
-        s, e = idx[at], idx[at + k - 1] + 1
-        if not done and len(nt) - (at + k) > EDGE:
-            return None
-        if not done:
-            clean = clean and _is_furniture(text(p)[e:], p, n, text)
-        if out:
-            if at > EDGE:
-                return None
-            clean = clean and _is_furniture(text(p)[:s], p, n, text)
-        out.append((p, s, e))
-        rest = rest[k:]
-        p += 1
-    return (out, clean) if not rest else None
+        out.append((cur, end - best[1]))
+        pos, cur = pos - best[1], best[0]
+
+
+def _by_lines(quote: str, text: str) -> ql.QuoteMatch | None:
+    """A long quote with altered words, found line by line, in order. difflib needs up to 30
+    seconds to say the same of a 10,000-character section (measured on the September runs)."""
+    nt, idx = ql.normalise(text)
+    lines = [x for x in (ql.normalise(ln)[0] for ln in quote.splitlines()) if x]
+    total = sum(map(len, lines))
+    best = None
+    for first in [i for i, x in enumerate(lines) if len(x) >= 12][:4]:
+        begin = nt.find(lines[first])
+        while begin >= 0:
+            at, matched = begin, 0
+            for x in lines[first:]:
+                # A short line ("(a)", "or") is taken only where it is expected next.
+                hit = nt.find(x, at, at + (GAP if len(x) >= 12 else 40) + len(x))
+                if hit >= 0:
+                    at, matched = hit + len(x), matched + len(x)
+            score = 2 * matched / (total + at - begin)
+            if best is None or score > best[0]:
+                best = (score, begin, at)
+            begin = nt.find(lines[first], begin + 1)
+        if best and best[0] >= ql.FUZZY_MIN:
+            break
+    if best is None or best[0] < ql.FUZZY_MIN:
+        return None
+    score, a, b = best
+    return ql.QuoteMatch("approximate", idx[a], idx[b - 1] + 1, round(score, 3))
 
 
 def locate_pages(quote: str, n: int, text: Callable[[int], str], hint: int | None = None) -> dict:
@@ -127,73 +162,117 @@ def locate_pages(quote: str, n: int, text: Callable[[int], str], hint: int | Non
 
     `hint` is the page the extracted text places it on: looked at first, which both saves reading
     a 600-page Act and picks the right one when the same words occur more than once.
-    Returns {"status", "score", "pieces": [[page, start, end], ...], "break": bool}.
+
+    {"status", "score", "pieces": [[page, start, end], ...], "left_out": [line, ...]}.
+    `pieces` cover the quote's own words only: a page header, or a line of the law the quote
+    dropped, is not inside them. `left_out` lists dropped lines of the law; with any, the status
+    is "approximate" even though every word of the quote is there.
     """
     ns = ql.normalise(quote or "")[0]
-    miss = {"status": "not_found", "score": 0.0, "pieces": [], "break": False}
+    miss = {"status": "not_found", "score": 0.0, "pieces": [], "left_out": []}
     if not ns or not n:
         return miss
     hinted = hint is not None and 0 <= hint < n
-    near = [p for p in (hint, hint - 1, hint + 1) if 0 <= p < n] if hinted else []
-    every = near + [p for p in range(n) if p not in near]
-
-    def answer(pieces, status=None, score=1.0):
-        if status is None:
-            got = "".join(_tight(text(p)[s:e]) for p, s, e in pieces)
-            status = "exact" if got == _tight(quote) else "normalised"
-            # A closing full stop or bracket is not a letter, so it falls outside the range.
-            if status == "normalised":
-                p, s, e = pieces[-1]
-                line = text(p)
-                for extra in range(1, 4):
-                    if got + _tight(line[e:e + extra]) == _tight(quote):
-                        pieces[-1] = (p, s, e + extra)
-                        status = "exact"
-                        break
-        return {"status": status, "score": round(score, 3),
-                "pieces": [list(x) for x in pieces], "break": len({x[0] for x in pieces}) > 1}
-
-    unverified = None
-    for group in ((near, every) if near else (every,)):
-        for p in group:
-            nt, idx = ql.normalise(text(p))
-            at = nt.find(ns)
-            if at >= 0:
-                return answer([(p, idx[at], idx[at + len(ns) - 1] + 1)])
-        if len(ns) > MIN_PIECE:
-            for p in group:
-                hit = _across(ns, p, n, text)
-                if hit and len(hit[0]) > 1:
-                    if hit[1]:
-                        return answer(hit[0])
-                    unverified = unverified or hit[0]
-    if unverified:        # all the words, but with text between them that is not a page header
-        kept = sum(len(ql.normalise(text(p)[s:e])[0]) for p, s, e in unverified)
-        return answer(unverified, "approximate", min(0.99, kept / len(ns)))
-
-    # Closest passage: the hinted pages first, then the whole document.
-    best = 0.0
     windows = []
     if hinted:
-        windows.append(range(max(0, hint - 1), min(n, hint + 3)))
+        windows.append(range(max(0, hint - 1), min(n, hint + 3 + len(ns) // 800)))
     windows.append(range(n))
+
+    dropped = None
     for win in windows:
-        parts, starts, pos = [], [], 0
+        parts, index = [], []                       # letters of the window; where each came from
         for p in win:
-            starts.append((pos, p))
+            nt, idx = ql.normalise(text(p))
+            parts.append(nt)
+            index.append((p, idx))
+        joined = "".join(parts)
+        starts, total, word = [], 0, set()
+        for nt, (_p, idx) in zip(parts, index):
+            starts.append(total)
+            word.update(total + i for i in range(len(idx)) if not i or idx[i] - idx[i - 1] > 1)
+            total += len(nt)
+
+        def pieces(a, b):
+            out = []
+            for st, (p, idx) in zip(starts, index):
+                lo, hi = max(a, st) - st, min(b, st + len(idx)) - st
+                if hi > lo:
+                    out.append([p, idx[lo], idx[hi - 1] + 1])
+            return out
+
+        def gaps(a, b):
+            """Raw text of the letters [a, b), with its page. Brackets and spacing included."""
+            out = []
+            for st, (p, idx) in zip(starts, index):
+                lo, hi = max(a, st) - st, min(b, st + len(idx)) - st
+                if hi > lo:
+                    s = idx[lo - 1] + 1 if lo else 0
+                    # A header's first letter can fall to the quote by chance: judge whole lines.
+                    line = text(p).rfind("\n", 0, s) + 1
+                    if len(ql.normalise(text(p)[line:s])[0]) <= 3:
+                        s = line
+                    e = idx[hi] if hi < len(idx) else len(text(p))
+                    out.append((p, text(p)[s:e]))
+            return out
+
+        found = []
+        for size in (len(ns), SEED, SEED // 2):
+            at = joined.find(ns[:size])
+            while at >= 0 and len(found) < 40:
+                runs = _follow(ns, joined, at, word)
+                if runs:
+                    found.append(runs)
+                at = joined.find(ns[:size], at + 1)
+            if found:
+                break
+        if not found:
+            continue
+        near = starts[list(win).index(hint)] if hinted else 0
+        # The reading that skips least; between equals, the one nearest the hinted page.
+        runs = min(found, key=lambda r: (r[-1][1] - r[0][0], abs(r[0][0] - near) if hinted else r[0][0]))
+        left = [ln for (_, b), (a, _) in zip(runs, runs[1:])
+                for p, raw in gaps(b, a) for ln in _law_lines(raw, p, n, text)]
+        got = [q for a, b in runs for q in pieces(a, b)]
+        if left:
+            # Every word is here but lines of the law are missing between them.
+            if dropped is None or len(left) < len(dropped["left_out"]):
+                span = len(ns) + sum(len(ql.normalise(x)[0]) for x in left)
+                dropped = {"status": "approximate", "score": round(min(0.99, 2 * len(ns) / (len(ns) + span)), 3),
+                           "pieces": got, "left_out": left}
+            break
+        said, tight = "".join(_tight(text(p)[s:e]) for p, s, e in got), _tight(quote)
+        status = "exact" if said == tight else "normalised"
+        if status == "normalised":     # opening and closing marks are not letters: look beside
+            (p0, s0, _e0), (p1, s1, e1) = got[0], got[-1]
+            for before in range(0, 4):
+                for after in range(0, 4):
+                    lead, tail = text(p0)[max(0, s0 - before):s0], text(p1)[e1:e1 + after]
+                    if status != "exact" and _tight(lead) + said + _tight(tail) == tight:
+                        got[0][1], got[-1][2] = s0 - len(lead), e1 + len(tail)
+                        status = "exact"
+        return {"status": status, "score": 1.0, "pieces": got, "left_out": []}
+    if dropped:
+        return dropped
+
+    best = 0.0                 # words differ: the closest passage
+    for win in windows:
+        at, pos, parts = [], 0, []
+        for p in win:
+            at.append((pos, p))
             parts.append(text(p) + "\n")
             pos += len(parts[-1])
-        m = ql.locate(quote, "".join(parts))
+        joined = "".join(parts)
+        m = (_by_lines(quote, joined) if len(ns) > 600 else None) or ql.locate(quote, joined)
         best = max(best, m.score)
         if m.start is None:
             continue
-        pieces = []
-        for (at, p), part in zip(starts, parts):
-            s, e = max(m.start, at) - at, min(m.end, at + len(part) - 1) - at
+        got = []
+        for (st, p), part in zip(at, parts):
+            s, e = max(m.start, st) - st, min(m.end, st + len(part) - 1) - st
             if e > s:
-                pieces.append((p, s, e))
-        if pieces:
-            return answer(pieces, "approximate", min(m.score, 0.99))
+                got.append([p, s, e])
+        if got:
+            return {"status": "approximate", "score": min(0.99, m.score), "pieces": got, "left_out": []}
     return dict(miss, score=round(best, 3))
 
 
@@ -309,20 +388,19 @@ def _work(req: dict) -> dict:
         found = locate_pages(req["quote"], doc.n, doc.text, hint)
         ans.update(found, scanned=False, reader="text")
         look = hint if hint is not None and hint < doc.n else 0
-        bare = len(ql.normalise(doc.text(look))[0]) < MIN_TEXT
+        bare = len(ql.normalise(doc.text(look))[0]) < (STAMPED if req.get("extracted") else MIN_TEXT)
         if found["status"] == "not_found" and bare:
             ans["scanned"] = True
             ans["reader"] = "none"
             if req.get("ocr") and hint is not None and hint < doc.n:
                 ans["reader"] = "ocr"
-                lines = {p: _ocr_lines(doc, p, cache) for p in [hint]}
+                lines: dict[int, list] = {}
 
                 def text(p):
                     if p not in lines:
                         lines[p] = _ocr_lines(doc, p, cache)
                     return "\n".join(x[0] for x in lines[p])
-                # One page, plus the next only when the quote reaches the foot of this one.
-                got = _locate_scan(req["quote"], hint, doc.n, text)
+                got = _locate_scan(req["quote"], hint, doc.n, text, req.get("extracted") or "")
                 ans.update(got)
                 ans["marks"] = {str(p + 1): line_rects(lines[p], s, e)
                                 for p, s, e in got["pieces"]}
@@ -331,7 +409,7 @@ def _work(req: dict) -> dict:
         ans["marks"] = {p: r for p, r in ans["marks"].items() if r}
         if ans["pieces"] and not ans["marks"]:       # located in text that has no position
             ans.update(status="not_found", pieces=[])
-        ans["open"] = (ans["pieces"][0][0] + 1 if ans["pieces"] else look + 1)
+        ans["open"] = (ans["pieces"][0][0] + 1 if ans["pieces"] else ans.pop("at", look) + 1)
     page = req.get("page") or ans["open"]
     img = cache / f"p{page}.webp"
     if not img.exists() and 1 <= page <= doc.n:
@@ -339,20 +417,58 @@ def _work(req: dict) -> dict:
     return ans
 
 
-def _locate_scan(quote: str, page: int, n: int, text) -> dict:
-    """Locate on one OCR'd page; look at the next page only if the quote runs off this one."""
-    one = locate_pages(quote, 1, lambda _i: text(page), 0)
-    if one["status"] in ("exact", "normalised"):
-        one["pieces"] = [[page, s, e] for _p, s, e in one["pieces"]]
-        return one
-    ns, nt = ql.normalise(quote)[0], ql.normalise(text(page))[0]
-    if page + 1 < n and _longest_prefix(ns, nt) >= MIN_PIECE:
-        two = locate_pages(quote, 2, lambda i: text(page + i), 0)
-        if two["status"] != "not_found":
-            two["pieces"] = [[page + p, s, e] for p, s, e in two["pieces"]]
-            return two
-    one["pieces"] = [[page, s, e] for _p, s, e in one["pieces"]]
-    return one
+def _locate_scan(quote: str, page: int, n: int, text, extracted: str = "") -> dict:
+    """Locate in a scan, reading at most `SCAN_PAGES` pages.
+
+    The page a row names can be several out: scans stored before 2026-12 carry no page marks, and
+    the number was estimated (measured: up to 7 pages on a 110-page Malaysian code). The
+    extracted text settles it. It was read from the same pages, so the first page read here says
+    where in that text we are, and how far it is to the quote.
+    """
+    ns, whole = ql.normalise(quote)[0], ql.normalise(extracted)[0]
+    target = whole.find(ns)
+    read: set[int] = set()
+
+    def letters(p):
+        read.add(p)
+        return ql.normalise(text(p))[0]
+
+    def begins(p) -> int | None:
+        """Where page p's text begins in the extracted text."""
+        t = letters(p)
+        for k in range(0, max(1, len(t) - 40), max(1, len(t) // 12)):
+            if whole.count(t[k:k + 40]) == 1:
+                return whole.find(t[k:k + 40]) - k
+        return None
+
+    if target >= 0:
+        mean, p = max(1, len(whole) / n), page
+        while len(read) < SCAN_PAGES - 1:
+            at = begins(p)
+            if at is None:
+                break
+            size = len(letters(p))
+            if at - 8 <= target < at + size:
+                last = p
+                while at + size < target + len(ns) and last + 1 < n and len(read) < SCAN_PAGES:
+                    last += 1
+                    size += len(letters(last))
+                got = locate_pages(quote, last - p + 1, lambda i: text(p + i), 0)
+                got["pieces"] = [[p + q, s, e] for q, s, e in got["pieces"]]
+                got["at"] = p              # a quote too long to be read whole still opens here
+                return got
+            far = (target - at) / mean if target < at else (target - at - size) / mean
+            q = min(n - 1, max(0, p + (min(-1, round(far)) if target < at else max(1, round(far)))))
+            if q in read:
+                break
+            p = q
+    # No text to steer by: the page named, the one before it and the one after.
+    lo, hi = max(0, page - 1), min(n, page + 2)
+    if len(read | set(range(lo, hi))) > SCAN_PAGES:
+        return {"status": "not_found", "score": 0.0, "pieces": [], "left_out": []}
+    got = locate_pages(quote, hi - lo, lambda i: text(lo + i), page - lo)
+    got["pieces"] = [[lo + q, s, e] for q, s, e in got["pieces"]]
+    return got
 
 
 # ─────────────────────────── the dashboard's side ───────────────────────────
@@ -365,7 +481,7 @@ def _cache_for(path: str) -> Path:
     return d
 
 
-def _ask(req: dict, timeout: int = 90) -> dict:
+def _ask(req: dict, timeout: int = 150) -> dict:
     """Run the worker once. Raises RuntimeError with a short reason."""
     env = dict(os.environ, OMP_NUM_THREADS="4", PYTHONIOENCODING="utf-8")
     flags = 0
@@ -383,8 +499,10 @@ def _ask(req: dict, timeout: int = 90) -> dict:
     return json.loads(r.stdout.decode("utf-8").strip().splitlines()[-1])
 
 
-def open_at_quote(path: str, quote: str, hint: int | None = None, economy: str = "") -> dict:
-    """Where the quote is in this PDF, with its first page already drawn."""
+def open_at_quote(path: str, quote: str, hint: int | None = None, economy: str = "",
+                  extracted: str = "") -> dict:
+    """Where the quote is in this PDF, with its first page already drawn. `extracted` is the text
+    of a SCAN as the pipeline read it; it only steers which pages to read, never what is marked."""
     cache = _cache_for(path)
     q = hashlib.sha256(f"{hint}|{quote}".encode("utf-8", "ignore")).hexdigest()[:16]
     f = cache / f"q_{q}.json"
@@ -394,7 +512,7 @@ def open_at_quote(path: str, quote: str, hint: int | None = None, economy: str =
         except ValueError:
             pass
     ans = _ask({"path": str(path), "quote": quote, "hint": hint, "cache": str(cache),
-                "ocr": economy in OCR_ECONOMIES})
+                "ocr": economy in OCR_ECONOMIES, "extracted": extracted})
     fd, tmp = tempfile.mkstemp(dir=cache)
     with os.fdopen(fd, "w", encoding="utf-8") as h:
         json.dump(ans, h)
