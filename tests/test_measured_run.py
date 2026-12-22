@@ -119,3 +119,14 @@ def test_an_economy_with_nothing_read_is_not_done_and_the_night_goes_on():
     done = mr.run_night(["AA", "BB"], "05:30", {"AA": mr.EXIT_NOTHING_READ, "BB": 0}.get,
                         allowed=lambda _t: True)
     assert done["AA"].startswith("not run") and done["BB"] == "done"
+
+
+def test_the_parent_kills_a_run_over_the_memory_limit_and_reports_a_normal_exit(tmp_path):
+    import sys
+    with (tmp_path / "log").open("w") as f:
+        big = [sys.executable, "-c", "import time; x = bytearray(300_000_000); time.sleep(60)"]
+        t0 = time.time()
+        assert mr.run_watched(big, f, dict(mr.os.environ), 0.2, .1) == mr.EXIT_MEMORY
+        assert time.time() - t0 < 30
+        ok = [sys.executable, "-c", "import os, sys; sys.exit(int(os.environ['OMP_NUM_THREADS']))"]
+        assert mr.run_watched(ok, f, dict(mr.os.environ), 2, .1) == mr.THREADS

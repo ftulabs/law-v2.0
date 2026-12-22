@@ -32,6 +32,10 @@ only, and leave the fetch layer as it is:
   --stop-if-refused H ...  end the run, exporting nothing, the first time one of these listing
                            hosts answers 403, 429 or a throttle (`th_law_api` names a lane by its
                            log tag)
+
+Each economy runs at below-normal priority with 4 compute threads, and `night` kills it when it
+holds more than 12 GB of private memory. The watch is kept by the PARENT process: one inside the
+run is starved, because a native OCR call keeps the interpreter lock while it allocates.
 """
 from __future__ import annotations
 
@@ -51,7 +55,8 @@ sys.path.insert(0, str(ROOT))
 
 OPEN_HOUR, CLOSE_HOUR = 18, 7
 MAX_IN_FLIGHT = 16
-EXIT_CONNECTION, EXIT_WINDOW, EXIT_REFUSED, EXIT_NOTHING_READ = 3, 4, 5, 6
+EXIT_CONNECTION, EXIT_WINDOW, EXIT_REFUSED, EXIT_NOTHING_READ, EXIT_MEMORY = 3, 4, 5, 6, 7
+MAX_PRIVATE_GB, THREADS = 12.0, 4
 PAID_KEYS = ("OPENROUTER_API_KEY", "VLM_OCR_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY",
              "GEMINI_API_KEY", "SERPER_API_KEY")
 
@@ -235,6 +240,48 @@ def cmd_run(a) -> int:
     return 0
 
 
+# ─────────────────────────── the machine it runs on ───────────────────────────
+def private_gb(pid: int) -> float:
+    """Private memory of a process and its children."""
+    import psutil
+    try:
+        top = psutil.Process(pid)
+        family = [top, *top.children(recursive=True)]
+    except psutil.NoSuchProcess:
+        return 0.0
+    total = 0
+    for x in family:
+        try:
+            m = x.memory_info()
+            total += getattr(m, "private", m.rss)
+        except psutil.Error:
+            pass
+    return total / 2 ** 30
+
+
+def run_watched(cmd, out, env, limit_gb: float = MAX_PRIVATE_GB, every: float = 1.0) -> int:
+    """`cmd` at low priority under a memory limit → its exit code, or EXIT_MEMORY."""
+    import psutil
+    env = {**env, **{k: str(THREADS) for k in (
+        "OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS")}}
+    low = {"creationflags": subprocess.BELOW_NORMAL_PRIORITY_CLASS} if os.name == "nt" else {}
+    child, peak = subprocess.Popen(cmd, stdout=out, stderr=subprocess.STDOUT, cwd=ROOT, env=env,
+                                   **low), 0.0
+    while True:
+        try:
+            rc = child.wait(timeout=every)
+            print(f"[night] peak private memory {peak:.1f} GB", flush=True)
+            return rc
+        except subprocess.TimeoutExpired:
+            peak = max(peak, private_gb(child.pid))
+        if peak > limit_gb:
+            print(f"[STOP] {peak:.1f} GB of private memory, limit {limit_gb:g} GB", flush=True)
+            for x in [*psutil.Process(child.pid).children(recursive=True), child]:
+                x.kill()
+            child.wait()
+            return EXIT_MEMORY
+
+
 # ─────────────────────────── the night ───────────────────────────
 def probe() -> bool:
     """One GET of /v1/models."""
@@ -281,7 +328,8 @@ def run_night(economies, last_start, start_one, probe_=probe, sleep=time.sleep,
         done[ec] = {0: "done", EXIT_CONNECTION: "halted: connection error",
                     EXIT_WINDOW: "halted: window closed",
                     EXIT_REFUSED: "stopped: a listing host refused us",
-                    EXIT_NOTHING_READ: "not run: discovery reached no legal text"}.get(rc, f"failed (exit {rc})")
+                    EXIT_NOTHING_READ: "not run: discovery reached no legal text",
+                    EXIT_MEMORY: "not run: memory"}.get(rc, f"failed (exit {rc})")
         if rc in (EXIT_CONNECTION, EXIT_WINDOW):
             done.update({e: "not started: " + done[ec] for e in economies[n + 1:]})
             break
@@ -296,17 +344,15 @@ def cmd_night(a) -> int:
     def start_one(ec: str) -> int:
         print(f"[night] {time.strftime('%H:%M:%S')} start {ec}", flush=True)
         with (logs / f"{ec}.log").open("a", encoding="utf-8") as f:
-            rc = subprocess.run([sys.executable, __file__, "run", "--economy", ec, "--out", a.out,
-                                 "--skip-hosts", *a.skip_hosts,
-                                 "--stop-if-refused", *a.stop_if_refused],
-                                stdout=f, stderr=subprocess.STDOUT, cwd=ROOT, env=env).returncode
+            rc = run_watched([sys.executable, __file__, "run", "--economy", ec, "--out", a.out,
+                              "--skip-hosts", *a.skip_hosts,
+                              "--stop-if-refused", *a.stop_if_refused], f, env)
         print(f"[night] {time.strftime('%H:%M:%S')} {ec} exit {rc}", flush=True)
         if rc == 0:
             with (logs / f"{ec}_ledger.log").open("w", encoding="utf-8") as f:
-                subprocess.run([sys.executable, str(ROOT / "tools" / "stage_ledger.py"),
-                                "--source", "benchmark", "--split", "dev", "--economies", ec,
-                                "--run-dir", a.out, "--out-dir", str(logs), "--detail"],
-                               stdout=f, stderr=subprocess.STDOUT, cwd=ROOT, env=env)
+                run_watched([sys.executable, str(ROOT / "tools" / "stage_ledger.py"),
+                             "--source", "benchmark", "--split", "dev", "--economies", ec,
+                             "--run-dir", a.out, "--out-dir", str(logs), "--detail"], f, env)
         return rc
 
     outcome = run_night([e.upper() for e in a.economies], a.last_start, start_one)
