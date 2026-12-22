@@ -39,11 +39,26 @@
     box-decoration-break:clone;padding:0 1px}
   /* Approximate: same colour, dashed edge — and the bar above says so in words. */
   mark.approx{box-shadow:none;outline:2px dashed var(--hl-edge);outline-offset:1px}
+  /* Which document this is, above the finding: the original and the extracted text must never
+     be mistaken for one another. */
+  .msg .which{font-size:12px;font-weight:600;color:var(--ink-soft);margin:0 0 1px}
+  .ico.unmarked{color:var(--ink-soft)}
+  /* The published page stays white in the dark theme: it is a picture of paper, or somebody
+     else's page, and inverting it would no longer be the original. Marks on it therefore use
+     the light values in both themes (#a16207 on white is 4.9:1). */
+  #text.image{padding:12px;background:var(--panel-2);white-space:normal}
+  .sheet{position:relative;background:#fff;border:1px solid var(--rule);line-height:0}
+  .sheet img{width:100%;height:auto;display:block}
+  .hl{position:absolute;background:#fde047;mix-blend-mode:multiply;pointer-events:none}
+  .edge{position:absolute;border:2px solid #a16207;border-radius:3px;pointer-events:none}
+  .edge.approx{border-style:dashed}
+  #text.page{padding:0;overflow:hidden;background:#fff}
+  #text.page iframe{display:block;width:100%;height:100%;border:0;background:#fff}
   .head{font-weight:700;background:var(--accent-soft);border-radius:3px;padding:0 2px}
 </style>
 </head>
 <body>
-<div id="wrap" role="region" aria-label="The law's text">
+<div id="wrap" role="region" aria-label="The law">
   <div class="bar" id="bar"></div>
   <div class="notes" id="notes"></div>
   <div id="text" tabindex="0" aria-label="Law text — use the arrow keys to scroll"></div>
@@ -81,9 +96,53 @@ function el(tag, cls, text){
 
 function toQuote(smooth){
   var box = document.getElementById("text"), mk = document.getElementById("quote");
+  var fr = box && box.querySelector("iframe");
+  if (fr){
+    // The frame may not run scripts; it is same-origin only so that WE can scroll it.
+    var d = fr.contentDocument, q = d && d.getElementById("quote");
+    if (q){
+      var y = q.getBoundingClientRect().top + d.documentElement.scrollTop - fr.clientHeight / 3;
+      fr.contentWindow.scrollTo({top: Math.max(0, y), behavior: (smooth && !reduce) ? "smooth" : "auto"});
+    }
+    return;
+  }
   if (!box || !mk) return;
-  var top = mk.offsetTop - Math.round(box.clientHeight / 3);
+  var top = mk.getBoundingClientRect().top - box.getBoundingClientRect().top + box.scrollTop
+            - Math.round(box.clientHeight / 3);
   box.scrollTo({top: Math.max(0, top), behavior: (smooth && !reduce) ? "smooth" : "auto"});
+}
+
+/* The published PDF page: a picture, with the quote's lines laid over it as fractions of the
+   page. Drawn here rather than into the picture so the picture stays the page as published. */
+function drawImage(box, a){
+  var sheet = el("div", "sheet"), img = document.createElement("img");
+  img.alt = a.alt || ""; img.src = a.image;
+  sheet.appendChild(img);
+  (a.rects || []).forEach(function(r, i){
+    ["hl", "edge" + (a.approx ? " approx" : "")].forEach(function(cls, layer){
+      var d = el("div", cls), pad = layer ? "3px" : "1px";
+      d.style.left = "calc(" + r[0] * 100 + "% - " + pad + ")";
+      d.style.top = "calc(" + r[1] * 100 + "% - " + pad + ")";
+      d.style.width = "calc(" + r[2] * 100 + "% + 2 * " + pad + ")";
+      d.style.height = "calc(" + r[3] * 100 + "% + 2 * " + pad + ")";
+      if (!i && !layer) d.id = "quote";
+      sheet.appendChild(d);
+    });
+  });
+  box.appendChild(sheet);
+  return img;
+}
+
+/* The stored web page. `sandbox` without allow-scripts: nothing in it can run, whatever the
+   sanitiser (frontend/original_html.py) may have missed; its own policy forbids any request. */
+function drawPage(box, a){
+  var fr = document.createElement("iframe");
+  fr.setAttribute("sandbox", "allow-same-origin");
+  fr.setAttribute("referrerpolicy", "no-referrer");
+  fr.title = "Saved copy of the published web page";
+  fr.srcdoc = a.html || "";
+  box.appendChild(fr);
+  return fr;
 }
 
 /* Bring the pane on screen VERTICALLY only. scrollIntoView() also scrolls sideways, and the
@@ -114,6 +173,7 @@ window.addEventListener("message", function(e){
   ico.innerHTML = ICON[a.tone] || ICON.missing;
   var msg = el("div", "msg");
   msg.setAttribute("role", "status");
+  if (a.showing) msg.appendChild(el("span", "which", "Showing: " + a.showing.toLowerCase()));
   msg.appendChild(el("b", null, a.title || ""));
   if (a.detail) msg.appendChild(el("span", null, a.detail));
   bar.appendChild(ico); bar.appendChild(msg);
@@ -137,7 +197,17 @@ window.addEventListener("message", function(e){
   var box = document.getElementById("text");
   box.style.height = (a.height || 520) + "px";
   if (a.lang) box.setAttribute("lang", a.lang); else box.removeAttribute("lang");
+  var mode = a.mode || "text", fresh = a.open_id !== lastOpen, late = null;
+  box.className = mode;
+  box.setAttribute("aria-label", mode === "text" ? "Law text — use the arrow keys to scroll"
+                                                 : "Original document — use the arrow keys to scroll");
+  // A rerun redraws nothing that is already on screen: a frame would load again and lose its
+  // place, and the reader with it.
+  if (mode !== "text" && !fresh){ fitHeight(); return; }
   box.innerHTML = "";
+  if (mode === "image") late = drawImage(box, a);
+  if (mode === "page") late = drawPage(box, a);
+  if (late) late.addEventListener("load", function(){ toQuote(false); });
   if (a.cut_before) box.appendChild(el("span", "cut", a.cut_before_text || "…"));
   (a.segments || []).forEach(function(s){
     if (s.k === "m"){
@@ -156,7 +226,7 @@ window.addEventListener("message", function(e){
   fitHeight();
   // Scroll only when a DIFFERENT row is opened: a rerun caused by typing a reason must not
   // yank the reader back to the quote after they have scrolled away to read around it.
-  if (a.open_id !== lastOpen){
+  if (fresh){
     lastOpen = a.open_id;
     requestAnimationFrame(function(){
       toQuote(false);
