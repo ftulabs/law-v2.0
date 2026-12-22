@@ -34,6 +34,49 @@ _INDEX_NAME = "_index.json"
 _last_request: dict[str, float] = {}   # host → monotonic timestamp of last hit (politeness)
 
 
+# ── documents we asked for and did not get ───────────────────────────────────────────
+#
+# On 2026-12-23 Singapore's portal answered 28 of 29 Acts with HTTP 202 and a bot-check page.
+# Each was stored as the Act, and the run reported that Singapore has no cybersecurity law. So
+# a refusal is never stored (`refusal`, asked in `_store`), and every document that did not
+# arrive leaves its reason here: the run has to know how much of the law it never saw.
+REFUSED, UNREACHABLE, UNAVAILABLE = "refused", "unreachable", "unavailable"
+_MISSED: dict[str, tuple[str, str]] = {}       # url -> (one of the three, detail)
+
+#: A host that answers this many documents in a row with a throttle or a bot check is left
+#: alone for a while: asking for the rest only prolongs it.
+_THROTTLED_IN_A_ROW, _PAUSE_SECONDS = 3, 600.0
+_throttled: dict[str, tuple[int, float]] = {}  # host -> (in a row, time of the last one)
+
+
+def why_missing(url: str) -> tuple[str, str] | None:
+    """(kind, detail) for a url whose last `fetch_to_cache` returned None."""
+    return _MISSED.get(url)
+
+
+def _paused(host: str) -> bool:
+    n, last = _throttled.get(host, (0, 0.0))
+    return n >= _THROTTLED_IN_A_ROW and time.monotonic() - last < _PAUSE_SECONDS
+
+
+def refusal(data: bytes, status: int = 200, engine: str = "") -> str | None:
+    """Why this answer is not the document, or None when it may be stored.
+
+    A bot check is told from a page by what there is to read (`portal.looks_like_a_challenge`),
+    whatever the status says. Any status but 200 is "not now", not a document; the one exception
+    is a page the browser drew, whose status can be that of the check it cleared on the way."""
+    from .portal import looks_like_a_challenge, reads_as_a_page   # noqa: PLC0415
+    if not data.strip():
+        return "empty body"
+    pdf = b"%PDF-" in data[:1024]
+    body = "" if pdf else data.decode("utf-8", "ignore")
+    if not pdf and looks_like_a_challenge(body):
+        return "BOT CHALLENGE"
+    if status != 200 and not (engine == "scrapling-stealth" and (pdf or reads_as_a_page(body))):
+        return "not the document"
+    return None
+
+
 @dataclass
 class FetchResult:
     local_path: str
@@ -181,6 +224,7 @@ def fetch_to_cache(url: str, log: Callable[[str], None] = print) -> FetchResult 
     parsed = urlparse(url)
     if parsed.scheme not in ("http", "https"):
         return None
+    _MISSED.pop(url, None)
 
     # robots.txt, BEFORE the cache check as well as before the network. A rule that appears
     # after we already cached a body still governs whether we may use it, and on 15 October
@@ -198,6 +242,7 @@ def fetch_to_cache(url: str, log: Callable[[str], None] = print) -> FetchResult 
                 "be down)" if "unreadable" in why else "SKIPPED by robots.txt (the host "
                 "disallows this path)")
         log(f"[fetch] {head}: {url} ({why})")
+        _MISSED[url] = (UNREACHABLE if "unreadable" in why else UNAVAILABLE, why)
         return None
     if why:
         log(f"[fetch] robots: {why}")
@@ -205,19 +250,26 @@ def fetch_to_cache(url: str, log: Callable[[str], None] = print) -> FetchResult 
     idx = _load_index()
     # TTL: a recently-fetched body is reused without any network round-trip
     prior = idx.get(url)
+    if prior and _stored_refusal(settings.cache_path / prior["file"]):
+        log(f"[fetch] the cached copy is a bot-check page, not the document; asking again: {url}")
+        idx.pop(url)
+        prior = None
     if prior and settings.fetch_ttl_hours > 0:
         cached = settings.cache_path / prior["file"]
         if cached.exists() and (time.time() - cached.stat().st_mtime) < settings.fetch_ttl_hours * 3600:
             log(f"[fetch] cache hit (<{settings.fetch_ttl_hours:g}h TTL): {url}")
             res = FetchResult(str(cached), DocFormat(prior["fmt"]), prior["sha256"],
                               prior.get("content_type", ""), True)
-            res = _maybe_resolve_embedded_pdf(url, res, idx, log)
             # The same landing-page -> instrument step the network path takes. Without it a
             # repeat run inside the TTL cited the LANDING page: measured 2026-09-25, Indonesia's
             # 34 peraturan.bpk.go.id documents went from 3,283 provisions (first run) to 62
             # (second run, every body a cache hit), one "(document)" block per regulation.
-            res = _maybe_resolve_portal_body(url, res, idx, log)
-            return _maybe_render_spa(url, res, idx, log)
+            return _resolve(url, res, idx, log)
+    host = parsed.netloc.lower()
+    if _paused(host):
+        log(f"[fetch] not requested, {host} refused the last {_throttled[host][0]} documents: {url}")
+        _MISSED[url] = (REFUSED, "not requested: the host was refusing us")
+        return None
     engines = _engine_order()
     if _tls_relaxed(parsed.netloc):
         # Scrapling verifies TLS through curl and cannot be told not to, so on a host with a
@@ -234,10 +286,61 @@ def fetch_to_cache(url: str, log: Callable[[str], None] = print) -> FetchResult 
         res = (_scrapling_fetch(url, idx, tee) if engine == "scrapling"
                else _httpx_fetch(url, idx, tee))
         if res:
-            res = _maybe_resolve_embedded_pdf(url, res, idx, log)
-            res = _maybe_resolve_portal_body(url, res, idx, log)
-            return _maybe_render_spa(url, res, idx, log)
-    return _maybe_browser_after_block(url, said, idx, log)
+            return _arrived(url, host, res, idx, log)
+        if _was_throttled(url):
+            break                     # the other engine would only be a second refusal
+    res = _maybe_browser_after_block(url, said, idx, log)
+    if res:
+        return _arrived(url, host, res, idx, log)
+    if _was_throttled(url):
+        n, last = _throttled.get(host, (0, 0.0))
+        n = 0 if time.monotonic() - last >= _PAUSE_SECONDS else n
+        _throttled[host] = (n + 1, time.monotonic())
+        if n + 1 == _THROTTLED_IN_A_ROW:
+            log(f"[error] {host} refused {n + 1} documents in a row; it is not asked again for "
+                f"{_PAUSE_SECONDS / 60:.0f} minutes, and what it holds is NOT in this run")
+    return None
+
+
+def _was_throttled(url: str) -> bool:
+    """The host said "not now" (a bot check, a 202, a 429). A 403 is not counted: it is often
+    one file's own rule, while the rest of the host answers."""
+    kind, why = _MISSED.get(url, ("", ""))
+    return kind == REFUSED and "HTTP 403" not in why and "HTTP 401" not in why
+
+
+def _arrived(url: str, host: str, res: "FetchResult", idx: dict, log) -> "FetchResult | None":
+    _throttled.pop(host, None)
+    _MISSED.pop(url, None)
+    return _resolve(url, res, idx, log)
+
+
+def _resolve(url: str, res: "FetchResult", idx: dict, log) -> "FetchResult | None":
+    """From the page we got to the law it stands for; None when the law itself was refused."""
+    for step in (_maybe_resolve_embedded_pdf, _maybe_resolve_portal_body, _maybe_render_spa):
+        res = step(url, res, idx, log)
+        if res is None:
+            return None
+    return res
+
+
+def _stored_refusal(path: Path) -> bool:
+    """A bot-check page kept by an older version of this module."""
+    if path.suffix not in (".html", ".txt") or not path.exists():
+        return False
+    return refusal(path.read_bytes()) == "BOT CHALLENGE"
+
+
+def _landing_or_none(url: str, body_url: str, landing: "FetchResult", log) -> "FetchResult | None":
+    """The document behind a landing page did not arrive. If its host refused it or was down,
+    the landing page must not stand in for the law."""
+    kind, why = _MISSED.get(body_url, ("", ""))
+    if kind not in (REFUSED, UNREACHABLE):
+        return landing
+    _MISSED[url] = (kind, why)
+    log(f"[fetch] the document behind this page was not received ({why}); "
+        f"the page itself is not the law: {url}")
+    return None
 
 
 def _maybe_browser_after_block(url: str, said: list[str], idx: dict, log) -> "FetchResult | None":
@@ -257,7 +360,7 @@ def _maybe_browser_after_block(url: str, said: list[str], idx: dict, log) -> "Fe
     if not settings.fetch_browser_on_block:
         return None
     tail = " ".join(said[-3:])
-    if "HTTP 403" not in tail and "HTTP 429" not in tail:
+    if "HTTP 403" not in tail and "HTTP 429" not in tail and not _was_throttled(url):
         return None
     try:
         from . import scrapling_fetch
@@ -266,10 +369,8 @@ def _maybe_browser_after_block(url: str, said: list[str], idx: dict, log) -> "Fe
         log(f"[fetch] refused by the portal, retrying in the stealth browser: {url}")
         r = scrapling_fetch.fetch(url, browser=True, log=log)
         if r and r.body and len(r.body) <= settings.fetch_max_bytes:
-            res = _store(url, r.body, r.content_type, idx, None, None, log, engine=r.engine)
-            if res:
-                res = _maybe_resolve_embedded_pdf(url, res, idx, log)
-                return _maybe_resolve_portal_body(url, res, idx, log)
+            return _store(url, r.body, r.content_type, idx, None, None, log, engine=r.engine,
+                          status=r.status)
     except Exception as e:  # noqa: BLE001 — an escalation must never crash the run
         log(f"[fetch] browser escalation failed ({type(e).__name__}): {url}")
     return None
@@ -281,10 +382,10 @@ def _maybe_browser_after_block(url: str, said: list[str], idx: dict, log) -> "Fe
 _EMBEDDED_PDF_RE = re.compile(r"""viewer\.html\?file=([^"'&]+\.pdf)""", re.I)
 
 
-def _maybe_resolve_embedded_pdf(url: str, res: "FetchResult", idx: dict, log) -> "FetchResult":
+def _maybe_resolve_embedded_pdf(url: str, res: "FetchResult", idx: dict, log) -> "FetchResult | None":
     """If an HTML page embeds the real document in a PDF viewer, fetch that PDF instead so
     extraction reads the law, not the landing-page chrome. Returns the PDF result, or the
-    original HTML unchanged when there is no embedded PDF (or it can't be fetched)."""
+    original HTML unchanged when there is no embedded PDF (or it is a dead link)."""
     if res.fmt != DocFormat.HTML:
         return res
     try:
@@ -302,6 +403,7 @@ def _maybe_resolve_embedded_pdf(url: str, res: "FetchResult", idx: dict, log) ->
         pdf = fetch_to_cache(pdf_url, log=log)   # recursive → TTL applies to the PDF too
         if pdf and pdf.fmt in (DocFormat.PDF_TEXT, DocFormat.PDF_SCANNED):
             return pdf
+        return _landing_or_none(url, pdf_url, res, log)
     except Exception as e:  # noqa: BLE001 — resolution is best-effort; keep the HTML body
         log(f"[fetch] embedded-PDF resolve skipped ({type(e).__name__}): {url}")
     return res
@@ -325,7 +427,7 @@ _BODY_ROUTES = [
 _IPS_WRAPPER_RE = re.compile(r"[?&]docbody=&nd=(\d+)", re.I)
 
 
-def _maybe_resolve_portal_body(url: str, res: "FetchResult", idx: dict, log) -> "FetchResult":
+def _maybe_resolve_portal_body(url: str, res: "FetchResult", idx: dict, log) -> "FetchResult | None":
     """Follow a known landing page to the instrument itself. Unchanged when there is no rule."""
     if res.fmt != DocFormat.HTML:
         return res
@@ -335,7 +437,8 @@ def _maybe_resolve_portal_body(url: str, res: "FetchResult", idx: dict, log) -> 
         if m and "pravo.gov.ru" in host:
             body = f"http://pravo.gov.ru/proxy/ips/?doc_itself=&nd={m.group(1)}&page=1&rdk=0"
             log(f"[fetch] IPS wrapper -> document frame: {body}")
-            return _httpx_fetch(body, idx, log) or res
+            _MISSED.pop(body, None)
+            return _httpx_fetch(body, idx, log) or _landing_or_none(url, body, res, log)
         for portal, rx in _BODY_ROUTES:
             if portal not in host:
                 continue
@@ -346,7 +449,7 @@ def _maybe_resolve_portal_body(url: str, res: "FetchResult", idx: dict, log) -> 
             from urllib.parse import urljoin
             body = urljoin(url, hit.group(1))
             log(f"[fetch] landing page -> instrument: {body}")
-            return fetch_to_cache(body, log=log) or res
+            return fetch_to_cache(body, log=log) or _landing_or_none(url, body, res, log)
     except Exception as e:  # noqa: BLE001 — best effort; keep the page we already have
         log(f"[fetch] body resolution skipped ({type(e).__name__}): {url}")
     return res
@@ -371,8 +474,10 @@ def _maybe_render_spa(url: str, res: "FetchResult", idx: dict, log) -> "FetchRes
         rendered = scrapling_fetch.fetch(url, browser=True, log=log)
         if rendered and len(rendered.body) <= settings.fetch_max_bytes \
                 and not is_js_app_shell(rendered.body.decode("utf-8", "ignore")):
-            return _store(url, rendered.body, rendered.content_type, idx, None, None, log,
-                          engine=rendered.engine)
+            better = _store(url, rendered.body, rendered.content_type, idx, None, None, log,
+                            engine=rendered.engine)
+            _MISSED.pop(url, None)
+            return better or res
     except Exception as e:  # noqa: BLE001 — rendering is best-effort; keep the static body
         log(f"[fetch] SPA render skipped ({type(e).__name__}): {url}")
     return res
@@ -430,6 +535,13 @@ def _why(e: Exception) -> str:
     return f"{name}: {str(e)[:60]}"
 
 
+def _missed_kind(e: Exception) -> str:
+    code = getattr(getattr(e, "response", None), "status_code", None)
+    if code in (401, 403, 429, 451):
+        return REFUSED
+    return UNAVAILABLE if code and code < 500 else UNREACHABLE
+
+
 def _httpx_fetch(url: str, idx: dict, log) -> FetchResult | None:
     """Fetch via httpx with conditional GET (ETag/Last-Modified → 304 reuse) and a byte cap."""
     try:
@@ -463,7 +575,7 @@ def _httpx_fetch(url: str, idx: dict, log) -> FetchResult | None:
                     return FetchResult(str(cached_path), DocFormat(prior["fmt"]),
                                        prior["sha256"], prior.get("content_type", ""), True)
                 resp.raise_for_status()
-
+                status = resp.status_code
                 content_type = resp.headers.get("content-type", "")
                 clen = resp.headers.get("content-length")
                 if clen and int(clen) > settings.fetch_max_bytes:
@@ -486,23 +598,34 @@ def _httpx_fetch(url: str, idx: dict, log) -> FetchResult | None:
         # browser lane clears), 404 (the panel's own link has rotted — nothing to fix here and
         # a fact worth knowing), DNS failure, and connect timeout.
         log(f"[fetch] httpx failed ({_why(e)}): {url}")
+        _MISSED[url] = (_missed_kind(e), _why(e))
         return None
-    return _store(url, bytes(buf), content_type, idx, etag, last_mod, log)
+    return _store(url, bytes(buf), content_type, idx, etag, last_mod, log, status=status)
 
 
 def _store(url, data: bytes, content_type: str, idx: dict, etag, last_mod, log,
-           engine: str = "httpx", pending: dict | None = None) -> "FetchResult | None":
+           engine: str = "httpx", pending: dict | None = None,
+           status: int = 200) -> "FetchResult | None":
     """Content-address `data` into the cache and update the resumable index. Shared by the
     httpx and Scrapling fetch paths so both dedupe identically. Returns None when a `.pdf` URL
     actually served non-PDF bytes (a dead/moved link redirected to a portal homepage — e.g.
     pdp.gov.my's old /jpdpv2/ paths): the document is unavailable, so skip it rather than feed
     HTML to the PDF parser (garbage) or emit the homepage's nav text as a bogus provision.
 
+    None too for an answer that is not the document (`refusal`): a bot check, or any `status`
+    but 200. This is the one door into the cache, so no lane can store one.
+
     `pending`: collect the index entry there instead of writing it, for a caller storing many
     bodies that will write them all at once."""
+    no = refusal(data, status, engine)
+    if no:
+        log(f"[fetch] {no} (status {status}), {len(data):,} bytes, not stored: {url}")
+        _MISSED[url] = (REFUSED, f"HTTP {status}, {no.lower()}")
+        return None
     fmt, ext = _fmt_for(content_type, url)
     if fmt in (DocFormat.PDF_TEXT, DocFormat.PDF_SCANNED) and b"%PDF-" not in data[:1024]:
         log(f"[fetch] .pdf URL served non-PDF bytes (dead/moved link) -> skipping: {url}")
+        _MISSED[url] = (UNAVAILABLE, "the link no longer leads to the PDF")
         return None
     metering.record_fetch(len(data))     # bytes actually pulled over the wire
     sha = hashlib.sha256(data).hexdigest()
@@ -577,4 +700,5 @@ def _scrapling_fetch(url: str, idx: dict, log) -> FetchResult | None:
         log(f"[fetch] scrapling body over cap: {url}")
         return None
     log(f"[fetch] fetched via {res.engine} (status {res.status}): {url}")
-    return _store(url, res.body, res.content_type, idx, None, None, log, engine=res.engine)
+    return _store(url, res.body, res.content_type, idx, None, None, log, engine=res.engine,
+                  status=res.status)

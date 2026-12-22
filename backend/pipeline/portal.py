@@ -16,6 +16,7 @@ import hashlib
 import re
 import time
 from typing import Callable, Protocol
+from urllib.parse import urlsplit
 
 from ..config import settings
 from ..schemas import DiscoveredDoc, DiscoveryTag, DocFormat, Economy
@@ -94,6 +95,8 @@ def _allowed(url: str, log: Log) -> bool:
     ok, why = robots.allowed(url, settings.crawl_user_agent)
     if not ok:
         log(f"[portal] robots refuses {url[:90]} — {why}")
+        if "unreadable" in why:            # the host did not answer; not a rule it gave us
+            _count(url, True)
     return ok
 
 
@@ -133,6 +136,7 @@ def forget(url: str) -> None:
 _CHALLENGE_MARKS = (
     "awswafcookiedomainlist", "gokuprops", ".awswaf.com",      # AWS WAF (SSO)
     "cf-browser-verification", "cdn-cgi/challenge-platform",    # Cloudflare
+    "challenges.cloudflare.com", "cf-chl-", "<title>just a moment",
     "_incapsula_resource", "distil_r_captcha",                  # Imperva / Distil
 )
 
@@ -141,6 +145,17 @@ _INVISIBLE_RE = re.compile(r"<(script|style|noscript|template)\b.*?</\1\s*>|<!--
                            re.I | re.S)
 #: Either one is more than any interstitial carries.
 _PAGE_LINKS, _PAGE_WORDS = 20, 300
+#: Scripts written without spaces: `split()` sees a whole Chinese statute as a few words.
+_NO_SPACE_RE = re.compile(r"[\u0e00-\u0eff\u1000-\u109f\u1780-\u17ff\u3040-\u30ff\u3400-\u9fff]")
+
+
+def reads_as_a_page(body: str) -> bool:
+    """True when the page has text to read or links to follow."""
+    seen = _INVISIBLE_RE.sub(" ", body or "")
+    if len(re.findall(r"<a\s[^>]*href", seen, re.I)) >= _PAGE_LINKS:
+        return True
+    text = re.sub(r"<[^>]*>", " ", seen)
+    return len(text.split()) + len(_NO_SPACE_RE.findall(text)) // 2 >= _PAGE_WORDS
 
 
 def looks_like_a_challenge(body: str) -> bool:
@@ -155,12 +170,24 @@ def looks_like_a_challenge(body: str) -> bool:
     202, 2,432 bytes). An interstitial has a sentence or two to read and nothing to follow.
     """
     body = body or ""
-    if not any(m in body[:8000].lower() for m in _CHALLENGE_MARKS):
-        return False
-    seen = _INVISIBLE_RE.sub(" ", body)
-    links = len(re.findall(r"<a\s[^>]*href", seen, re.I))
-    words = len(re.sub(r"<[^>]*>", " ", seen).split())
-    return links < _PAGE_LINKS and words < _PAGE_WORDS
+    head = re.sub(r"<title>\s+", "<title>", body[:20000].lower())
+    return any(m in head for m in _CHALLENGE_MARKS) and not reads_as_a_page(body)
+
+
+#: host -> [pages asked for, pages the host refused or never answered], since the process
+#: started. A run takes the difference between two `answers()` (see `run_reach.assess`), so
+#: nothing is reset under a second run; two runs at the same moment do see each other's pages.
+_ANSWERS: dict[str, list[int]] = {}
+
+
+def answers() -> dict[str, tuple[int, int]]:
+    return {h: (n[0], n[1]) for h, n in list(_ANSWERS.items())}
+
+
+def _count(url: str, missed: bool) -> None:
+    n = _ANSWERS.setdefault((urlsplit(url).hostname or "").lower(), [0, 0])
+    n[0] += 1
+    n[1] += missed
 
 
 def portal_get(client, url: str, log: Log, tries: int = 4, memo: bool = False, **kw):
@@ -186,9 +213,11 @@ def portal_get(client, url: str, log: Log, tries: int = 4, memo: bool = False, *
         log(f"[portal] robots refused {url[:90]} — not fetched")
         return None
     delay = settings.crawl_delay_seconds
+    status = 0
     for attempt in range(tries):
         try:
             r = client.get(url, **kw)
+            status = r.status_code
             if r.status_code in (200, 202) and r.content:
                 # A challenge body is not an answer, whatever the status code says. Checked
                 # BEFORE the memo on purpose: SSO's challenge arrives as 202 and would escape
@@ -201,15 +230,18 @@ def portal_get(client, url: str, log: Log, tries: int = 4, memo: bool = False, *
                 else:
                     if use_memo and r.status_code == 200:
                         _MEMO[url] = (time.monotonic(), r)
+                    _count(url, False)
                     return r
             else:
                 log(f"[portal] {r.status_code} len={len(r.content)} "
                     f"(attempt {attempt + 1}/{tries}) {url[:90]}")
         except Exception as e:  # noqa: BLE001 — network flake; retry, then give up
+            status = 0
             log(f"[portal] {type(e).__name__} (attempt {attempt + 1}/{tries}) {url[:90]}")
         if attempt + 1 < tries:
             time.sleep(delay)
             delay *= 2.5
+    _count(url, status not in (404, 410))         # a dead link is an answer
     # Say it once, in the words the run's own error surface uses. A portal that refused us is
     # not an economy without law, and the difference has to survive into the log.
     log(f"[error] portal did not answer after {tries} attempts: {url[:90]} — this lane's "

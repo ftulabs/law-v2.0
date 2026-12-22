@@ -126,8 +126,12 @@ def fetch(url: str, timeout: float | None = None, browser: bool = False,
 #: a page of the same site instead — same cookies, same browser, same fingerprint.
 _DOWNLOAD_RE = re.compile(r"\.(pdf|docx?|rtf|zip|xlsx?)(?:$|[?#])", re.I)
 
-#: A challenge page the browser has not (yet) cleared.
-_CHALLENGE_PAGE_RE = re.compile(r"<title>\s*Just a moment|challenges\.cloudflare\.com|cf-chl-", re.I)
+
+def _uncleared(body: bytes) -> bool:
+    """A challenge page the browser has not (yet) cleared. The same test as every other lane."""
+    from .portal import looks_like_a_challenge                    # noqa: PLC0415
+    return b"%PDF-" not in body[:1024] and looks_like_a_challenge(body.decode("utf-8", "ignore"))
+
 
 _IN_PAGE_FETCH = """async (u) => {
   const r = await fetch(u, {credentials: 'include'});
@@ -159,7 +163,7 @@ def browser_fetch(url: str, timeout: float | None = None, log=print) -> ScrapeRe
                 r = StealthyFetcher.fetch(url, headless=True, network_idle=True,
                                           timeout=timeout * 1000, solve_cloudflare=solve)
                 res = _to_result(r, "scrapling-stealth")
-                if res and _CHALLENGE_PAGE_RE.search(res.body[:20000].decode("utf-8", "ignore")):
+                if res and _uncleared(res.body):
                     res = None                       # the challenge page itself is not the page
             if res:
                 log(f"[scrapling] stealth browser cleared {url}"
@@ -187,6 +191,6 @@ def _download_in_page(fetcher, url: str, timeout: int, solve: bool) -> ScrapeRes
     if not r or int(r.get("status") or 0) >= 400:
         return None
     body = base64.b64decode(r.get("b64") or "")
-    if not body or _CHALLENGE_PAGE_RE.search(body[:20000].decode("utf-8", "ignore")):
+    if not body or _uncleared(body):
         return None
     return ScrapeResult(body, r.get("ct") or "", int(r["status"]), "scrapling-stealth")
