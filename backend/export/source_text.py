@@ -38,9 +38,8 @@ _FORMAT_RE = re.compile(r"_v(\d+)$")
 
 
 def store_dir() -> Path:
-    d = settings.output_path / "source_texts"
-    d.mkdir(parents=True, exist_ok=True)
-    return d
+    """Under SOURCE_STORE_DIR. Created only when something is saved."""
+    return settings.source_store_path / "source_texts"
 
 
 def extracted_dir() -> Path:
@@ -177,6 +176,7 @@ def persist_run(result) -> dict[str, str]:
     must never cost the run its export.
     """
     saved: dict[str, str] = {}
+    store_dir().mkdir(parents=True, exist_ok=True)
     engine = getattr(result.meta, "ocr_provider", None)
     for path in {m.source_pdf_path for m in result.mappings if m.source_pdf_path}:
         try:

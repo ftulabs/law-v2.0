@@ -838,6 +838,13 @@ def run_pipeline(
     for m in mappings:
         db.save_mapping(m)
 
+    if settings.keep_originals and not use_samples and not pdf_path and reuse_documents is None:
+        from . import originals
+        try:                      # for the reviewer's check only: no result depends on it
+            originals.collect(mappings, log)
+        except Exception as e:  # noqa: BLE001
+            log(f"[originals] skipped ({type(e).__name__}: {e})")
+
     elapsed = round(time.perf_counter() - t0, 3)
     auto = sum(m.review_status == "auto_accepted" for m in mappings)
     review = sum(m.review_status == "pending_review" for m in mappings)

@@ -28,6 +28,12 @@ AS_TEXT = ("This law reached the system as text, not as a published page, so the
 EMPTY_PAGE = ("The stored web page holds no law text: the site fills it in with a script that is "
               "not run here. Showing the extracted text.")
 NO_DOCUMENT = "This result does not cite a stored document. Showing what was kept with it."
+WORD_COPY = {"lead": "The portal's own Word copy.",
+             "text": "The site offers this law as a Word download. This is that file as received; "
+                     "the words are unchanged."}
+ACT_PDF = {"lead": "The whole Act.",
+           "text": "The portal lists this law section by section. This is its PDF of the whole Act, "
+                   "opened where the quote is."}
 MIN_LETTERS = 200              # a page with less text than this is an empty shell, not a law
 INDIA_REBUILT = "<html><body><h1>"        # adapter_india._seed: one section per file
 
@@ -99,15 +105,29 @@ def load(m, found_page: int | None = None) -> dict:
     path = getattr(m, "source_pdf_path", None)
     if not path:
         return {"kind": None, "why": NO_DOCUMENT}
+    published = source_file.original_of(path)
+    if published:                  # the law was read as text; this is the page or PDF of it
+        got = _open(m, published[0], found_page, published[1].get("kind") or "")
+        # A PDF of the whole Act without the quote in it says less than the section as received.
+        if got["kind"] and (got["status"] != "not_found" or published[1].get("kind") != "act_pdf"):
+            return got
     src = source_file.find(path)
     if src is None:
         return {"kind": None, "why": GONE}
+    return _open(m, src, found_page)
+
+
+def _open(m, src: Path, found_page: int | None, kind: str = "") -> dict:
     ext = src.suffix.lower()
     try:
         if ext == ".pdf":
-            return _pdf(m, src, found_page)
+            return dict(_pdf(m, src, None if kind else found_page),
+                        note=ACT_PDF if kind == "act_pdf" else None)
         if ext in (".html", ".htm"):
-            return _html(m, src)
+            got = _html(m, src)
+            if got["kind"] and kind == "word_export":
+                got["note"] = WORD_COPY
+            return got
     except Exception as e:  # noqa: BLE001 — the extracted text is always there to fall back on
         reason = str(e) if isinstance(e, RuntimeError) else type(e).__name__
         return {"kind": None, "why": f"The original file could not be opened ({reason}). "

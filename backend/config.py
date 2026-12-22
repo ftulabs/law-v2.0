@@ -255,6 +255,14 @@ class Settings(BaseSettings):
     # storage / outputs
     veritrade_db: str = "outputs/veritrade.db"
     output_dir: str = "outputs"
+    # The laws that results cite, kept so a reviewer can check a quote on the original: the
+    # folders `source_files/` (published PDFs and pages) and `source_texts/` (their extracted
+    # text) under this directory. Empty = OUTPUT_DIR. Set it to a server share to keep other
+    # machines light; `tools/source_store.py` copies the store there and verifies it by hash.
+    source_store_dir: str = ""
+    # After a live run, also keep the published page or PDF of cited laws that the portal gave us
+    # as text (legalinfo.mn, law.go.th, India Code). A few requests per cited law.
+    keep_originals: bool = True
     # Cloud-ready storage: everything goes through SQLAlchemy, so moving to a hosted
     # Postgres is a one-line change — set DATABASE_URL=postgresql+psycopg://user:pw@host/db
     # (and pip install psycopg[binary]). Empty → the local SQLite file above.
@@ -690,6 +698,15 @@ class Settings(BaseSettings):
         p = (ROOT / self.output_dir) if not Path(self.output_dir).is_absolute() else Path(self.output_dir)
         p.mkdir(parents=True, exist_ok=True)
         return p
+
+    @property
+    def source_store_path(self) -> Path:
+        """Where the cited laws are kept for checking quotes. Never created here: a server share
+        that is not mounted must read as "not stored", not as a new empty folder."""
+        d = self.source_store_dir.strip()
+        if not d:
+            return self.output_path
+        return Path(d) if Path(d).is_absolute() else ROOT / d
 
     @property
     def cache_path(self) -> Path:

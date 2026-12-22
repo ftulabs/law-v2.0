@@ -166,6 +166,7 @@ directory) or as an environment variable. [`.env.example`](../.env.example) list
 | `AUTH_ENABLED` | `true` | `false` skips the sign-in screen |
 | `DATABASE_URL` | empty (SQLite) | A Postgres URL moves accounts and run history off the local file — see [AUTH_AND_DATABASE.md](AUTH_AND_DATABASE.md) |
 | `CACHE_DIR` | `data/cache` | Downloaded documents and caches |
+| `SOURCE_STORE_DIR` | empty = `OUTPUT_DIR` | The cited laws kept for checking quotes (`source_files/`, `source_texts/`). A server share is fine. Move it with `python tools/source_store.py copy <new place>`, which verifies every file by hash; then set this on every machine that shows results or runs analyses and restart. Nothing is deleted at the old place |
 | `FETCH_TTL_HOURS` | `24` | Reuse a downloaded body younger than this without a network request |
 | `CRAWL_DELAY_SECONDS` | `2` | Gap between requests to one host |
 | `CRAWL_RESPECT_ROBOTS` | `true` | robots.txt enforcement. Turning it off is logged on every request |
