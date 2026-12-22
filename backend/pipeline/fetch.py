@@ -80,7 +80,12 @@ def _save_index(idx: dict) -> None:
 
 
 def _index_put(url: str, entry: dict, idx: dict) -> None:
-    """Record ONE entry, merged into the index as it is on disk now, under a cross-process lock.
+    """Record ONE entry (see `_index_put_many`)."""
+    _index_put_many({url: entry}, idx)
+
+
+def _index_put_many(entries: dict[str, dict], idx: dict) -> None:
+    """Record entries, merged into the index as it is on disk now, under a cross-process lock.
 
     The index used to be saved from the copy `fetch_to_cache` loaded when it started, so any
     entry another process wrote while this one was downloading was erased — measured
@@ -92,9 +97,9 @@ def _index_put(url: str, entry: dict, idx: dict) -> None:
     from filelock import FileLock          # noqa: PLC0415
     with FileLock(str(_index_file()) + ".lock", timeout=120):
         fresh = _load_index()
-        fresh[url] = entry
+        fresh.update(entries)
         _save_index(fresh)
-    idx[url] = entry                        # keep the caller's copy consistent too
+    idx.update(entries)                     # keep the caller's copy consistent too
 
 
 def host_delay(host: str | None) -> float:
@@ -486,12 +491,15 @@ def _httpx_fetch(url: str, idx: dict, log) -> FetchResult | None:
 
 
 def _store(url, data: bytes, content_type: str, idx: dict, etag, last_mod, log,
-           engine: str = "httpx") -> "FetchResult | None":
+           engine: str = "httpx", pending: dict | None = None) -> "FetchResult | None":
     """Content-address `data` into the cache and update the resumable index. Shared by the
     httpx and Scrapling fetch paths so both dedupe identically. Returns None when a `.pdf` URL
     actually served non-PDF bytes (a dead/moved link redirected to a portal homepage — e.g.
     pdp.gov.my's old /jpdpv2/ paths): the document is unavailable, so skip it rather than feed
-    HTML to the PDF parser (garbage) or emit the homepage's nav text as a bogus provision."""
+    HTML to the PDF parser (garbage) or emit the homepage's nav text as a bogus provision.
+
+    `pending`: collect the index entry there instead of writing it, for a caller storing many
+    bodies that will write them all at once."""
     fmt, ext = _fmt_for(content_type, url)
     if fmt in (DocFormat.PDF_TEXT, DocFormat.PDF_SCANNED) and b"%PDF-" not in data[:1024]:
         log(f"[fetch] .pdf URL served non-PDF bytes (dead/moved link) -> skipping: {url}")
@@ -507,9 +515,12 @@ def _store(url, data: bytes, content_type: str, idx: dict, etag, last_mod, log,
         import os
         os.utime(path)                          # renew the TTL window on revalidation
         log(f"[fetch] dedup (same content) -> {fname}  ({url})")
-    _index_put(url, {"file": fname, "sha256": sha, "fmt": fmt.value, "content_type": content_type,
-                     "etag": etag, "last_modified": last_mod, "bytes": len(data),
-                     "engine": engine}, idx)
+    entry = {"file": fname, "sha256": sha, "fmt": fmt.value, "content_type": content_type,
+             "etag": etag, "last_modified": last_mod, "bytes": len(data), "engine": engine}
+    if pending is None:
+        _index_put(url, entry, idx)
+    else:
+        pending[url] = entry
     return FetchResult(str(path), fmt, sha, content_type, False)
 
 
@@ -530,6 +541,22 @@ def seed_cache(url: str, data: bytes, content_type: str = "text/html",
     """
     idx = _load_index()
     return _store(url, data, content_type, idx, None, None, log, engine="api")
+
+
+def seed_cache_many(bodies: list[tuple[str, bytes, str]],
+                    log: Callable[[str], None] = print) -> int:
+    """`seed_cache` for a batch of (url, data, content_type): same entries, ONE index write.
+
+    The index is a single JSON file, read twice and rewritten once per entry. At 2.3 MB that is
+    ~0.1 s or more, and an India run seeds ~2,000 sections: profiled 2026-12-22, that was 912 of
+    the 940 s of a pillar-6 discovery run. Returns how many bodies were stored."""
+    idx: dict = {}
+    pending: dict[str, dict] = {}
+    for url, data, content_type in bodies:
+        _store(url, data, content_type, idx, None, None, log, engine="api", pending=pending)
+    if pending:
+        _index_put_many(pending, idx)
+    return len(pending)
 
 
 def _scrapling_fetch(url: str, idx: dict, log) -> FetchResult | None:

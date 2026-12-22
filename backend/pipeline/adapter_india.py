@@ -432,22 +432,28 @@ def is_omitted(item: dict) -> bool:
     return bool(_OMITTED.search(section_text(item)[:200]))
 
 
-def _seed(item: dict, doc: DiscoveredDoc, log) -> None:
-    """Put the section's text where `fetch` will find it.
+def _seed(pairs: list[tuple[dict, DiscoveredDoc]], log) -> None:
+    """Put each section's text where `fetch` will find it, one Act per call (one index write).
 
     The text arrived with the search result and the citable HTML page 502s today, so this is
     not a shortcut around fetching — it is the only way the body is available at all. It is
     also why an India run finishes in seconds with no OCR: there is no PDF to download and no
     image layer to read, which is a property of this portal rather than a step being skipped.
     """
-    heading = (item.get("name") or "").strip()
-    body = (f"<html><body><h1>{heading}</h1>"
-            f"<p>{body_text(item)}</p></body></html>").encode("utf-8")
+    bodies = []
+    for item, doc in pairs:
+        heading = (item.get("name") or "").strip()
+        body = (f"<html><body><h1>{heading}</h1>"
+                f"<p>{body_text(item)}</p></body></html>").encode("utf-8")
+        bodies.append((doc.source_url, body, "text/html"))
+    if not bodies:
+        return
     try:
-        from .fetch import seed_cache
-        seed_cache(doc.source_url, body, "text/html", log=lambda _m: None)
+        from .fetch import seed_cache_many
+        seed_cache_many(bodies, log=lambda _m: None)
     except Exception as exc:                 # noqa: BLE001 — discovery still stands
-        log(f"[discovery] could not seed India section {doc.doc_id}: {type(exc).__name__}")
+        log(f"[discovery] could not seed {len(bodies)} India section(s) from "
+            f"{pairs[0][1].doc_id}: {type(exc).__name__}")
 
 
 def _search_in_dspace(client, src: dict, query: str, economy: Economy, indicators,
@@ -488,12 +494,12 @@ def _search_in_dspace(client, src: dict, query: str, economy: Economy, indicator
                 log(f"[discovery] India Code: could not harvest {act!r}: "
                     f"{type(exc).__name__}: {exc}")
                 continue
-            cached = []
+            cached, seeds = [], []
             for item in items:
                 doc = _doc(item, src, economy, score)
                 if doc is None:
                     continue
-                _seed(item, doc, log)
+                seeds.append((item, doc))
                 cached.append(doc)
             state["docs"][act] = cached
             log(f"[discovery] India Code: {phrase!r} -> {act!r} "
@@ -504,3 +510,4 @@ def _search_in_dspace(client, src: dict, query: str, economy: Economy, indicator
         log(f"[discovery] India Code: {phrase!r} named {len(acts)} Acts, kept the top "
             f"{MAX_ACTS_PER_QUERY}")
     return out
+            _seed(seeds, log)

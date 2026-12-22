@@ -87,7 +87,7 @@ def _wrap(items):
 
 def test_discovered_doc_carries_the_citable_url_and_the_act_number(monkeypatch):
     monkeypatch.setattr(A, "_get", lambda *a, **k: _wrap([S16]))
-    monkeypatch.setattr("backend.pipeline.fetch.seed_cache", lambda *a, **k: None)
+    monkeypatch.setattr("backend.pipeline.fetch.seed_cache_many", lambda *a, **k: None)
     docs = A._search_in_dspace(None, {"name": "India Code"}, "transfer", Economy.IN, [],
                                log=lambda _m: None)
     assert len(docs) == 1

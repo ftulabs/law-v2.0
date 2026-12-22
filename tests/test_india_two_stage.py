@@ -119,7 +119,7 @@ def test_the_adapter_returns_a_whole_act_not_just_the_matching_sections(monkeypa
                      total=len(act_items) if q.startswith(A.ACT_NAME_FIELD) else 19)
 
     monkeypatch.setattr(A, "_get", fake_get)
-    monkeypatch.setattr("backend.pipeline.fetch.seed_cache", lambda *a, **k: None)
+    monkeypatch.setattr("backend.pipeline.fetch.seed_cache_many", lambda *a, **k: None)
     docs = A._search_in_dspace(None, {"name": "India Code"}, '"personal data" AND "outside India"',
                                Economy.IN, [], log=lambda _m: None)
     assert len(docs) == 44
@@ -131,7 +131,7 @@ def test_every_section_of_one_act_shares_one_score(monkeypatch):
     scores is what let a run keep section 7 of an Act and drop section 16 of the same Act."""
     act_items = [_item("DPDP Act, 2023", str(n), f"s{n}") for n in range(1, 6)]
     monkeypatch.setattr(A, "_get", lambda *a, **k: _wrap(act_items, total=19))
-    monkeypatch.setattr("backend.pipeline.fetch.seed_cache", lambda *a, **k: None)
+    monkeypatch.setattr("backend.pipeline.fetch.seed_cache_many", lambda *a, **k: None)
     docs = A._search_in_dspace(None, {}, '"x"', Economy.IN, [], log=lambda _m: None)
     assert len({d.relevance_score for d in docs}) == 1
 
