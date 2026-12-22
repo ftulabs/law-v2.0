@@ -876,7 +876,9 @@ def main() -> int:
     tag = f"{a.source}{'-' + '+'.join(splits) if splits else ''}"
     csv_path = out / f"stage_ledger_{tag}_{ts}.csv"
     with open(csv_path, "w", encoding="utf-8-sig", newline="") as f:
-        w = csv.DictWriter(f, fieldnames=list(rows[0].keys()) if rows else ["item_id"])
+        # The reach columns exist only for economies with a stored corpus, not for every row.
+        cols = list(dict.fromkeys(k for r in rows for k in r)) or ["item_id"]
+        w = csv.DictWriter(f, fieldnames=cols, restval="")
         w.writeheader()
         w.writerows(rows)
 
