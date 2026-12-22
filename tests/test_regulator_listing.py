@@ -345,3 +345,46 @@ def test_per_entity_copies_of_one_instrument_do_not_crowd_the_budget():
     c = "Exampleland Authority (Commercial Banks – Customer Records) Directions, 2025"
     assert R.near_duplicate(a, b) and not R.near_duplicate(a, c)
     assert R.diversify([a, b, c], key=lambda t: t) == [a, c, b]
+
+
+# ─────────────────────────── deterministic ranking (2026-12-22) ───────────────────────────
+def test_ranking_does_not_depend_on_the_listings_order():
+    """Rows whose titles tie, cut at a `max_screen` inside the tie: the same rows must be
+    screened, and in the same order, whatever order the site listed them in."""
+    import random
+    rows = [R.Row(url=f"https://reg.example.gov/d/{i}", title=f"Exampleland Rules on Topic {c}",
+                  date=f"0{1 + i % 3}/05/2024") for i, c in enumerate("ABCDEFGHJKLM")]
+    terms = [R.IndTerm("P7-I3", '"retain records"')]
+    want = [r.url for _, r in R.prerank(rows, terms, ["P7-I3"])]
+    screened = [(r, {"P7-I3": {"retain": 1}}, "text", 0.5) for r in rows]
+    want2 = [r.url for _, r, _, _ in R.rank_screened(screened, ["P7-I3"])]
+    for seed in range(5):
+        mixed = rows[:]
+        random.Random(seed).shuffle(mixed)
+        assert [r.url for _, r in R.prerank(mixed, terms, ["P7-I3"])] == want
+        random.Random(seed).shuffle(screened)
+        assert [r.url for _, r, _, _ in R.rank_screened(screened, ["P7-I3"])] == want2
+
+
+def test_content_key_puts_the_newest_first_and_undated_rows_last():
+    row = lambda t, d=None: R.Row(url="u", title=t, date=d)      # noqa: E731
+    got = sorted([row("a"), row("b", "2024-02-01"), row("c", "03/02/2024"), row("d", "Jul 03, 2022")],
+                 key=R.content_key)
+    assert [r.title for r in got] == ["c", "b", "d", "a"]
+
+
+def test_rows_left_unscreened_by_the_time_budget_are_reported(monkeypatch, fake_site):
+    """The clock runs out after the walk: the lane must say how many rows it did not read,
+    because a later run that reads them will rank differently."""
+    now = {"t": 0.0}
+    monkeypatch.setattr(R.time, "monotonic", lambda: now["t"])
+    real = R.prerank
+
+    def slow_prerank(*a, **k):
+        now["t"] = 1000.0
+        return real(*a, **k)
+
+    monkeypatch.setattr(R, "prerank", slow_prerank)
+    lines: list[str] = []
+    R.search_regulator_listing(None, _src(), "", Economy.IN, get_indicators(7), log=lines.append)
+    assert any("NOT screened (time budget" in ln for ln in lines)

@@ -643,8 +643,14 @@ sources:
         date_field: PublishDate
         url_template: "https://ifsca.gov.in/CommonDirect/DownloadFile?id={PhotoFileID}&fileName={PhotoFileName}"
     max_screen: 40
-    max_docs: 10
-    adds_docs: 10
+    # 25, was 10 (2026-12-22). Of the 40 rows read, 12 match a pillar-6 indicator and 25 a
+    # pillar-7 one, and the ten-slot cut dropped instruments with duties of their own (the
+    # cyber-security guidelines for ALL regulated entities, the banking and finance-company
+    # regulations' record keeping). Cost in discovery: none, the rows are read either way.
+    # Cost downstream: up to 15 more documents to extract and grade. They are this lane's own
+    # slots (DISCOVERY_LANE_QUOTAS), so they crowd nothing out.
+    max_docs: 25
+    adds_docs: 25
     probed: "2026-12-19: GetLegalData answers JSON (Regulations 101 rows, Guidelines 10, AML 18, Circular 424); DownloadFile serves the PDF (application/octet-stream, %PDF)"
   - economy: IN
     name: Reserve Bank of India (Master Directions index)

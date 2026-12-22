@@ -455,6 +455,28 @@ def _title_words(terms: Sequence[IndTerm]) -> dict[str, set[str]]:
     return out
 
 
+def content_key(row: Row) -> tuple:
+    """Total order on what a row SAYS: newest first (the
+    row's date, else the year its title names), then title, then URL. Undated rows last."""
+    text = row.date or ""
+    iso = ""
+    m = _DATE_RES[1].search(text)
+    if m:
+        iso = "".join(m.groups())
+    else:
+        m = _DATE_RES[0].search(text)
+        if m:
+            iso = f"{m.group(3)}{int(m.group(2)):02d}{int(m.group(1)):02d}"
+        else:
+            named = re.findall(r"\b((?:19|20)\d{2})\b", row.title or "")   # "… Directions, 2025"
+            iso = f"{year_of(text) or year_of(row.title) or (max(named) if named else 0)}0000"
+    return (-int(iso), _norm_title(row.title), row.url)
+
+
+def _norm_title(title: str) -> str:
+    return " ".join((title or "").split()).casefold()
+
+
 def prerank(rows: Sequence[Row], terms: Sequence[IndTerm], run_inds: Sequence[str],
             economy: str | None = None, indicators=None) -> list[tuple[float, Row]]:
     """Rows best-first by what their TITLE says. Pure.
@@ -462,7 +484,10 @@ def prerank(rows: Sequence[Row], terms: Sequence[IndTerm], run_inds: Sequence[st
     title vocabulary (per indicator, best of the run's indicators)  0.55
     `portal.title_relevance` name fragments                         0.25
     instrument kind (+binding / −noise)                             0.20
-    recency breaks ties (the listing's own newest-first order is kept by a stable sort).
+    Ties break on `content_key` (newest first, then title), never on arrival order: half of a
+    regulator's titles tie, and the cut at `max_screen` falls inside a tie. Leaving it to the
+    listing's order made the SCREENED SET, and with it every IDF weight in `rank_screened`,
+    change with whatever order the site answered in.
     """
     words = _title_words([t for t in terms if t.indicator in set(run_inds)])
     scored: list[tuple[float, Row]] = []
@@ -485,7 +510,7 @@ def prerank(rows: Sequence[Row], terms: Sequence[IndTerm], run_inds: Sequence[st
         if _KIND_NOISE.search(r.title or ""):
             kind = 0.0
         scored.append((round(0.55 * voc + 0.25 * name + 0.20 * kind, 4), r))
-    scored.sort(key=lambda s: -s[0])
+    scored.sort(key=lambda s: (-s[0], content_key(s[1])))
     return diversify(scored, key=lambda s: s[1].title)
 
 
@@ -764,7 +789,9 @@ def rank_screened(results, run_inds: Sequence[str]) -> list[tuple[float, Row, di
     contains ("not less than", "information") says little about any one of them, and counting
     it flat let every long regulation saturate the score (measured on IFSCA, 2026-12-19: 21 of
     30 rows tied at the ceiling). Passage counts are capped at 2 per term. The weighted sum is
-    scaled to the best row of the call and mapped onto 0.62–0.90; the title pre-rank breaks ties.
+    scaled to the best row of the call and mapped onto 0.62–0.90; the title pre-rank breaks ties,
+    then `content_key`. The IDF sum is exact (`fsum`): a fresh screen and the same screen
+    read back from the cache list their terms in different orders.
     """
     import math
     rows = [(r, {i: ts for i, ts in ih.items() if i in run_inds}, m, pre)
@@ -778,13 +805,13 @@ def rank_screened(results, run_inds: Sequence[str]) -> list[tuple[float, Row, di
     for r, mine, mode, pre in rows:
         if not mine:
             continue
-        s = sum(math.log((n + 1) / (df.get(t, 0) + 0.5)) * min(2, c)
-                for ts in mine.values() for t, c in ts.items())
+        s = math.fsum(math.log((n + 1) / (df.get(t, 0) + 0.5)) * min(2, c)
+                      for ts in mine.values() for t, c in ts.items())
         raw.append((max(s, 0.0), r, mine, mode, pre))
     top = max((x[0] for x in raw), default=0.0) or 1.0
     out = [(round(0.62 + 0.28 * (s / top) + 0.02 * pre, 4), r, mine, mode)
            for s, r, mine, mode, pre in raw]
-    out.sort(key=lambda k: -k[0])
+    out.sort(key=lambda k: (-k[0], content_key(k[1])))
     return out
 
 
@@ -845,8 +872,10 @@ def search_regulator_listing(client, src: dict, query: str, economy: Economy, in
     title_only = (src.get("screen") or "text") == "title"
     results: list[tuple[Row, dict, str, float]] = []
     screened_now = cached_hits = unreadable = failed = 0
-    for pre, r in ranked[:max_screen]:
+    unscreened = 0
+    for pos, (pre, r) in enumerate(ranked[:max_screen]):
         if out_of_time():
+            unscreened = len(ranked[:max_screen]) - pos
             break
         rec = cache.get(r.url)
         if rec and rec.get("v") == SCREEN_VERSION and rec.get("terms") == tkey and not title_only:
@@ -933,6 +962,8 @@ def search_regulator_listing(client, src: dict, query: str, economy: Economy, in
         + f"; screened {screened_now} now + {cached_hits} cached"
         + (f" ({unreadable} unreadable -> title only)" if unreadable else "")
         + (f", {failed} unreachable" if failed else "")
+        + (f", {unscreened} NOT screened (time budget {budget:.0f}s; the ranking will change "
+           f"when a later run reads them)" if unscreened else "")
         + f"; {len(kept)} matched pillar indicator(s); returning {len(docs)}: "
         + "; ".join(d.title[:50] for d in docs[:4]))
     return docs
