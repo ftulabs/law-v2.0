@@ -11,6 +11,7 @@ corpus-built provision is byte-identical to one the live path would produce. Onl
 """
 from __future__ import annotations
 
+import hashlib
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Callable
@@ -54,8 +55,6 @@ def _body_urls(law: dict) -> list[str]:
 
 def _fetch_one(law: dict, log: Log) -> tuple[dict, dict | None]:
     """L1 — resolve the body URL(s) and download them. Returns (law, fetch-info | None)."""
-    import hashlib
-
     from ..pipeline.fetch import fetch_to_cache
     parts = []
     # The fetcher explains itself and this function used to throw the explanation away — the
@@ -243,4 +242,63 @@ def build(economy: str, laws: list[dict] | None = None, log: Log = print,
               "scanned_docs": sum(1 for r in results if r["scanned"]),
               "pages": sum(r["pages"] or 0 for r in results)}
     log(f"[build] {report}")
+    return report
+
+
+def resplit(economy: str, law_ids: list[str] | None = None, dry_run: bool = False,
+            log: Log = print) -> dict:
+    """L3 again for documents already in the store: no fetch, no catalogue, no OCR — the text
+    comes from the extraction cache of the stored file. For a change of splitting rules.
+
+    A document is written only when its provisions differ from the stored ones, so an unchanged
+    document keeps its rows and its `extraction_version`. A version whose hash is not that of
+    its `body_path` was assembled from several files (AU multi-volume compilations), of which
+    the store records the first only; it is skipped and named — `build --force` redoes it.
+    """
+    from pathlib import Path
+
+    from ..pipeline.extraction import extract_provisions
+    from ..pipeline.ocr import get_document_text
+    from ..providers import get_ocr_provider
+    from ..schemas import DocFormat
+    store.init()
+    economy = economy.upper()
+    ocr = get_ocr_provider(economy=economy)
+    laws = [l for l in store.list_laws(economy) if not law_ids or l["law_id"] in set(law_ids)]
+    known = store.versions_for([l["law_id"] for l in laws])
+    changed, skipped = [], []
+    same = before = after = 0
+    for law in laws:
+        v = known.get(law["law_id"])
+        if not v or v["state"] not in (DONE, "shell"):
+            continue
+        path = Path(v["body_path"] or "")
+        if not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest() != v["content_sha256"]:
+            skipped.append({"law_id": law["law_id"], "why": "no single stored file to re-read"})
+            continue
+        doc = _doc_for(law, v.get("body_url") or law["source_url"], DocFormat(v["fmt"]))
+        doc.local_path = str(path)
+        text, metrics = get_document_text(doc, ocr_provider=ocr)
+        provs = extract_provisions(doc, text, metrics)
+        shell = _looks_like_a_shell(provs, len(text))
+        old = store.provision_rows(v["version_id"])
+        n_old = len(old) if v["state"] == DONE else 0
+        n_new = 0 if shell else len(provs)
+        before, after = before + n_old, after + n_new
+        if ([(r["article_section"], r["text"]) for r in old]
+                == [(p.article_section, p.verbatim_snippet) for p in provs]
+                and bool(shell) == (v["state"] == "shell")):
+            same += 1
+            continue
+        changed.append({"law_id": law["law_id"], "title": law.get("title") or "",
+                        "before": n_old, "after": n_new})
+        if not dry_run:
+            n = store.save_provisions(v["version_id"], economy, provs)
+            store.set_state(v["version_id"], "shell" if shell else DONE, error=shell,
+                            provisions_n=n, extraction_version=store.EXTRACTION_VERSION)
+    report = {"economy": economy, "unchanged": same, "changed": len(changed),
+              "provisions_before": before, "provisions_after": after,
+              "skipped": skipped, "dry_run": dry_run, "documents": changed}
+    log(f"[resplit] {economy}: {len(changed)} documents changed, {same} unchanged, "
+        f"{len(skipped)} skipped; {before} -> {after} provisions")
     return report

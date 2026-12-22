@@ -128,7 +128,8 @@ corpus_check = Table(
     Column("detail_json", Text),
 )
 
-EXTRACTION_VERSION = "split@v1"
+# v2 (2026-12-22): Malaysian codes, guidelines and standards split per clause; page banners out.
+EXTRACTION_VERSION = "split@v2"
 
 
 def now() -> str:
@@ -307,6 +308,14 @@ def versions_for(law_ids: list[str]) -> dict[str, dict]:
                 if prev is None or (d.get("updated_at") or "") > (prev.get("updated_at") or ""):
                     out[d["law_id"]] = d
     return out
+
+
+def provision_rows(version_id_: str) -> list[dict]:
+    """One version's provisions in document order, whatever its state."""
+    q = (select(corpus_provision).where(corpus_provision.c.version_id == version_id_)
+         .order_by(corpus_provision.c.char_start, corpus_provision.c.provision_id))
+    with get_engine().connect() as c:
+        return [dict(r._mapping) for r in c.execute(q)]
 
 
 def load_provisions(economy: str, version_ids: list[str] | None = None,

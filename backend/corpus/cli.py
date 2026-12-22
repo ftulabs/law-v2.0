@@ -4,6 +4,7 @@
     python -m backend.corpus.cli catalogue --economy MN --from-database   # eval corpus seed
     python -m backend.corpus.cli catalogue --economy SG --kinds Act SL
     python -m backend.corpus.cli build     --economy MY --limit 50
+    python -m backend.corpus.cli resplit   --economy MY [--laws ID ...] [--dry-run]
     python -m backend.corpus.cli select    --economy MY [--pillar 6] [--k-mult 2]
     python -m backend.corpus.cli stats
 """
@@ -36,6 +37,12 @@ def main(argv=None) -> int:
     b.add_argument("--force", action="store_true")
     b.add_argument("--ocr", default=None)
     b.add_argument("--workers", type=int, default=None)
+
+    r = sub.add_parser("resplit", help="split stored documents again from the extraction cache "
+                                        "(L3 only: no fetch, no OCR)")
+    r.add_argument("--economy", required=True)
+    r.add_argument("--laws", nargs="*", default=None, help="law ids (default: all)")
+    r.add_argument("--dry-run", action="store_true", help="report what would change")
 
     sel = sub.add_parser("select", help="L4: retrieval shortlist per indicator over the "
                                         "stored provisions (no LLM, no network)")
@@ -78,6 +85,11 @@ def main(argv=None) -> int:
         from .build import build
         print(json.dumps(build(a.economy, limit=a.limit, force=a.force,
                                ocr_provider_name=a.ocr, extract_workers=a.workers), indent=1))
+    elif a.cmd == "resplit":
+        from .build import resplit
+        print(json.dumps(resplit(a.economy, law_ids=a.laws, dry_run=a.dry_run,
+                                 log=lambda m: print(m, file=sys.stderr)),
+                         indent=1, ensure_ascii=False))
     elif a.cmd == "select":
         from . import select as sel_mod
         if a.indicators:

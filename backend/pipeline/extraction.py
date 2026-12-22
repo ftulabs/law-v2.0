@@ -13,6 +13,7 @@ from __future__ import annotations
 import re
 
 from ..schemas import DiscoveredDoc, Economy, OCRMetrics, Provision
+from . import clause_outline
 
 HEADING_MARK = "\x1e"   # font-detected heading sentinel emitted by ocr._pdf_text_layer
 PAGE_MARK = "\x0c"      # page sentinel emitted by ocr._join_pages, as "\x0c<page>\x0c"
@@ -589,6 +590,35 @@ def _strip_au_page_furniture(text: str) -> str:
                 gone.add(j)
         out.append("\n".join(l for j, l in enumerate(lines) if j not in gone))
     return "".join(out)
+
+
+def _strip_repeated_page_banner(text: str) -> str:
+    """Malaysian codes and guidelines: a banner opening or closing four pages or more ("PDP Code
+    Of Practice - For Licensees Under The Communications And Multimedia Act 1998"). ocr.py removes
+    the ones that are short and on a quarter of the pages; the rest landed inside the clause that
+    a page breaks."""
+    from collections import Counter
+    pages = _pages(text)
+    if len(pages) < 5:
+        return text
+
+    def edges(page: str) -> list[tuple[int, str]]:
+        lines = page.split("\n")
+        body = [j for j, l in enumerate(lines) if l.strip() and PAGE_MARK not in l]
+        return [(j, re.sub(r"\d+", "#", lines[j].replace(HEADING_MARK, "")).strip())
+                for j in dict.fromkeys(body[:1] + body[-1:])]
+
+    for _ in range(3):                             # a two-line banner shows one line at a time
+        counts = Counter(t for p in pages for t in {t for _j, t in edges(p)})
+        banner = {t for t, c in counts.items()
+                  if c >= 4 and len(t) >= 20 and t[-1] not in ".;:," and t[0] != "#"}
+        if not banner:
+            break
+        for i, p in enumerate(pages):
+            gone = {j for j, t in edges(p) if t in banner}
+            if gone:
+                pages[i] = "\n".join(l for j, l in enumerate(p.split("\n")) if j not in gone)
+    return "".join(pages)
 
 
 def _strip_au_table_continuation(text: str) -> str:
@@ -1403,6 +1433,12 @@ def _boundaries(text: str, economy=None) -> list[tuple]:
         # the text; letting that force the AU font-marked path below finds only the structural
         # Schedule/Part dividers and loses all 300+ numbered sections (s82 'Duty to keep records'
         # etc.). So SG/MY ALWAYS use the numbered path, ignoring marks.
+        if economy == Economy.MY:
+            # A code of practice, a guideline or a standard numbers clauses "3.1.4", not
+            # sections. None for everything drafted like an Act — see clause_outline.
+            clauses = clause_outline.split(text)
+            if clauses:
+                return [(pos, pos, label, False) for pos, label in clauses]
         out = [(m.start(), m.end(), m.group(1), False) for m in _NUMBERED_RE.finditer(text)]
         if len(out) < 3:
             # A regulator's GUIDELINE numbers its headings without a dot ("4 Conditions for
@@ -1524,6 +1560,10 @@ def _prepare(doc: DiscoveredDoc, raw_text: str) -> tuple[str, str]:
         else:                                            # no page edges to go by: line shapes
             text = _strip_au_chrome(text)                # "Section 77A"/"Clause 8"/"Schedule 1 …" headers
             text = _strip_au_table_continuation(text)    # repeated table caption + column header
+    if doc.economy == Economy.MY and clause_outline.split(text.replace(HEADING_MARK, "")):
+        # Codes and guidelines only. In an amending Act the line that opens page after page is
+        # law: "Amendment of section 5", "commits an offence and shall on conviction …".
+        text = _strip_repeated_page_banner(text)
     if doc.economy == Economy.SG:
         text = _strip_sg_act_footer(text, law_name)      # wrapped "… Act 2012 2020 Ed." page footer
     if doc.economy in (Economy.SG, Economy.MY):
@@ -1645,6 +1685,8 @@ def extract_provisions(doc: DiscoveredDoc, raw_text: str, ocr: OCRMetrics) -> li
     for i, (bstart, bend, raw_label, marked) in enumerate(bounds):
         start = bend if (not _numbered(raw_label, marked) and not marked) else heads[i]
         end = heads[i + 1] if i + 1 < len(bounds) else len(text)
+        if not raw_label:                               # closes the unit before it, opens none
+            continue
         # Sentinels are stripped from the SNIPPET only; they stay in `text` so char_span and
         # the page count keep indexing the same string. `confidence.snippet_grounding`
         # normalises both sides, so a provision spanning a page break still verifies exactly.
@@ -1714,6 +1756,10 @@ _ABBR = [(re.compile(r"^sec\.?(?=\s|\d|$)", re.I), "Section"), (re.compile(r"^s\
          (re.compile(r"^(?:australian\s+privacy\s+principle|principle)\b", re.I), "APP")]
 
 
+#: Labels `clause_outline` builds itself; its bracketed Part must survive the trailing-bracket trim.
+_CLAUSE_LABEL_RE = re.compile(r"^Clause \d+(?:\.\d+)*(?: \(\w+ \w+\))?$|, (?:clause|paragraph) \d")
+
+
 def _normalise_label(label: str, marked: bool = False) -> str:
     """Canonical, clean component label.
       • font-marked AU headings ("77") → "Section 77"
@@ -1723,6 +1769,8 @@ def _normalise_label(label: str, marked: bool = False) -> str:
       • strip dangling brackets/punctuation ("Schedule 3)"→"Schedule 3")
     """
     s = re.sub(r"\s+", " ", label).strip()
+    if _CLAUSE_LABEL_RE.search(s):                      # already canonical ("Clause 5.5 (Part 3)")
+        return s
     if marked:
         s = f"Section {s}"
     # SG/MY body marker "11.—(1)" / "20. (1)" → keep just the number ("11"); the bare-number
