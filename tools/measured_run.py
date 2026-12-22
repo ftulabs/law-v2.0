@@ -1,0 +1,376 @@
+#!/usr/bin/env python3
+"""End-to-end live runs on the team's own grading host, under its owner's rules, measured.
+
+    python tools/measured_run.py night --economies SG MN ID CN MY IN TH AU RU --out outputs/rt_1222
+    python tools/measured_run.py run   --economy SG --out outputs/rt_1222     # one economy
+    python tools/measured_run.py table --before outputs/rt_0930 --after outputs/rt_1222
+
+`run` is `batch_run.py --live --fresh --llm local` for one economy (pillars 6 and 7) with four
+things added, none of which changes a parameter of the pipeline:
+
+  · the paid providers cannot be reached: their keys are blanked in THIS process (environment
+    variables win over `.env`), and the run refuses to start unless the grader is `local`;
+  · HOST RULES, enforced per request, not per run: only 18:00-07:00 local time, at most 16
+    requests in flight, no client-side retry, and the first connection error halts the run;
+  · a halted run EXPORTS NOTHING. The pipeline would finish and write "Not assessed" rows; that
+    file looks like a result and is not one;
+  · every request is counted by what it asked (grading / second-pass check / absence / other),
+    with failures, into `<stem>_calls.json`.
+
+The verdict cache is on, so a resumed run does not send a question twice (`cached` says how many
+answers came from it). Working translations are off: nothing scored reads them. Rows go to the
+run's own database under --out, not to the one the dashboard shows.
+
+`night` runs the economies one after another. After a connection error it waits ten minutes,
+asks `/v1/models` once, and resumes the same economy ONCE; a second connection error ends the
+night. It starts no economy after --last-start.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+import threading
+import time
+from collections import Counter
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+OPEN_HOUR, CLOSE_HOUR = 18, 7
+MAX_IN_FLIGHT = 16
+EXIT_CONNECTION, EXIT_WINDOW = 3, 4
+PAID_KEYS = ("OPENROUTER_API_KEY", "VLM_OCR_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY",
+             "GEMINI_API_KEY", "SERPER_API_KEY")
+
+
+def window_open(hour: int | None = None) -> bool:
+    h = time.localtime().tm_hour if hour is None else hour
+    return h >= OPEN_HOUR or h < CLOSE_HOUR
+
+
+def isolate(out: Path) -> None:
+    """Environment of a measured run. Must be called before `backend.config` is imported."""
+    if "backend.config" in sys.modules:
+        raise RuntimeError("backend.config is already loaded; the settings would not apply")
+    for k in PAID_KEYS:
+        os.environ[k] = ""
+    os.environ.update(LLM_PROVIDER="local", VLM_OCR_AUTO_FALLBACK="false",
+                      GRADING_CACHE_ENABLED="true", TRANSLATION_ENABLED="false",
+                      DATABASE_URL=f"sqlite:///{(out / 'runs.db').resolve().as_posix()}")
+
+
+# ─────────────────────────── the guard ───────────────────────────
+class HostGuard:
+    """Wraps a provider's `complete_json` with the host's rules and counts what went through."""
+
+    def __init__(self, terminal, is_connection_error, kinds: dict[str, str] | None = None,
+                 clock=window_open, limit: int = MAX_IN_FLIGHT):
+        self.terminal, self.is_connection_error = terminal, is_connection_error
+        self.kinds, self.clock = kinds or {}, clock
+        self.slots, self.lock = threading.BoundedSemaphore(limit), threading.Lock()
+        self.halted = ""                     # "" | "connection" | "window"
+        self.detail = ""
+        self.sent, self.failed = Counter(), Counter()
+
+    def _halt(self, why: str, detail: str) -> None:
+        with self.lock:
+            if not self.halted:
+                self.halted, self.detail = why, detail
+                print(f"[STOP] {time.strftime('%H:%M:%S')} {why}: {detail}", flush=True)
+
+    def _refuse(self):
+        raise self.terminal(f"host guard: {self.halted} ({self.detail})", kind=self.halted, hint="")
+
+    def wrap(self, call):
+        def guarded(system: str, user: str):
+            kind = self.kinds.get(system, "other")
+            with self.slots:
+                if not self.halted and not self.clock():
+                    self._halt("window", f"the {OPEN_HOUR}:00-0{CLOSE_HOUR}:00 window closed")
+                if self.halted:
+                    self._refuse()
+                with self.lock:
+                    self.sent[kind] += 1
+                try:
+                    got = call(system, user)
+                except Exception as e:  # noqa: BLE001 — classified, counted, re-raised
+                    with self.lock:
+                        self.failed[kind] += 1
+                    if self.is_connection_error(e):
+                        self._halt("connection", f"{type(e).__name__}: {e}"[:200])
+                        self._refuse()
+                    raise
+                if not got or got.get("_parse_error"):
+                    with self.lock:
+                        self.failed[kind] += 1
+                return got
+        return guarded
+
+
+def _is_connection_error(e: Exception) -> bool:
+    import openai
+    return isinstance(e, (openai.APIConnectionError, openai.APITimeoutError)) \
+        or getattr(e, "status_code", None) in (502, 503, 504)
+
+
+def install_guard():
+    """Every LocalLLM built in this process goes through one guard. → (guard, settings)"""
+    from backend.config import settings
+    from backend.pipeline import absence, mapping
+    from backend.providers import llm_local
+    from backend.providers.llm_base import LLMTerminalError
+    if settings.llm_provider != "local" or settings.openrouter_api_key or settings.vlm_ocr_api_key:
+        raise SystemExit("refusing to start: a paid provider is still configured")
+    guard = HostGuard(LLMTerminalError, _is_connection_error, {
+        mapping.grading_system(mapping.grader_prompt_version()): "grading",
+        mapping.VERIFY_SYSTEM: "check", absence.SYSTEM: "absence"})
+    init = llm_local.LocalLLM.__init__
+
+    def patched(self, *a, **k):
+        init(self, *a, **k)
+        urls = [self._url_of[id(c)] for c in self._clients]
+        self._clients = [c.with_options(max_retries=0) for c in self._clients]
+        self._url_of = {id(c): u for c, u in zip(self._clients, urls)}
+        self._reset_rotation()
+        self.complete_json = guard.wrap(self.complete_json)
+    llm_local.LocalLLM.__init__ = patched
+    return guard, settings
+
+
+# ─────────────────────────── one economy ───────────────────────────
+def cmd_run(a) -> int:
+    from datetime import datetime, timezone
+    out = Path(a.out)
+    out.mkdir(parents=True, exist_ok=True)
+    if not window_open():
+        print(f"[STOP] {time.strftime('%H:%M')} is outside the window")
+        return EXIT_WINDOW
+    isolate(out)
+    from backend.console import enable_utf8_stdio
+    enable_utf8_stdio()
+    guard, settings = install_guard()
+    from backend.export import export_csv, export_json
+    from backend.pipeline import grade_cache
+    from backend.pipeline.orchestrator import run_pipeline
+    from main import parse_economy
+    econ = parse_economy(a.economy)
+    print(f"[measured] {econ.value} started {time.strftime('%Y-%m-%d %H:%M:%S')} grader="
+          f"{settings.llm_provider}/{settings.local_llm_model} absence={settings.absence_findings}/"
+          f"{settings.absence_alongside_measures}", flush=True)
+    result = run_pipeline(econ, [6, 7], use_samples=False, llm_provider="local",
+                          log=lambda *x: print(*x, flush=True), use_result_cache=False)
+    if guard.halted:
+        print(f"[measured] {econ.value} HALTED ({guard.halted}); nothing exported. "
+              f"sent={dict(guard.sent)}", flush=True)
+        return EXIT_WINDOW if guard.halted == "window" else EXIT_CONNECTION
+    if result.meta.llm_provider != "local":
+        print(f"[measured] the run used '{result.meta.llm_provider}', not the local grader; "
+              f"nothing exported")
+        return 1
+    stem = f"{econ.value}_P67_{datetime.now(timezone.utc).strftime('%Y%m%d-%H%M%S')}"
+    export_csv(result.mappings, result.meta.run_id, out, out_stem=stem)
+    export_json(result, out, out_stem=stem)
+    stats = getattr(grade_cache, "_stats", {})
+    (out / f"{stem}_calls.json").write_text(json.dumps(
+        {"economy": econ.value, "sent": dict(guard.sent), "failed": dict(guard.failed),
+         "cached": stats.get("hit", 0), "seconds": result.meta.processing_time_seconds},
+        indent=1), encoding="utf-8")
+    print(f"[measured] {econ.value} done -> {stem} sent={dict(guard.sent)} "
+          f"failed={dict(guard.failed)} cached={stats.get('hit', 0)}", flush=True)
+    return 0
+
+
+# ─────────────────────────── the night ───────────────────────────
+def probe() -> bool:
+    """One GET of /v1/models."""
+    import urllib.request
+    from backend.config import settings
+    url = settings.local_llm_base_url.split(",")[0].strip().rstrip("/") + "/models"
+    try:
+        with urllib.request.urlopen(url, timeout=10) as r:
+            return settings.local_llm_model in r.read().decode("utf-8", "replace")
+    except Exception as e:  # noqa: BLE001
+        print(f"[night] probe failed: {type(e).__name__}: {e}", flush=True)
+        return False
+
+
+def may_start(last_start: str, now=None) -> bool:
+    now = now or time.localtime()
+    h, m = map(int, last_start.split(":"))
+    t = now.tm_hour * 60 + now.tm_min
+    return t >= OPEN_HOUR * 60 or t < h * 60 + m
+
+
+def run_night(economies, last_start, start_one, probe_=probe, sleep=time.sleep,
+              allowed=may_start) -> dict[str, str]:
+    """{economy: outcome}. `start_one(ec)` → exit code; the resume rule lives here."""
+    done: dict[str, str] = {}
+    resumed = False
+    for n, ec in enumerate(economies):
+        if not allowed(last_start):
+            done.update({e: "not started: too late" for e in economies[n:]})
+            break
+        rc = start_one(ec)
+        if rc == EXIT_CONNECTION and not resumed:
+            resumed = True
+            sleep(600)
+            if probe_() and allowed(last_start):
+                rc = start_one(ec)
+                if rc == 0:
+                    done[ec] = "done after one resume"
+                    continue
+            else:
+                done[ec] = "halted: the host did not come back"
+                done.update({e: "not started: host down" for e in economies[n + 1:]})
+                break
+        done[ec] = {0: "done", EXIT_CONNECTION: "halted: connection error",
+                    EXIT_WINDOW: "halted: window closed"}.get(rc, f"failed (exit {rc})")
+        if rc in (EXIT_CONNECTION, EXIT_WINDOW):
+            done.update({e: "not started: " + done[ec] for e in economies[n + 1:]})
+            break
+    return done
+
+
+def cmd_night(a) -> int:
+    logs = Path(a.logs)
+    logs.mkdir(parents=True, exist_ok=True)
+    env = {**os.environ, "PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1"}
+
+    def start_one(ec: str) -> int:
+        print(f"[night] {time.strftime('%H:%M:%S')} start {ec}", flush=True)
+        with (logs / f"{ec}.log").open("a", encoding="utf-8") as f:
+            rc = subprocess.run([sys.executable, __file__, "run", "--economy", ec, "--out", a.out],
+                                stdout=f, stderr=subprocess.STDOUT, cwd=ROOT, env=env).returncode
+        print(f"[night] {time.strftime('%H:%M:%S')} {ec} exit {rc}", flush=True)
+        if rc == 0:
+            with (logs / f"{ec}_ledger.log").open("w", encoding="utf-8") as f:
+                subprocess.run([sys.executable, str(ROOT / "tools" / "stage_ledger.py"),
+                                "--source", "benchmark", "--split", "dev", "--economies", ec,
+                                "--run-dir", a.out, "--out-dir", str(logs), "--detail"],
+                               stdout=f, stderr=subprocess.STDOUT, cwd=ROOT, env=env)
+        return rc
+
+    outcome = run_night([e.upper() for e in a.economies], a.last_start, start_one)
+    (logs / "night.json").write_text(json.dumps(outcome, indent=1), encoding="utf-8")
+    print("[night] " + "; ".join(f"{e}: {o}" for e, o in outcome.items()), flush=True)
+    return 0
+
+
+# ─────────────────────────── the table ───────────────────────────
+_LOST = re.compile(r"\[warn\] (\d+) of (\d+) LLM call|\[warn\] absence step: (\d+) call")
+
+
+def lost_calls(log_text: str) -> int:
+    """Grading and absence calls the run's own log says it lost (its LAST attempt)."""
+    tail = log_text.rsplit("[measured]", 2)
+    text = tail[1] if len(tail) == 3 else log_text
+    return sum(int(m.group(1) or m.group(3)) for m in _LOST.finditer(text))
+
+
+def quote_check(json_path: Path) -> dict[str, int]:
+    """How the submitted rows' snippets sit in their documents ("Check the quote"), from the
+    cached bodies: {"exact": n, …}. Rows whose document has no cached body are "no document"."""
+    from backend.config import settings
+    from backend.pipeline import extraction
+    from backend.pipeline.ocr import get_document_text
+    from backend.providers import get_ocr_provider
+    from backend.schemas import PLACEHOLDER_LAW_NAMES, SUBMITTABLE_STATUSES, DiscoveredDoc
+    from frontend import quote_locator
+    settings.vlm_ocr_auto_fallback = False
+    run = json.loads(json_path.read_text(encoding="utf-8"))
+    docs = {d["doc_id"]: DiscoveredDoc.model_validate(d) for d in run["run"]["documents"]}
+    ocr, views, out = None, {}, Counter()
+    for m in run["mappings"]:
+        if m["law_name"] in PLACEHOLDER_LAW_NAMES or m["review_status"] not in SUBMITTABLE_STATUSES:
+            continue
+        doc_id = (m.get("provision_id") or "").split("#")[0]
+        doc = docs.get(doc_id)
+        if not doc or not doc.local_path or not Path(doc.local_path).is_file():
+            out["no document"] += 1
+            continue
+        if doc_id not in views:
+            ocr = ocr or get_ocr_provider("mock", economy=run["run"]["economy"])
+            views[doc_id] = extraction.source_view(doc, get_document_text(doc, ocr_provider=ocr)[0])
+        out[quote_locator.locate(m["verbatim_snippet"], views[doc_id]).status] += 1
+    return dict(out)
+
+
+def run_stats(csv_path: str, json_path: str | None) -> dict:
+    run = json.loads(Path(json_path).read_text(encoding="utf-8"))
+    st = Counter(m["review_status"] for m in run["mappings"])
+    absent = sum(1 for m in run["mappings"] if m.get("finding") == "absence"
+                 and m["law_name"] != "No provision found")
+    calls = Path(csv_path[:-4] + "_calls.json")
+    c = json.loads(calls.read_text(encoding="utf-8")) if calls.is_file() else None
+    return {"docs": len(run["run"]["documents"]), "provisions": run["run"]["provisions_extracted"],
+            "rows": len(run["mappings"]), "auto": st["auto_accepted"],
+            "pending": st["pending_review"], "quarantined": st["quarantined"], "absence": absent,
+            "minutes": round(run["run"]["processing_time_seconds"] / 60, 1), "calls": c}
+
+
+def cmd_table(a) -> int:
+    os.environ["DATABASE_URL"] = os.environ.get("DATABASE_URL", "")
+    from backend.console import enable_utf8_stdio
+    from tools import stage_ledger as sl
+    enable_utf8_stdio()
+    econs = [e.upper() for e in a.economies]
+    after = sl.find_runs(econs, [a.after])
+    econs = [e for e in econs if e in after]
+    items = sl.load_gold_items("benchmark", splits=["dev"], economies=econs, pillars=[6, 7])
+    for label, d in (("BEFORE", a.before), ("AFTER", a.after)):
+        runs = sl.find_runs(econs, [d])
+        data = sl.load_run_data(runs, econs)
+        rows = sl.ledger_rows(items, runs, {}, data)
+        print(f"\n## {label} - {d}\n\n{sl.kind_table(rows)}\n\n"
+              f"{sl.guard_lines(sl.absence_guard(items, data))}\n")
+        head = ["economy", "docs", "provisions", "rows", "auto", "pending", "quarantined",
+                "cited absence", "minutes", "calls sent", "cached", "calls failed", "lost (log)",
+                "quote check"]
+        print("| " + " | ".join(head) + " |\n|" + "---|" * len(head))
+        for e in econs:
+            if e not in runs:
+                continue
+            s = run_stats(*runs[e])
+            log = Path(a.logs) / f"{e}.log"
+            c = s["calls"] or {}
+            q = quote_check(Path(runs[e][1])) if not a.no_quotes else {}
+            print("| " + " | ".join(str(x) for x in (
+                e, s["docs"], s["provisions"], s["rows"], s["auto"], s["pending"],
+                s["quarantined"], s["absence"], s["minutes"],
+                " ".join(f"{k}={v}" for k, v in c.get("sent", {}).items()) or "-",
+                c.get("cached", "-"), c.get("failed", "-"),
+                lost_calls(log.read_text(encoding="utf-8", errors="replace"))
+                if label == "AFTER" and log.is_file() else "-",
+                " ".join(f"{k}={v}" for k, v in sorted(q.items())) or "-")) + " |", flush=True)
+    return 0
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    nine = "SG MN ID CN MY IN TH AU RU".split()
+    r = sub.add_parser("run")
+    r.add_argument("--economy", required=True)
+    r.add_argument("--out", default="outputs/rt_1222")
+    n = sub.add_parser("night")
+    n.add_argument("--economies", nargs="+", default=nine)
+    n.add_argument("--out", default="outputs/rt_1222")
+    n.add_argument("--logs", default="logs/rt_1222")
+    n.add_argument("--last-start", default="05:30")
+    t = sub.add_parser("table")
+    t.add_argument("--economies", nargs="+", default=nine)
+    t.add_argument("--before", default="outputs/rt_0930")
+    t.add_argument("--after", default="outputs/rt_1222")
+    t.add_argument("--logs", default="logs/rt_1222")
+    t.add_argument("--no-quotes", action="store_true")
+    a = ap.parse_args()
+    return {"run": cmd_run, "night": cmd_night, "table": cmd_table}[a.cmd](a)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

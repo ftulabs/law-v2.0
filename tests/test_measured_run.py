@@ -1,0 +1,93 @@
+"""tools/measured_run.py: the grading host's rules, checked without a host."""
+from __future__ import annotations
+
+import time
+
+import pytest
+
+from backend.providers.llm_base import LLMTerminalError
+from tools import measured_run as mr
+
+
+class _Refused(Exception):
+    pass
+
+
+def _guard(clock=lambda: True):
+    return mr.HostGuard(LLMTerminalError, lambda e: isinstance(e, _Refused), {"G": "grading"}, clock)
+
+
+def test_the_first_connection_error_stops_every_later_call():
+    g, sent = _guard(), []
+
+    def call(_s, u):
+        sent.append(u)
+        raise _Refused("no route")
+    f = g.wrap(call)
+    for _ in range(3):
+        with pytest.raises(LLMTerminalError):
+            f("G", "u")
+    assert sent == ["u"] and g.halted == "connection"
+    assert g.sent == {"grading": 1} and g.failed == {"grading": 1}
+
+
+def test_other_failures_are_counted_and_do_not_stop_the_run():
+    answers = iter([ValueError("bad request"), {"_parse_error": True}, {"ok": 1}])
+
+    def call(_s, _u):
+        x = next(answers)
+        if isinstance(x, Exception):
+            raise x
+        return x
+    g = _guard()
+    f = g.wrap(call)
+    with pytest.raises(ValueError):
+        f("G", "u")
+    assert f("G", "u") == {"_parse_error": True} and f("?", "u") == {"ok": 1}
+    assert not g.halted and g.failed == {"grading": 2} and g.sent == {"grading": 2, "other": 1}
+
+
+def test_nothing_is_sent_once_the_window_has_closed():
+    g = _guard(clock=lambda: False)
+    with pytest.raises(LLMTerminalError):
+        g.wrap(lambda *_: pytest.fail("sent"))("G", "u")
+    assert g.halted == "window" and not g.sent
+    assert [mr.window_open(h) for h in (17, 18, 23, 0, 6, 7)] == [False, True, True, True, True, False]
+
+
+def test_no_economy_starts_too_late():
+    at = lambda h, m: time.struct_time((2026, 1, 1, h, m, 0, 0, 0, 0))  # noqa: E731
+    assert mr.may_start("05:30", at(18, 0)) and mr.may_start("05:30", at(5, 29))
+    assert not mr.may_start("05:30", at(5, 30)) and not mr.may_start("05:30", at(12, 0))
+
+
+def _night(codes, up=True):
+    codes, waits, seen = iter(codes), [], []
+
+    def start(ec):
+        seen.append(ec)
+        return next(codes)
+    out = mr.run_night(["A", "B", "C"], "05:30", start, probe_=lambda: up, sleep=waits.append,
+                       allowed=lambda _t: True)
+    return out, seen, waits
+
+
+def test_the_night_resumes_once_and_a_second_connection_error_ends_it():
+    c = mr.EXIT_CONNECTION
+    out, seen, waits = _night([0, c, 0, c])
+    assert seen == ["A", "B", "B", "C"] and waits == [600]
+    assert out["B"] == "done after one resume" and out["C"].startswith("halted")
+    out, seen, _w = _night([c, c])
+    assert seen == ["A", "A"] and out["B"].startswith("not started")
+    out, seen, _w = _night([c], up=False)
+    assert seen == ["A"] and "did not come back" in out["A"]
+
+
+def test_a_failed_economy_does_not_stop_the_others():
+    assert _night([1, 0, 0])[0] == {"A": "failed (exit 1)", "B": "done", "C": "done"}
+
+
+def test_lost_calls_are_read_from_the_last_attempt():
+    first = "[measured] A started\n[warn] 9 of 90 LLM call(s) failed\n[measured] A HALTED\n"
+    last = "[measured] A started\n[warn] 2 of 90 LLM call(s) failed\n[warn] absence step: 1 call(s)\n"
+    assert mr.lost_calls(first + last + "[measured] A done") == 3
