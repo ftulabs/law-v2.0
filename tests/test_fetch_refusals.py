@@ -154,6 +154,25 @@ def test_all_the_pages_singapore_sent_are_recognised():
     assert {fetch.refusal(f.read_bytes(), 200) for f in SAVED} == {"BOT CHALLENGE"}
 
 
+def test_the_precompute_catalogue_does_not_take_a_bot_check_for_an_index(monkeypatch):
+    from backend.corpus import catalogue
+    long_index = _page_with_the_script("The holder shall keep the record. " * 90).decode()
+
+    class R:
+        def __init__(self, text):
+            self.status_code, self.text, self.content = 200, text, text.encode()
+    answers, said, waits = [R(CHALLENGE.decode()), R(long_index)], [], []
+
+    class Client:
+        def get(self, url, **kw):
+            return answers.pop(0) if len(answers) > 1 else answers[0]
+    monkeypatch.setattr(catalogue.time, "sleep", waits.append)
+    assert catalogue._get(Client(), "https://list.test/", said.append).text == long_index
+    assert len(waits) == 1 and any("BOT CHALLENGE" in s for s in said)
+    answers[:] = [R(CHALLENGE.decode())]
+    assert catalogue._get(Client(), "https://list.test/", said.append) is None
+
+
 def test_listing_pages_count_what_was_asked_and_what_never_came(monkeypatch):
     class R:
         def __init__(self, status, text):

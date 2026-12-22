@@ -39,14 +39,19 @@ def _sleep(sec: float | None = None) -> None:
 
 def _get(client, url: str, log: Log, tries: int = 4, **kw):
     """Portal-friendly GET: exponential backoff, and treats a 202-with-empty-body as a
-    throttle (SSO's way of saying 'slow down' — it does not use 429)."""
+    throttle (SSO's way of saying 'slow down' — it does not use 429). A bot check served with
+    status 200 is one too: read as the page, it was an index with no laws in it."""
+    from ..pipeline.portal import looks_like_a_challenge
     delay = settings.crawl_delay_seconds
     for attempt in range(tries):
         try:
             r = client.get(url, **kw)
             if r.status_code == 200 and r.content:
-                return r
-            log(f"[catalogue] {r.status_code} len={len(r.content)} (attempt {attempt+1}) {url[:90]}")
+                if not looks_like_a_challenge(r.text):
+                    return r
+                log(f"[catalogue] BOT CHALLENGE (status 200, attempt {attempt+1}) {url[:90]}")
+            else:
+                log(f"[catalogue] {r.status_code} len={len(r.content)} (attempt {attempt+1}) {url[:90]}")
         except Exception as e:  # noqa: BLE001 — network flake; retry
             log(f"[catalogue] {type(e).__name__} (attempt {attempt+1}) {url[:90]}")
         delay *= 2.5
