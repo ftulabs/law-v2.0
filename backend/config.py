@@ -659,10 +659,14 @@ class Settings(BaseSettings):
     # imposed and score it as absent. On → an indicator with no accepted measure gets a second,
     # bounded question to the grader over its own shortlist, and the provisions that answer it are
     # exported as absence rows. Off → exactly the "No provision found" row alone (ablation).
+    # ON because it was measured (2026-12-22, Qwen4 on `ml`, September runs of nine economies,
+    # tools/replay_absence.py): cited absences hit 0 → 4 of 86, 18 of the 24 bare rows gained a
+    # citation, no new false absence, for 144 calls over nine runs.
     absence_findings: bool = True
-    # Also look for absence evidence in laws with no accepted row when OTHER laws did yield a
+    # Also ask whether the general framework law shows an absence when OTHER laws did yield a
     # measure for the indicator. The panel does this too, but only for a minority of the
-    # indicators it found measures for, and it has not been measured here — so off by default.
+    # indicators it found measures for. OFF because of the same measurement: 4 more hits, against
+    # 6 more indicators where we state an absence and the key has only measures.
     absence_alongside_measures: bool = False
     # Bounds, per indicator: provisions asked about (one LLM call each) and rows exported.
     absence_max_provisions: int = 12
