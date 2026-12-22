@@ -13,7 +13,11 @@ The project is a plain source tree rather than an installed package (no setup.py
 pyproject), and that is deliberate — a reviewer clones and runs, with no build step. This file
 is what makes that true for the tests as well.
 """
+import atexit
+import os
+import shutil
 import sys
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -21,6 +25,53 @@ import pytest
 ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
+
+# Nothing the suite does may land where real results live. Until 2026-12-23 some tests filed mock
+# runs in `outputs/veritrade.db` and wrote files beside the real ones. Set as environment
+# variables, before anything imports `backend.config`, so that code reading settings at import
+# time and the child processes some tests start are redirected as well. They win over `.env`.
+_TMP = Path(tempfile.mkdtemp(prefix="veritrade-tests-"))
+atexit.register(shutil.rmtree, _TMP, ignore_errors=True)
+os.environ.update(OUTPUT_DIR=str(_TMP / "outputs"), CACHE_DIR=str(_TMP / "cache"),
+                  VERITRADE_DB=str(_TMP / "outputs" / "veritrade.db"), DATABASE_URL="",
+                  SOURCE_STORE_DIR="", LIGHTRAG_WORKDIR=str(_TMP / "cache" / "lightrag"))
+
+#: Where this process may read and never write.
+_REAL = tuple(os.path.normcase(str(ROOT / d)) + os.sep for d in ("outputs", "data/cache", ".cache"))
+_written: list[str] = []
+
+
+def _watch(event: str, args: tuple) -> None:
+    if event == "open":
+        path, mode, flags = args
+        if not (set(mode or "") & set("wax+") if isinstance(mode, str)
+                else (flags or 0) & (os.O_WRONLY | os.O_RDWR)):
+            return
+    elif event == "sqlite3.connect":
+        path = args[0]
+        if "mode=ro" in str(path):
+            return
+        path = str(path).removeprefix("file:").split("?")[0]
+    elif event in ("os.mkdir", "os.remove", "os.rename", "os.rmdir", "os.utime"):
+        path = args[1] if event == "os.rename" else args[0]
+    else:
+        return
+    if isinstance(path, (str, os.PathLike)):
+        full = os.path.normcase(os.path.abspath(path))
+        if full.startswith(_REAL):
+            _written.append(f"{event} {full}")
+            raise PermissionError(f"a test tried to write to {full}; use tmp_path")
+
+
+sys.addaudithook(_watch)
+
+
+@pytest.fixture(autouse=True)
+def _real_results_are_read_only():
+    """Fails the test that tried, even when the code under test swallowed the error."""
+    _written.clear()
+    yield
+    assert not _written, f"written outside the temporary folders: {_written[:3]}"
 
 
 @pytest.fixture(autouse=True)
