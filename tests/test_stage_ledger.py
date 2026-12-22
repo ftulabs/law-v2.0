@@ -173,6 +173,46 @@ def test_clause_labels():
     assert got == frozenset({"3.1", "4.10"})
 
 
+def test_a_copy_set_aside_by_the_selector_is_credited_to_its_own_law(monkeypatch):
+    """@v2 ranks one copy; the law that holds the other copy is reached at that rank, under
+    its own article number."""
+    from backend.corpus import select as l4
+    from backend.schemas import Economy, Provision
+
+    def prov(pid, doc, sec):
+        return Provision(provision_id=pid, doc_id=doc, economy=Economy.SG, law_name=doc,
+                         article_section=sec, verbatim_snippet="x", source_url="")
+    provs = [prov("a", "v-act", "Section 26"), prov("b", "v-reprint", "Clause 4.1")]
+    monkeypatch.setattr(l4, "select_economy", lambda *a, **k: {
+        "k": 40, "candidates": {"P6-I4": [l4.Candidate("a", 3, 0.9)]}, "aliases": {"b": "a"}})
+    out, ks = sl.compute_shortlist("SG", provs, {"v-act": "ACT", "v-reprint": "REPRINT"},
+                                   {"P6-I4"})
+    assert ks == {"P6-I4": 40}
+    assert [(e[0], e[1]) for e in out["P6-I4"]["ACT"]] == [(3, "26")]
+    assert [(e[0], e[1]) for e in out["P6-I4"]["REPRINT"]] == [(3, "4.1")]
+
+
+@pytest.mark.parametrize("ours", ["Second Schedule, paragraph 5", "Appendix 5", "Jadual 5",
+                                  "Lampiran 5, clause 5.1", "Bahagian 5", "Bab 5", "หมวด ๕",
+                                  "Annex A, paragraph 5", "(passage 5 of 7)", "13th Schedule 5"])
+def test_an_annex_or_part_number_is_not_a_section_number(ours):
+    assert sl.section_key(ours) is None
+
+
+@pytest.mark.parametrize("ours, key", [("Clause 5.1 (Bahagian 1)", "5.1"), ("Section 5", "5"),
+                                       ("Section 47 (part 1 of 3)", "47"), ("Clause 5.10", "5.10"),
+                                       ("Schedule 1, APP 8", "app8"), ("Particulars 5", "5")])
+def test_section_numbers_still_read(ours, key):
+    assert sl.section_key(ours) == key
+
+
+def test_a_head_clause_citation_is_the_parent_of_its_clauses():
+    k = sl.gold_key(_item(article="5.0"))
+    assert k["section"] == "5"
+    assert all(sl._covers_clause(k, s, frozenset()) for s in ("5", "5.1", "5.2.3"))
+    assert not sl._covers_clause(k, "50", frozenset()) and not sl._covers_clause(k, "15.1", None)
+
+
 def test_catalogue_act_number_comes_from_the_number_field_only():
     """'List of Compound Cases Under the ... Act 2010 (Act 709)' is not Act 709."""
     k = sl.gold_key(_item(names=["Personal Data Protection Act (Act 709) 2010"]))

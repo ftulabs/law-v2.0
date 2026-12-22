@@ -69,8 +69,18 @@ _SEC_NUM_RE = re.compile(r"(\d{1,4}[A-Za-z]{0,2}(?:\.\d+)*)")
 _APP_RE = re.compile(r"\bapp\s*(\d+(?:\.\d+)?)", re.I)
 # Structural containers, not provisions. The panel cites "Section 199" / "APP 8"; counting
 # "Division 4" as a match for the label "4" would manufacture hits that are not the cited law
-# text at all.
-_STRUCTURAL_RE = re.compile(r"^\s*(part|division|chapter|schedule|subdivision)\b", re.I)
+# text at all. The family is wide because the splitters label annexed text in the document's own
+# words: "Second Schedule, paragraph 1", "Lampiran 4, clause 2.1", "Jadual 1", "Bahagian 2"
+# all used to key as the bare number after them, i.e. as section 1, 4, 1 and 2 of the Act.
+_ORDINAL = (r"(?:the|\d{1,2}(?:st|nd|rd|th)|first|second|third|fourth|fifth|sixth|seventh|eighth|"
+            r"ninth|tenth|eleventh|twelfth|\w+teenth|twentieth)")
+_STRUCTURAL_RE = re.compile(
+    rf"^\s*\(?(?:{_ORDINAL}\s+)*(?:"
+    r"(?:sub-?)?(?:part|division|chapter|schedule|title|book)s?\b"
+    r"|(?:appendix|appendices|annex(?:ure|es)?|attachment|passage)\b"
+    r"|(?:jadual|lampiran|bahagian|penggal|bab|bagian|paragraf)\b"      # Malay / Indonesian
+    r"|(?:глава|раздел|приложение|бүлэг|хавсралт)\b"                    # Russian / Mongolian
+    r"|(?:หมวด|ส่วนที่|ภาคผนวก|บัญชี)|附件|附录|附表)", re.I)
 
 
 _HAN_DIGITS = {"〇": 0, "零": 0, "一": 1, "二": 2, "两": 2, "三": 3,
@@ -107,7 +117,8 @@ def _han_to_int(s: str) -> int | None:
 def section_key(article_section: str) -> str | None:
     """'Section 199' → '199'; 'APP 8' → 'app8'; 'Regulation 3.1.1' → '3.1.1';
     '第三十五条' → '35'; 'มาตรา ๑๐' → '10'.
-    Structural headings (Part/Division/Schedule) return None — they are not provisions."""
+    Structural containers (Part/Division/Schedule/Appendix/Jadual/Lampiran …) return None,
+    paragraph numbers inside them included — they are not sections of the Act."""
     s = (article_section or "").strip()
     m = _APP_RE.search(s)
     if m:
@@ -124,17 +135,25 @@ def section_key(article_section: str) -> str | None:
     if any("๐" <= c <= "๙" for c in s):
         s = s.translate(_THAI_DIGITS)
     m = _SEC_NUM_RE.search(s)
-    return m.group(1).lower() if m else None
+    return _number_key(m.group(1)) if m else None
+
+
+#: "5.0" heads the clauses 5.1, 5.2 … in a code of practice: it is clause 5, their parent.
+_HEAD_CLAUSE_RE = re.compile(r"(?:\.0)+$")
+
+
+def _number_key(digits: str) -> str:
+    return _HEAD_CLAUSE_RE.sub("", digits.lower())
 
 
 def label_section_key(label: str) -> str | None:
-    """'11(3)' → '11'; 'APP 8' → 'app8'; '3.1.1' → '3.1.1'; '187C' → '187c'."""
+    """'11(3)' → '11'; 'APP 8' → 'app8'; '3.1.1' → '3.1.1'; '187C' → '187c'; '5.0' → '5'."""
     s = (label or "").strip()
     m = _APP_RE.search(s)
     if m:
         return "app" + m.group(1)
     m = _SEC_NUM_RE.search(s)
-    return m.group(1).lower() if m else None
+    return _number_key(m.group(1)) if m else None
 
 
 def section_matches(provision_section: str, label_sections: list[str]) -> bool:

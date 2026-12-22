@@ -431,20 +431,30 @@ def _covers_clause(k: dict, sec: str | None, labels: frozenset | None) -> bool:
 
 def compute_shortlist(econ: str, provs: list, v2l: dict[str, str], indicators,
                       k_mult: float = 1.0) -> tuple[dict, dict[str, int]]:
-    """(indicator → law_id → [(rank, section key)], indicator → k) through L4 select."""
+    """(indicator → law_id → [(rank, section key, clause labels)], indicator → k) through L4.
+
+    The `@v2` selector ranks ONE copy of a text stored several times (`result["aliases"]`: copy →
+    the provision ranked in its place). The grader then reads the copy's words too, so a law that
+    holds only the copy is credited with the rank of the canonical provision, under ITS OWN
+    article number. Without this, a law cited by the answer key vanished from the shortlist
+    whenever another document's copy of the same section was the one ranked."""
     from backend.corpus import select as l4
     res = l4.select_economy(econ, indicator_ids=sorted(indicators), k_mult=k_mult,
                             provisions=provs, store_result=False, log=lambda _m: None)
     by_id = {p.provision_id: p for p in provs}
+    copies: dict[str, list[str]] = defaultdict(list)
+    for copy, canonical in (res.get("aliases") or {}).items():
+        copies[canonical].append(copy)
     out: dict[str, dict] = {}
     for ind, cands in res["candidates"].items():
         by_law: dict[str, list] = defaultdict(list)
         for c in cands:
-            p = by_id[c.provision_id]
-            lid = v2l.get(p.doc_id)
-            if lid:
-                by_law[lid].append((c.rank, section_key(p.article_section or ""),
-                                    clause_labels(p.verbatim_snippet)))
+            for pid in (c.provision_id, *copies.get(c.provision_id, ())):
+                p = by_id.get(pid)
+                lid = v2l.get(p.doc_id) if p else None
+                if lid:
+                    by_law[lid].append((c.rank, section_key(p.article_section or ""),
+                                        clause_labels(p.verbatim_snippet)))
         out[ind] = dict(by_law)
     return out, {ind: res["k"] for ind in res["candidates"]}
 
