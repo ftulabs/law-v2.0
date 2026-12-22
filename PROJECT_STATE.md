@@ -291,9 +291,29 @@ Priority order. `[ ]` not started · `[~]` in progress · `[x]` done (move to §
   before a newer incomplete one. *Also fixed:* "No provision found" rows had one id per indicator
   for ALL runs, so a later run took them from earlier ones (RU kept 6 of 9). Rows already lost in
   stored databases do not come back.
-  *Still open:* the lanes with their own HTTP client (AU, MY, IN, MN, TH) do not count unanswered
-  SEARCH requests, so a partly failed search there is not flagged (a total failure is `not_run`);
-  runs stored before this carry no reach, so an old Singapore-type run is not recognised.
+- **FIXED 2026-12-23: four more ways a run could be silent about what it had not read.**
+  (1) *Was:* the lanes with their own HTTP calls (AU, MY, IN, MN, TH, the WordPress regulator lane,
+  the browser lanes of ID and CN) did not count unanswered searches. *Now:* every lane reports to
+  the run's ledger (`portal.Ledger`, `portal.counted`); what they request is unchanged. A run is also
+  `incomplete` when the statute portal alone lost half of its pages (at least 3), when a list that
+  hangs on one request (MY's catalogue, the MN sitemap) did not arrive, or when 20% of the laws the
+  search itself downloads are missing (`RunReach.search_gaps`). A dead portal reads "portal
+  unreachable (host)". A Mongolian bot check is no longer stored as a law. (2) The precompute
+  catalogue refuses a bot check served with status 200. (3) The counters belong to the run, not to
+  the process, so two runs at once do not mix. (4) The test suite writes only to a temporary folder:
+  `tests/conftest.py` redirects it and fails any test that writes under `outputs/`, `.cache/` or
+  `data/cache/`. *Not verified:* a live run on any portal since.
+  *Still open:* a failed MY catalogue or WordPress list is kept until the process restarts, so
+  "run again" on a running dashboard repeats the gap (it is now reported each time);
+  `backend/corpus/regulator.py` reads a failed or challenged page as an empty one; failed web-search
+  engines and failed date or in-force lookups are only logged; `metering` is per process.
+- **Runs set aside as invalid (rule, 2026-12-23).** Runs stored before 2026-12-23 carry no reach, and
+  the invalid SG run in `outputs/rt_1222/runs.db` still reads as complete there; databases are not
+  edited. Move such a run's files into `<run folder>/not_a_result/`. `load_demo.py`,
+  `stage_ledger.py`, `provision_scorecard.py`, `scorecard_round2.py`, `quote_coverage.py` and what
+  builds on them refuse that folder by name, skip it in default searches, and (for databases) skip
+  the run ids its JSON files carry. The dashboard does not check this: do not point it at such a
+  database.
 - **Quotes are checked on the ORIGINAL document (2026-12-22, completed 2026-12-23;
   `frontend/original*.py`, `backend/export/source_file.py`, `backend/pipeline/originals.py`).** The
   pane opens on the published PDF page or web page with the quote marked. Every row on show has its
