@@ -40,7 +40,7 @@ else:                                           # run as the worker script
 from backend.pipeline.thai_text import gazette_heading          # noqa: E402
 
 VERSION = 1                    # raise when drawing changes: pictures kept on disk are ignored
-LOCATE_VERSION = 6             # the same for locating: answers about a quote are worked out again
+LOCATE_VERSION = 7             # the same for locating: answers about a quote are worked out again
 VIEW_WIDTH = 1100              # pixels: readable at twice the pane's text size, ~100-200 KB
 OCR_DPI = 300                  # the resolution the pipeline's own reader uses
 SEED = 16                      # letters that must agree before the quote is taken up again
@@ -214,20 +214,21 @@ def _by_lines(quote: str, text: str) -> ql.QuoteMatch | None:
     return ql.QuoteMatch("approximate", idx[a], idx[b - 1] + 1, round(score, 3))
 
 
-def locate_pages(quote: str, n: int, text: Callable[[int], str], hint: int | None = None) -> dict:
+def locate_pages(quote: str, n: int, text: Callable[[int], str], hint: int | None = None,
+                 rects: Callable | None = None) -> dict:
     """`_locate`, and for a script with combining marks a second reading by letters alone. The same
     letters in the same order with the same marks are the same words; a file that lost or changed
     a mark is said to differ, but the place is then still the right one."""
-    got = _locate(quote, n, text, hint)
+    got = _locate(quote, n, text, hint, rects=rects)
     if got["status"] in ("exact", "normalised") or got["left_out"]:
         return got
     if _NOTE_REF.search(quote or ""):
-        no_refs = _locate(quote, n, text, hint, _no_refs)
+        no_refs = _locate(quote, n, text, hint, _no_refs, rects)
         if no_refs["pieces"]:
             return no_refs
     if not _HAS_MARKS.search(quote or ""):
         return got
-    by_letters = _locate(quote, n, text, hint, _letters)
+    by_letters = _locate(quote, n, text, hint, _letters, rects)
     if by_letters["status"] != "normalised" or by_letters["left_out"]:
         return by_letters if by_letters["left_out"] else got
     said = "\n".join(text(p)[s:e] for p, s, e in by_letters["pieces"])
@@ -237,7 +238,7 @@ def locate_pages(quote: str, n: int, text: Callable[[int], str], hint: int | Non
 
 
 def _locate(quote: str, n: int, text: Callable[[int], str], hint: int | None,
-            norm: Callable = ql.normalise) -> dict:
+            norm: Callable = ql.normalise, rects: Callable | None = None) -> dict:
     """Where `quote` sits in a document of `n` pages; `text(i)` is page i's text (0-based).
 
     `hint` is the page the extracted text places it on: looked at first, which both saves reading
@@ -281,7 +282,7 @@ def _locate(quote: str, n: int, text: Callable[[int], str], hint: int | None,
             return out
 
         def gaps(a, b):
-            """Raw text of the letters [a, b), with its page. Brackets and spacing included."""
+            """(page, start, end) of the letters [a, b). Brackets and spacing included."""
             out = []
             for st, (p, idx) in zip(starts, index):
                 lo, hi = max(a, st) - st, min(b, st + len(idx)) - st
@@ -294,7 +295,7 @@ def _locate(quote: str, n: int, text: Callable[[int], str], hint: int | None,
                             and not _law_lines(text(p)[line:stop if stop > 0 else None], p, n, text)):
                         s = line
                     e = idx[hi] if hi < len(idx) else len(text(p))
-                    out.append((p, text(p)[s:e]))
+                    out.append((p, s, e))
             return out
 
         found = []
@@ -312,9 +313,24 @@ def _locate(quote: str, n: int, text: Callable[[int], str], hint: int | None,
         near = starts[list(win).index(hint)] if hinted else 0
         # The reading that skips least; between equals, the one nearest the hinted page.
         runs = min(found, key=lambda r: (r[-1][1] - r[0][0], abs(r[0][0] - near) if hinted else r[0][0]))
-        left = [ln for (_, b), (a, _) in zip(runs, runs[1:])
-                for p, raw in gaps(b, a) for ln in _law_lines(raw, p, n, text)]
         got = [q for a, b in runs for q in pieces(a, b)]
+
+        def beside(p, s, ln):
+            """`ln` is printed above or below the quote on its page. A PDF can hold its lines in
+            another order than it prints them: the next clause's heading before this one's end."""
+            on = [r for q in got if q[0] == p for r in rects(*q)]
+            at = text(p).find(ln, s)
+            mine = rects(p, at, at + len(ln)) if at >= 0 else []
+            if not on or not mine:
+                return False
+            mid = mine[0][1] + mine[0][3] / 2
+            return mid < min(r[1] for r in on) or mid > max(r[1] + r[3] for r in on)
+        left = []
+        for (_, b), (a, _) in zip(runs, runs[1:]):
+            holes = gaps(b, a)
+            for p, s, e in holes:
+                left += [ln for ln in _law_lines(text(p)[s:e], p, n, text)
+                         if not (rects and len(holes) == 1 and beside(p, s, ln))]
         if left:
             # Every word is here but lines of the law are missing between them.
             if dropped is None or len(left) < len(dropped["left_out"]):
@@ -481,7 +497,7 @@ def _work(req: dict) -> dict:
     if "quote" in req:
         hint = req.get("hint")
         hint = hint - 1 if hint else None
-        found = locate_pages(req["quote"], doc.n, doc.text, hint)
+        found = locate_pages(req["quote"], doc.n, doc.text, hint, doc.rects)
         ans.update(found, scanned=False, reader="text")
         look = hint if hint is not None and hint < doc.n else 0
         bare = len(ql.normalise(doc.text(look))[0]) < (STAMPED if req.get("extracted") else MIN_TEXT)

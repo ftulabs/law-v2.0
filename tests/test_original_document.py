@@ -498,3 +498,18 @@ def test_note_numbers_that_differ_are_not_other_words():
     quote = page[0].replace("2[", "1[").replace("3***", "2***")
     got = original_pdf.locate_pages(quote, 1, page.__getitem__)
     assert got["status"] == "normalised" and got["left_out"] == []
+
+
+def test_a_line_printed_below_the_quote_is_not_missing_from_it():
+    # PDF order: clause 5 up to its last line, then clause 6's heading, then clause 5's last line
+    a, b, c = "5.3 Data may be disclosed to these parties;", "6. SECURITY PRINCIPLE", "and by the relevant authorities."
+    page = "\n".join((a, b, c))
+    top = {a: .1, b: .5, c: .2}
+
+    def rects(_p, s, e):
+        ln = next(x for x in (a, b, c) if page.index(x) <= s < page.index(x) + len(x))
+        return [[.1, top[ln], .5, .02]]
+    ask = lambda: original_pdf.locate_pages(a + "\n" + c, 1, lambda _i: page, None, rects)     # noqa: E731
+    assert ask()["left_out"] == [] and ask()["status"] in ("exact", "normalised")
+    top[b] = .15                                          # printed between the two: missing
+    assert ask()["left_out"] == [b]
