@@ -110,7 +110,8 @@ def _follow(ns: str, nt: str, start: int, word: set[int] | frozenset = frozenset
             out.append((cur, end))
             return out
         best = None
-        for size in (SEED, SEED // 2):
+        # The longest agreement first: a page header can open with the same words as the next line.
+        for size in (3 * SEED, SEED, SEED // 2):
             for back in range(0, 4):           # "...sale 1" / "1": a letter matched by chance
                 want = ns[pos - back:pos - back + size]
                 if back >= k or len(want) < min(size, len(ns) - pos):
@@ -207,9 +208,11 @@ def locate_pages(quote: str, n: int, text: Callable[[int], str], hint: int | Non
                 lo, hi = max(a, st) - st, min(b, st + len(idx)) - st
                 if hi > lo:
                     s = idx[lo - 1] + 1 if lo else 0
-                    # A header's first letter can fall to the quote by chance: judge whole lines.
-                    line = text(p).rfind("\n", 0, s) + 1
-                    if len(ql.normalise(text(p)[line:s])[0]) <= 3:
+                    # A header's first letters can fall to the quote by chance: when the whole
+                    # line is a header, it is judged whole.
+                    line, stop = text(p).rfind("\n", 0, s) + 1, text(p).find("\n", s)
+                    if (0 < len(ql.normalise(text(p)[line:s])[0]) <= 3
+                            and not _law_lines(text(p)[line:stop if stop > 0 else None], p, n, text)):
                         s = line
                     e = idx[hi] if hi < len(idx) else len(text(p))
                     out.append((p, text(p)[s:e]))
@@ -378,6 +381,14 @@ def line_rects(lines: list[list], start: int, end: int) -> list[list[float]]:
     return out
 
 
+def _per_page(pieces, rects) -> dict[str, list]:
+    """{page number: every rectangle on it}; a page often holds several pieces of one quote."""
+    out: dict[str, list] = {}
+    for p, s, e in pieces:
+        out.setdefault(str(p + 1), []).extend(rects(p, s, e))
+    return out
+
+
 def _work(req: dict) -> dict:
     cache = Path(req["cache"])
     doc = _Doc(req["path"])
@@ -402,10 +413,9 @@ def _work(req: dict) -> dict:
                     return "\n".join(x[0] for x in lines[p])
                 got = _locate_scan(req["quote"], hint, doc.n, text, req.get("extracted") or "")
                 ans.update(got)
-                ans["marks"] = {str(p + 1): line_rects(lines[p], s, e)
-                                for p, s, e in got["pieces"]}
+                ans["marks"] = _per_page(got["pieces"], lambda p, s, e: line_rects(lines[p], s, e))
         if "marks" not in ans:
-            ans["marks"] = {str(p + 1): doc.rects(p, s, e) for p, s, e in ans["pieces"]}
+            ans["marks"] = _per_page(ans["pieces"], doc.rects)
         ans["marks"] = {p: r for p, r in ans["marks"].items() if r}
         if ans["pieces"] and not ans["marks"]:       # located in text that has no position
             ans.update(status="not_found", pieces=[])
@@ -456,6 +466,7 @@ def _locate_scan(quote: str, page: int, n: int, text, extracted: str = "") -> di
                 got = locate_pages(quote, last - p + 1, lambda i: text(p + i), 0)
                 got["pieces"] = [[p + q, s, e] for q, s, e in got["pieces"]]
                 got["at"] = p              # a quote too long to be read whole still opens here
+                got["too_long"] = not got["pieces"] and at + size < target + len(ns)
                 return got
             far = (target - at) / mean if target < at else (target - at - size) / mean
             q = min(n - 1, max(0, p + (min(-1, round(far)) if target < at else max(1, round(far)))))

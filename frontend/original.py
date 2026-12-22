@@ -60,7 +60,7 @@ def _pages_words(pages: list[int]) -> str:
 
 
 def describe(status: str, score: float, where: str, kind: str, reader: str = "text",
-             left_out: list[str] = ()) -> tuple[str, str, str]:
+             left_out: list[str] = (), too_long: bool = False) -> tuple[str, str, str]:
     """(tone, title, detail). `where` is e.g. "on page 5"; `kind` "published PDF"/"web page"."""
     by_ocr = (" The page is a picture, so its words were read by OCR to find the quote."
               if reader == "ocr" else "")
@@ -79,6 +79,10 @@ def describe(status: str, score: float, where: str, kind: str, reader: str = "te
         return ("approx", "Close match, not word for word",
                 f"The marked passage {where} is the closest one: it and the quote agree on about "
                 f"{min(99, int(score * 100))}% of their characters. Read it before you accept.{by_ocr}")
+    if too_long:
+        return ("unmarked", "This quote is too long to be marked on a scan",
+                "It starts on this page and runs over more pages than are read by OCR at a time. "
+                "Turn the pages to read it, or compare with the extracted text shown below.")
     if reader == "none":
         return ("unmarked", "This page is a picture, so the quote is not marked",
                 "The page could not be read well enough on this computer to find the quote on it. "
@@ -121,7 +125,7 @@ def _pdf(m, src: Path, found_page: int | None) -> dict:
     marked = sorted(int(p) for p in a["marks"])
     where = f"on {_pages_words(marked)}" if marked else ""
     tone, title, detail = describe(a["status"], a["score"], where, "published PDF", a["reader"],
-                                   a["left_out"])
+                                   a["left_out"], a.get("too_long", False))
     if len(marked) > 1:
         detail += " It runs over a page break; turn the page to see the rest."
     return {"kind": "pdf", "path": str(src), "pages": a["pages"], "open": a["open"],

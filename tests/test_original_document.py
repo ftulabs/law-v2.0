@@ -88,6 +88,15 @@ def test_a_quote_over_a_page_break_is_marked_on_both_pages(store):
     assert min(t for _l, t, _w, _h in a["marks"][2]) > header_bottom - 0.005
 
 
+def test_every_part_of_a_quote_on_one_page_is_marked(store):
+    """Three parts of one quote on one page once left only the last part's marks."""
+    page = ["Overview of the widgets", "a line that the quote does not have", "the second line of the quote here",
+            "another line it does not have", "the third line of the quote here"]
+    a = original.load(_m("\n".join(page[::2]), _put(make_pdf([page]), "pdf")))
+    assert a["status"] == "approximate" and len(a["marks"][1]) == 3
+    assert "a line that the quote does not have" in a["detail"]
+
+
 def test_words_left_out_at_a_page_break_are_not_called_a_match():
     """The skipped text is a sentence of the law, not a header: said to be approximate."""
     pages = ["Head\nA keeper of widgets must record every sale of a widget\nunless the sale is exempt",
@@ -314,3 +323,11 @@ def test_a_scan_without_stored_text_is_read_on_three_pages_only():
     got = original_pdf._locate_scan(pages[31].splitlines()[4], 30, 60, text)
     assert got["status"] == "exact" and got["pieces"][0][0] == 31
     assert original_pdf._locate_scan(pages[50], 30, 60, text)["pieces"] == [] and sorted(read) == [29, 30, 31]
+
+
+def test_a_quote_longer_than_the_pages_read_says_so_and_opens_where_it_starts():
+    pages, read, text = _scan()
+    got = original_pdf._locate_scan("\n".join(pages[20:40]), 22, 60, text, "\n".join(pages))
+    assert got["too_long"] and got["at"] == 20 and got["pieces"] == []
+    assert len(read) <= original_pdf.SCAN_PAGES
+    assert "too long" in original.describe("not_found", 0, "", "published PDF", "ocr", too_long=True)[1]

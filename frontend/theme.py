@@ -320,15 +320,15 @@ def inject_css() -> None:
           .stDownloadButton button:hover {{ background:var(--panel-2) !important; border-color:var(--accent) !important; }}
           .stButton button:not([kind="primary"]):hover *, .stLinkButton a:hover,
           .stLinkButton a:hover *, .stDownloadButton button:hover * {{ color:var(--accent) !important; }}
-          .stButton button[kind="primary"], .stFormSubmitButton button[kind="primary"],
+          .stButton button[kind="primary"], .stFormSubmitButton button[kind="primaryFormSubmit"],
           .stButton button[data-testid="stBaseButton-primary"] {{
                   background:var(--accent) !important; border-color:var(--accent) !important; font-weight:700; }}
           .stButton button[kind="primary"], .stButton button[kind="primary"] *,
-          .stFormSubmitButton button[kind="primary"], .stFormSubmitButton button[kind="primary"] *,
+          .stFormSubmitButton button[kind="primaryFormSubmit"], .stFormSubmitButton button[kind="primaryFormSubmit"] *,
           .stButton button[data-testid="stBaseButton-primary"],
           .stButton button[data-testid="stBaseButton-primary"] * {{
                   color:var(--accent-ink) !important; fill:var(--accent-ink) !important; }}
-          .stButton button[kind="primary"]:hover, .stFormSubmitButton button[kind="primary"]:hover {{
+          .stButton button[kind="primary"]:hover, .stFormSubmitButton button[kind="primaryFormSubmit"]:hover {{
                   filter:brightness(1.06); }}
 
           /* ── shared components ── */
