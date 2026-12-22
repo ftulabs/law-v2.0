@@ -51,7 +51,7 @@ def net(tmp_path, monkeypatch):
     monkeypatch.setattr(robots, "allowed", lambda *a, **k: (True, ""))
     monkeypatch.setattr(fetch, "_polite_wait", lambda *a, **k: None)
     monkeypatch.setattr(fetch, "_throttled", {})
-    monkeypatch.setattr(fetch, "_MISSED", {})
+    portal.open_ledger()
     monkeypatch.setattr(sf, "available", lambda: True)
     monkeypatch.setattr(sf, "fetch", scrape)
     monkeypatch.setattr(fetch, "_httpx_fetch", lambda url, *a, **k: n.asked.append("httpx " + url))
@@ -163,13 +163,13 @@ def test_listing_pages_count_what_was_asked_and_what_never_came(monkeypatch):
     class Client:
         def get(self, url, **kw):
             return next(answers)
-    monkeypatch.setattr(portal, "_ANSWERS", {})
+    portal.open_ledger()
     monkeypatch.setattr(portal, "_allowed", lambda url, log: True)
     for i in range(3):
         portal.portal_get(Client(), f"https://list.test/{i}", lambda _m: None, tries=1)
     assert portal.answers() == {"list.test": (3, 1)}             # a dead link is an answer
     monkeypatch.undo()
-    monkeypatch.setattr(portal, "_ANSWERS", {})
+    portal.open_ledger()
     monkeypatch.setattr(robots, "allowed", lambda *a: (False, "robots.txt unreadable at x"))
     portal.portal_get(Client(), "http://down.test/", lambda _m: None)
     assert portal.answers() == {"down.test": (1, 1)}

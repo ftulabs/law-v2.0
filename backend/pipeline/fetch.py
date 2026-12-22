@@ -41,7 +41,14 @@ _last_request: dict[str, float] = {}   # host → monotonic timestamp of last hi
 # a refusal is never stored (`refusal`, asked in `_store`), and every document that did not
 # arrive leaves its reason here: the run has to know how much of the law it never saw.
 REFUSED, UNREACHABLE, UNAVAILABLE = "refused", "unreachable", "unavailable"
-_MISSED: dict[str, tuple[str, str]] = {}       # url -> (one of the three, detail)
+
+
+def _missed() -> dict[str, tuple[str, str]]:
+    """url -> (one of the three, detail), for the run on this thread. Another run asking for the
+    same url at the same moment must not erase, or supply, this one's reason."""
+    from .portal import ledger                                    # noqa: PLC0415
+    return ledger().missed_docs
+
 
 #: A host that answers this many documents in a row with a throttle or a bot check is left
 #: alone for a while: asking for the rest only prolongs it.
@@ -51,7 +58,7 @@ _throttled: dict[str, tuple[int, float]] = {}  # host -> (in a row, time of the 
 
 def why_missing(url: str) -> tuple[str, str] | None:
     """(kind, detail) for a url whose last `fetch_to_cache` returned None."""
-    return _MISSED.get(url)
+    return _missed().get(url)
 
 
 def _paused(host: str) -> bool:
@@ -224,7 +231,7 @@ def fetch_to_cache(url: str, log: Callable[[str], None] = print) -> FetchResult 
     parsed = urlparse(url)
     if parsed.scheme not in ("http", "https"):
         return None
-    _MISSED.pop(url, None)
+    _missed().pop(url, None)
 
     # robots.txt, BEFORE the cache check as well as before the network. A rule that appears
     # after we already cached a body still governs whether we may use it, and on 15 October
@@ -242,7 +249,7 @@ def fetch_to_cache(url: str, log: Callable[[str], None] = print) -> FetchResult 
                 "be down)" if "unreadable" in why else "SKIPPED by robots.txt (the host "
                 "disallows this path)")
         log(f"[fetch] {head}: {url} ({why})")
-        _MISSED[url] = (UNREACHABLE if "unreadable" in why else UNAVAILABLE, why)
+        _missed()[url] = (UNREACHABLE if "unreadable" in why else UNAVAILABLE, why)
         return None
     if why:
         log(f"[fetch] robots: {why}")
@@ -268,7 +275,7 @@ def fetch_to_cache(url: str, log: Callable[[str], None] = print) -> FetchResult 
     host = parsed.netloc.lower()
     if _paused(host):
         log(f"[fetch] not requested, {host} refused the last {_throttled[host][0]} documents: {url}")
-        _MISSED[url] = (REFUSED, "not requested: the host was refusing us")
+        _missed()[url] = (REFUSED, "not requested: the host was refusing us")
         return None
     engines = _engine_order()
     if _tls_relaxed(parsed.netloc):
@@ -305,13 +312,13 @@ def fetch_to_cache(url: str, log: Callable[[str], None] = print) -> FetchResult 
 def _was_throttled(url: str) -> bool:
     """The host said "not now" (a bot check, a 202, a 429). A 403 is not counted: it is often
     one file's own rule, while the rest of the host answers."""
-    kind, why = _MISSED.get(url, ("", ""))
+    kind, why = _missed().get(url, ("", ""))
     return kind == REFUSED and "HTTP 403" not in why and "HTTP 401" not in why
 
 
 def _arrived(url: str, host: str, res: "FetchResult", idx: dict, log) -> "FetchResult | None":
     _throttled.pop(host, None)
-    _MISSED.pop(url, None)
+    _missed().pop(url, None)
     return _resolve(url, res, idx, log)
 
 
@@ -334,10 +341,10 @@ def _stored_refusal(path: Path) -> bool:
 def _landing_or_none(url: str, body_url: str, landing: "FetchResult", log) -> "FetchResult | None":
     """The document behind a landing page did not arrive. If its host refused it or was down,
     the landing page must not stand in for the law."""
-    kind, why = _MISSED.get(body_url, ("", ""))
+    kind, why = _missed().get(body_url, ("", ""))
     if kind not in (REFUSED, UNREACHABLE):
         return landing
-    _MISSED[url] = (kind, why)
+    _missed()[url] = (kind, why)
     log(f"[fetch] the document behind this page was not received ({why}); "
         f"the page itself is not the law: {url}")
     return None
@@ -437,7 +444,7 @@ def _maybe_resolve_portal_body(url: str, res: "FetchResult", idx: dict, log) -> 
         if m and "pravo.gov.ru" in host:
             body = f"http://pravo.gov.ru/proxy/ips/?doc_itself=&nd={m.group(1)}&page=1&rdk=0"
             log(f"[fetch] IPS wrapper -> document frame: {body}")
-            _MISSED.pop(body, None)
+            _missed().pop(body, None)
             return _httpx_fetch(body, idx, log) or _landing_or_none(url, body, res, log)
         for portal, rx in _BODY_ROUTES:
             if portal not in host:
@@ -476,7 +483,7 @@ def _maybe_render_spa(url: str, res: "FetchResult", idx: dict, log) -> "FetchRes
                 and not is_js_app_shell(rendered.body.decode("utf-8", "ignore")):
             better = _store(url, rendered.body, rendered.content_type, idx, None, None, log,
                             engine=rendered.engine)
-            _MISSED.pop(url, None)
+            _missed().pop(url, None)
             return better or res
     except Exception as e:  # noqa: BLE001 — rendering is best-effort; keep the static body
         log(f"[fetch] SPA render skipped ({type(e).__name__}): {url}")
@@ -598,7 +605,7 @@ def _httpx_fetch(url: str, idx: dict, log) -> FetchResult | None:
         # browser lane clears), 404 (the panel's own link has rotted — nothing to fix here and
         # a fact worth knowing), DNS failure, and connect timeout.
         log(f"[fetch] httpx failed ({_why(e)}): {url}")
-        _MISSED[url] = (_missed_kind(e), _why(e))
+        _missed()[url] = (_missed_kind(e), _why(e))
         return None
     return _store(url, bytes(buf), content_type, idx, etag, last_mod, log, status=status)
 
@@ -620,12 +627,12 @@ def _store(url, data: bytes, content_type: str, idx: dict, etag, last_mod, log,
     no = refusal(data, status, engine)
     if no:
         log(f"[fetch] {no} (status {status}), {len(data):,} bytes, not stored: {url}")
-        _MISSED[url] = (REFUSED, f"HTTP {status}, {no.lower()}")
+        _missed()[url] = (REFUSED, f"HTTP {status}, {no.lower()}")
         return None
     fmt, ext = _fmt_for(content_type, url)
     if fmt in (DocFormat.PDF_TEXT, DocFormat.PDF_SCANNED) and b"%PDF-" not in data[:1024]:
         log(f"[fetch] .pdf URL served non-PDF bytes (dead/moved link) -> skipping: {url}")
-        _MISSED[url] = (UNAVAILABLE, "the link no longer leads to the PDF")
+        _missed()[url] = (UNAVAILABLE, "the link no longer leads to the PDF")
         return None
     metering.record_fetch(len(data))     # bytes actually pulled over the wire
     sha = hashlib.sha256(data).hexdigest()

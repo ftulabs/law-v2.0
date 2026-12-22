@@ -505,6 +505,8 @@ def run_pipeline(
     # it "per run and per engine ... without manual arithmetic", and the arithmetic is the part
     # that cannot be done after the fact: token counts live only in the API response.
     meter = metering.start(run_id)
+    # What the portals refuse or never answer is counted for THIS run, not for the process.
+    portal.open_ledger()
 
     # runtime-selected providers (dashboard) with safe fallback to mock
     ocr = _resolve_ocr(ocr_provider, log, economy)
@@ -557,7 +559,6 @@ def run_pipeline(
     # discover across all requested pillars (union) — or use a single provided file
     _t = time.perf_counter()
     seen, docs = set(), []
-    asked_before = portal.answers()
     missed: list[tuple[str, str]] = []        # (kind, host) of documents that did not arrive
     live_discovery = reuse_documents is None and not pdf_path
     if reuse_documents is not None:
@@ -757,8 +758,7 @@ def run_pipeline(
     _retrieval.flush_prewarm()
 
     # What this run may say about absence, decided before anything is graded.
-    listing = {h: (a - asked_before.get(h, (0, 0))[0], m - asked_before.get(h, (0, 0))[1])
-               for h, (a, m) in portal.answers().items()} if live_discovery and not use_samples else {}
+    listing = portal.answers() if live_discovery and not use_samples else {}
     reach = run_reach.assess(
         listed=len(docs) + len(missed), read=len({p.doc_id for p in provisions}),
         provisions=len(provisions), missed=missed, listing=listing, prior=first_reach)

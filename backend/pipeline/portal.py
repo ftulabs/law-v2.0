@@ -15,6 +15,8 @@ from __future__ import annotations
 import hashlib
 import re
 import time
+from contextvars import ContextVar
+from dataclasses import dataclass, field
 from typing import Callable, Protocol
 from urllib.parse import urlsplit
 
@@ -174,20 +176,50 @@ def looks_like_a_challenge(body: str) -> bool:
     return any(m in head for m in _CHALLENGE_MARKS) and not reads_as_a_page(body)
 
 
-#: host -> [pages asked for, pages the host refused or never answered], since the process
-#: started. A run takes the difference between two `answers()` (see `run_reach.assess`), so
-#: nothing is reset under a second run; two runs at the same moment do see each other's pages.
-_ANSWERS: dict[str, list[int]] = {}
+# ── what ONE run asked for and did not get ──────────────────────────────────────────────────
+#
+# Two runs can be under way in one process (the dashboard's worker threads). The counts were
+# process-wide, so a run was marked incomplete because of the other one's failures. Each run now
+# opens its own ledger and everything on its thread writes there. A ContextVar and not a global
+# on purpose, the opposite of `metering`: a run searches and fetches on its own thread, and the
+# worker threads it starts only extract and grade. Code that asks a portal from a worker thread
+# must hand it `contextvars.copy_context()`, or its failures land in the ledger of no run.
+
+@dataclass
+class Ledger:
+    pages: dict[str, list[int]] = field(default_factory=dict)  # host -> [asked, never answered]
+    missed_docs: dict[str, tuple[str, str]] = field(default_factory=dict)  # see fetch.why_missing
+
+
+#: What is asked outside any run (tools, the precompute path) is counted here, for nobody.
+_NO_RUN = Ledger()
+_LEDGER: ContextVar[Ledger] = ContextVar("veritrade_run_ledger", default=_NO_RUN)
+
+
+def open_ledger() -> Ledger:
+    """A fresh ledger for the run starting on this thread; replaces the previous run's."""
+    new = Ledger()
+    _LEDGER.set(new)
+    return new
+
+
+def ledger() -> Ledger:
+    return _LEDGER.get()
 
 
 def answers() -> dict[str, tuple[int, int]]:
-    return {h: (n[0], n[1]) for h, n in list(_ANSWERS.items())}
+    """host -> (pages this run asked for, pages the host refused or never answered)."""
+    return {h: (n[0], n[1]) for h, n in ledger().pages.items()}
+
+
+def _host(url: str) -> str:
+    return (urlsplit(url).hostname or "").lower()
 
 
 def _count(url: str, missed: bool) -> None:
-    n = _ANSWERS.setdefault((urlsplit(url).hostname or "").lower(), [0, 0])
+    n = ledger().pages.setdefault(_host(url), [0, 0])
     n[0] += 1
-    n[1] += missed
+    n[1] += bool(missed)
 
 
 def portal_get(client, url: str, log: Log, tries: int = 4, memo: bool = False, **kw):

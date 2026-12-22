@@ -8,6 +8,7 @@ answers of the portal are invented.
 import csv
 import io
 import json
+import threading
 from pathlib import Path
 
 import pytest
@@ -45,8 +46,6 @@ def live(store, tmp_path, monkeypatch):
     monkeypatch.setattr(settings, "absence_findings", True)
     monkeypatch.setattr(settings, "keep_originals", False)
     monkeypatch.setattr(settings, "result_cache_enabled", True)
-    monkeypatch.setattr(portal, "_ANSWERS", {})
-    monkeypatch.setattr(fetch, "_MISSED", {})
     monkeypatch.setattr(discovery, "_resolve_pdf_url", lambda econ, url: (url, None))
 
     def run(n, arrives, economy=Economy.SG, listing=None, log=None, **kw):
@@ -129,6 +128,50 @@ def test_one_run_does_not_take_the_placeholder_rows_of_another(live):
     before = len(db.list_mappings(run_id=a.meta.run_id))
     live(3, {0, 1, 2}, use_result_cache=False)
     assert len(db.list_mappings(run_id=a.meta.run_id)) == before == len(a.mappings)
+
+
+def test_two_runs_at_the_same_moment_do_not_count_each_other_s_failures(live, monkeypatch):
+    """The dashboard starts every run on a thread of one process. The counts were the process's,
+    so a run whose portal answered was marked incomplete by the other run's dead portal."""
+    from concurrent.futures import ThreadPoolExecutor
+    together = threading.Barrier(2, timeout=60)
+    real = run_reach.assess
+
+    def assess(*a, **kw):                      # neither run decides before both have asked
+        together.wait()
+        return real(*a, **kw)
+    live(1, {0}, use_result_cache=False)       # patches the network once, before the threads
+    asked = discovery.discover
+
+    def discover(econ, pillar, **k):
+        together.wait()
+        for i in range(8):
+            portal._count(f"https://down.test/{i}" if econ == Economy.RU else
+                          f"https://up.test/{i}", econ == Economy.RU)
+        together.wait()
+        return asked(econ, pillar, **k)
+    monkeypatch.setattr(discovery, "discover", discover)
+    monkeypatch.setattr(run_reach, "assess", assess)
+
+    def run(econ):
+        return orchestrator.run_pipeline(econ, [7], use_samples=False, ocr_provider="mock",
+                                         llm_provider="mock", translation_enabled=False,
+                                         use_result_cache=False, log=lambda *_: None).meta.reach
+    with ThreadPoolExecutor(2) as ex:
+        dead, fine = ex.map(run, (Economy.RU, Economy.SG))
+    assert (dead.state, dead.listing_unanswered, dead.hosts) == ("incomplete", 8, ["down.test"])
+    assert (fine.state, fine.listing_requests, fine.hosts) == ("complete", 8, [])
+
+
+def test_a_document_refused_to_one_run_is_not_forgotten_because_another_got_it():
+    import contextvars
+    portal.open_ledger()
+    fetch._missed()["https://x.test/a"] = (fetch.REFUSED, "HTTP 202")
+    other = contextvars.copy_context()
+    other.run(portal.open_ledger)
+    assert other.run(fetch.why_missing, "https://x.test/a") is None
+    other.run(lambda: fetch._missed().pop("https://x.test/a", None))
+    assert fetch.why_missing("https://x.test/a")[0] == fetch.REFUSED
 
 
 # ─────────────────────────── the decision ───────────────────────────
