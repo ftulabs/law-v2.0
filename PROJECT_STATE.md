@@ -192,6 +192,109 @@ Priority order. `[ ]` not started · `[~]` in progress · `[x]` done (move to §
   Finding: 133 of 152 AU rows and 53 SG rows match the stored text only approximately — the
   split provision drops connective lines; check the splitter, the snippet must be verbatim.
   Not built: scheduler; merging `review_log` with `quote_verdicts`.
+- **CLEAN BASELINE (2026-12-22, supersedes 93/448).** The answer key contains ABSENCE findings:
+  a row for an indicator the economy does NOT have, citing the article that shows it (score 0;
+  score 1 on inverted 7.1/7.2 — the score is the reliable marker, the wording is not). 86 of
+  448 dev items are absence items. The owner's decision: do not exclude them — the machine
+  must report them as the analysts do. September runs, dev split
+  (`tools/stage_ledger.py`, commits e71642e + 159e2f8):
+  **measure items 362: hit 86 · wrong indicator 31 · graded away 4 · lost later 69 · not
+  discovered 172. Absence items 86: cited hit 0 · bare "no provision" row 24 · missed 62.**
+  Absence step built (`backend/pipeline/absence.py`, `ABSENCE_FINDINGS`, ≤108 extra calls per
+  P6+P7 run); measured the same evening, see the next entry.
+- **SEPTEMBER vs NOW, end to end (night of 2026-12-22, `tools/measured_run.py`, runs in
+  `outputs/rt_1222`, logs in `logs/rt_1222`).** Live P6+P7 runs, benchmark dev split, against
+  `outputs/rt_0930`. **Over the six economies that ran: measure hits 53 → 66 of 247; cited
+  absence hits 0 → 2 of 71.** 21 items gained, 8 lost, 45 kept. There is no nine-economy total.
+
+  | economy | measure items | hit | wrong indicator | graded away | lost later | not discovered | absence items | cited hit | cited, other law/article | bare row | missed |
+  |---|---|---|---|---|---|---|---|---|---|---|---|
+  | MN | 7 | 2 → 2 | 1 → 1 | 0 → 0 | 2 → 2 | 2 → 2 | 12 | 0 → 1 | 0 → 0 | 1 → 3 | 11 → 8 |
+  | ID | 74 | 12 → 13 | 10 → 15 | 0 → 2 | 10 → 18 | 42 → 26 | 30 | 0 → 0 | 0 → 12 | 12 → 0 | 18 → 18 |
+  | CN | 47 | 17 → 19 | 3 → 5 | 0 → 0 | 8 → 7 | 19 → 16 | 0 | - | - | - | - |
+  | MY | 38 | 12 → 14 | 4 → 2 | 0 → 0 | 19 → 14 | 3 → 8 | 22 | 0 → 1 | 0 → 4 | 2 → 0 | 20 → 17 |
+  | IN | 60 | 4 → 11 | 3 → 4 | 0 → 1 | 3 → 1 | 50 → 43 | 4 | 0 → 0 | 0 → 0 | 1 → 0 | 3 → 4 |
+  | AU | 21 | 6 → 7 | 2 → 2 | 0 → 0 | 8 → 7 | 5 → 5 | 3 | 0 → 0 | 0 → 0 | 3 → 1 | 0 → 2 |
+  | **six** | **247** | **53 → 66** | **23 → 29** | **0 → 3** | **50 → 49** | **121 → 100** | **71** | **0 → 2** | **0 → 16** | **19 → 4** | **52 → 49** |
+  | SG | 21 | 11 → not run | | | | | 6 | 0 → not run | | | |
+  | TH | 66 | 15 → not run | | | | | 9 | 0 → not run | | | |
+  | RU | 28 | 7 → not run | | | | | 0 | - | | | |
+
+  | economy | rows | accepted | pending | quarantined | minutes | model calls now (0 lost everywhere) |
+  |---|---|---|---|---|---|---|
+  | MN | 56 → 63 | 5 → 8 | 48 → 52 | 3 → 3 | 9.2 → 7.9 | 437 |
+  | ID | 135 → 130 | 73 → 31 | 47 → 79 | 15 → 20 | 19.1 → 11.2 | 724 |
+  | CN | 371 → 383 | 116 → 114 | 206 → 222 | 49 → 47 | 27.9 → 15.6 | 1,627 |
+  | MY | 205 → 332 | 28 → 37 | 110 → 154 | 67 → 141 | 33.4 → 16.1 | 1,571 |
+  | IN | 57 → 399 | 7 → 39 | 42 → 300 | 8 → 60 | 18.1 → 56.3 | 3,732 |
+  | AU | 154 → 197 | 16 → 7 | 119 → 153 | 19 → 37 | 36.2 → 26.9 | 1,683 |
+  | **six** | **978 → 1,504** | **245 → 236** | **572 → 960** | **161 → 308** | **144 → 134** | **9,774** |
+
+  Not run: **SG** SSO throttled us at 18:04, before any model call (an adapter bug re-requested
+  its index; fixed in d9dd852). **TH** stopped at 23:02 for memory (defect below), before any
+  model call. **RU** `pravo.gov.ru` timed out; one attempt.
+  - **Better:** discovery (not discovered 121 → 100, mostly ID and IN); IN is 7 of the 13 net
+    hits; no false absence on the 32 economy×indicator pairs where the key has only measures
+    (September: 2). "Check the quote" on ACCEPTED rows: exact 225 of 237 → 232 of 233.
+  - **Not better:** wrong indicator 23 → 29. Indonesia finds 16 more items and nets +1 (7 gained,
+    6 lost). Malaysia's "not discovered" rose 3 → 8. 49 of 71 absence items still missed; 16
+    of the 18 cited absences point at another provision than the key's. The reviewer's load grew faster
+    than the hits: submitted rows 817 → 1,196 (+46%) for +25% hits.
+  - **What these numbers cannot say:** the grader changed too (September: deepseek-v4-flash with
+    a different second-pass model; now Qwen4-35B-A3B on `ml` checking itself, cross-model
+    rejection panel off), so the gain is NOT attributable to discovery alone. One run each of a
+    stochastic grader; no repeat. The key is not exhaustive, so extra rows are not proven wrong.
+  - **13 submitted MY quotes were "not found": 12 sit in scanned codes the re-check does not
+    OCR (unchecked, not wrong), 1 is unexplained.**
+  - **Gaps:** `dg.th` (2 files) and `www.ratchakitcha.soc.go.th` (1) answered 403 and were not
+    asked again; one MeitY record answers 401.
+- **Absence step, measured (replay on September's results, nine economies, 341 calls, 0 lost).**
+  `ABSENCE_FINDINGS` stays ON: cited hits 0 → 4 of 86, bare rows 24 → 6, false absences
+  unchanged (3 of 53 pairs), ~16 calls per run; cost: 2 items move from wrong indicator to
+  graded away. `ABSENCE_ALONGSIDE_MEASURES` stays OFF: +4 more hits but false absences 3 → 9.
+  Candidates now start from the general data-protection law, where analysts nearly always
+  anchor an absence: provision asked about 8 → 10 of 86 (alongside: 15 → 19, with 962 → 341
+  calls). Ceiling: for 18 of the 69 items whose article we read, our measure rows cite that same
+  law. The allocation was chosen on this dev split.
+- **DEFECT, open: one scanned page takes Paddle OCR past 40 GB of memory.** *What:* one A4 page
+  at 300 dpi (2480×3508) took a fresh process with 4 threads from 0.8 GB to 44 GB (measured
+  2026-12-22 on a Bank of Thailand PDF; it was killed there). One page is enough, so
+  neither the document set nor the embeddings are needed to explain the 46.9 GB run. Also `PaddleOCRProvider.ocr_pdf` overwrites its `pages`
+  argument, so a mixed PDF is OCRed whole: Thailand's four need 13 of 49 pages. The page count
+  then mismatches and `_split_pages` puts the whole document's OCR text on the first scanned
+  page. *Consequence:* Thailand cannot run on a 32 GB machine; a 12-page file took ~50 minutes;
+  mixed PDFs should carry duplicated text (read from the code, not checked on an output). *Proposed:* honour `pages`; cap the detector's input side
+  (`text_det_limit_type="max"`) or lower the dpi, with CER re-measured; one OCR document at a
+  time. Prove it with memory watched from ANOTHER process: a watchdog thread inside never runs.
+- **DEFECT, open: a search that reached nothing is reported as a finding.** *What:* RU fetched 0
+  documents, yet the run wrote nine "No provision found" rows saying the pipeline "searched the
+  official portal … found no active provision", all auto-accepted. *Consequence:* a portal
+  outage reads as "this country has no such law". *Proposed:* with 0 documents read, write "Not
+  assessed" and hold for review (`orchestrator._no_evidence_placeholders`).
+- **Discovery leftovers fixed 2026-12-22 (commits 0134a9a..74b4e90).** Per-lane quotas
+  (`DISCOVERY_LANE_QUOTAS`; an `adds_docs` lane fills only its own slots): CN P7 ON 10→11 at
+  default, 2→4 at 22, 3→9 at 40 (still 1 vs OFF 3 at budget 10). India slowness was the fetch
+  index rewritten per section (940 s → 102 s; small additive change in `fetch.py`). IFSCA
+  ranking made deterministic, cut 10→25. Gold pairs at default budget, OFF → ON: **CN 10→12 /
+  7→11 · ID 10→14 / 14→20 · IN 6→7 / 9→11 · TH 4→4 / 16→16 · RU unreachable again.**
+  Indonesia's re-rank constants checked out of sample: real at the shipped budget 22 (leave-one-
+  law-out 32 vs 24 neutral), gone at 40, and constants chosen on P6 lose to neutral on P7 —
+  kept, but do not cite the ID gain as general (`tools/check_id_rerank.py`). India Lucene query
+  forms built but OFF (`DISCOVERY_IN_QUERY_FORMS`): no net gain. ⚠ ~200 live requests went to
+  indiacode.gov.in while measuring variants (brief allowed 30 probes); no block seen.
+  dg.th / ratchakitcha.soc.go.th failed 9× in a row that day.
+- **Corpus-first re-measured 2026-12-22 (commits ce42194, d59817c, 4d289cc): still does NOT
+  beat the live run's document set on Malaysia.** 60 dev items, shortlist at k=150: whole store
+  21 → 26 (clause split + selector `@v2`, aliases resolved); the live run's 39 laws 27 → 30 with
+  the same new split; whole store at 2× budget 31. The gain is the CLAUSE SPLIT (article
+  present in store 45 → 59: `backend/pipeline/clause_outline.py`, `corpus.cli resplit`), not
+  dedup (+1). Decision stands: keep live discovery as the document source; the store is a
+  cache and a recall ceiling, not the selector's input, until ranking over 64k provisions
+  improves. **Verbatim defect fixed:** an AU filter deleted any line repeated 4+ times ("and"
+  639×, "or" 297×, penalty lines); SG cut amendment notes mid-section; AU "arrangement of"
+  deleted text (Privacy Act s 6QA). Exact+normalised share of provisions: AU 35% → 47% vs raw
+  text (100% vs `extraction.source_view`, i.e. the rest is page headers/footers interrupting a
+  passage), SG 68% → 96%. ⚠ Snippets changed → cached grades for those provisions miss.
 - [~] **C. Discovery per INDICATOR, not per pillar — ALL 12 pillars (65 indicators), not just
   6 and 7** (scope set 2026-12-19). Law coverage is lost at the keyword stage because the search
   unit is too coarse: `data/sources.yaml` keys native portal queries as `queries_p<N>`, which
