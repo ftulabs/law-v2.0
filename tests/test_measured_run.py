@@ -110,6 +110,7 @@ def test_only_a_refusal_by_a_listing_host_stops_the_run():
     assert mr.refused_by("[portal] 403 len=54 (attempt 1/2) https://list.example/x", hosts)
     assert mr.refused_by("[some_api] search 'a' -> HTTP 429", hosts) == "some_api"
     assert mr.refused_by("[portal] BOT CHALLENGE (202, 9 bytes) x https://list.example/", hosts)
+    assert mr.refused_by("[fetch] fetched via x (status 202): https://list.example/a", hosts)
     assert not mr.refused_by("[portal] 403 len=54 (attempt 1/2) https://other.example/x", hosts)
     assert not mr.refused_by("[portal] 404 len=403 (attempt 1/2) https://list.example/x", hosts)
     assert not mr.refused_by("[fetch] ok 403 rows https://list.example/x", hosts)

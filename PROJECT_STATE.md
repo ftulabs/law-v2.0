@@ -203,9 +203,9 @@ Priority order. `[ ]` not started · `[~]` in progress · `[x]` done (move to §
   Absence step built (`backend/pipeline/absence.py`, `ABSENCE_FINDINGS`, ≤108 extra calls per
   P6+P7 run); measured the same evening, see the next entry.
 - **SEPTEMBER vs NOW, end to end (night of 2026-12-22, `tools/measured_run.py`, runs in
-  `outputs/rt_1222`, logs in `logs/rt_1222`).** Live P6+P7 runs, benchmark dev split, against
-  `outputs/rt_0930`. **Over the six economies that ran: measure hits 53 → 66 of 247; cited
-  absence hits 0 → 2 of 71.** 21 items gained, 8 lost, 45 kept. There is no nine-economy total.
+  `outputs/rt_1222`, Thailand in `outputs/rt_1223`; logs beside them in `logs/`).** Live P6+P7 runs, benchmark dev split, against
+  `outputs/rt_0930`. **Over the seven economies with a valid run: measure hits 68 → 76 of 313;
+  cited absence hits 0 → 3 of 80.** 22 items gained, 14 lost, 54 kept. No nine-economy total.
 
   | economy | measure items | hit | wrong indicator | graded away | lost later | not discovered | absence items | cited hit | cited, other law/article | bare row | missed |
   |---|---|---|---|---|---|---|---|---|---|---|---|
@@ -215,9 +215,9 @@ Priority order. `[ ]` not started · `[~]` in progress · `[x]` done (move to §
   | MY | 38 | 12 → 14 | 4 → 2 | 0 → 0 | 19 → 14 | 3 → 8 | 22 | 0 → 1 | 0 → 4 | 2 → 0 | 20 → 17 |
   | IN | 60 | 4 → 11 | 3 → 4 | 0 → 1 | 3 → 1 | 50 → 43 | 4 | 0 → 0 | 0 → 0 | 1 → 0 | 3 → 4 |
   | AU | 21 | 6 → 7 | 2 → 2 | 0 → 0 | 8 → 7 | 5 → 5 | 3 | 0 → 0 | 0 → 0 | 3 → 1 | 0 → 2 |
-  | **six** | **247** | **53 → 66** | **23 → 29** | **0 → 3** | **50 → 49** | **121 → 100** | **71** | **0 → 2** | **0 → 16** | **19 → 4** | **52 → 49** |
+  | TH | 66 | 15 → 10 | 1 → 4 | 3 → 1 | 15 → 21 | 32 → 30 | 9 | 0 → 1 | 0 → 0 | 1 → 1 | 8 → 7 |
+  | **seven** | **313** | **68 → 76** | **24 → 33** | **3 → 4** | **65 → 70** | **153 → 130** | **80** | **0 → 3** | **0 → 16** | **20 → 5** | **60 → 56** |
   | SG | 21 | 11 → not run | | | | | 6 | 0 → not run | | | |
-  | TH | 66 | 15 → not run | | | | | 9 | 0 → not run | | | |
   | RU | 28 | 7 → not run | | | | | 0 | - | | | |
 
   | economy | rows | accepted | pending | quarantined | minutes | model calls now (0 lost everywhere) |
@@ -228,18 +228,24 @@ Priority order. `[ ]` not started · `[~]` in progress · `[x]` done (move to §
   | MY | 205 → 332 | 28 → 37 | 110 → 154 | 67 → 141 | 33.4 → 16.1 | 1,571 |
   | IN | 57 → 399 | 7 → 39 | 42 → 300 | 8 → 60 | 18.1 → 56.3 | 3,732 |
   | AU | 154 → 197 | 16 → 7 | 119 → 153 | 19 → 37 | 36.2 → 26.9 | 1,683 |
-  | **six** | **978 → 1,504** | **245 → 236** | **572 → 960** | **161 → 308** | **144 → 134** | **9,774** |
+  | TH | 143 → 178 | 97 → 99 | 15 → 65 | 31 → 14 | 8.6 → 13.7 | 913 |
+  | **seven** | **1,121 → 1,682** | **342 → 335** | **587 → 1,025** | **192 → 322** | **153 → 148** | **10,687** |
 
-  Not run: **SG** SSO throttled us at 18:04, before any model call (an adapter bug re-requested
-  its index; fixed in d9dd852). **TH** stopped at 23:02 for memory (fixed 2026-12-23, below), before any
-  model call. **RU** `pravo.gov.ru` timed out; one attempt.
-  - **Better:** discovery (not discovered 121 → 100, mostly ID and IN); IN is 7 of the 13 net
-    hits; no false absence on the 32 economy×indicator pairs where the key has only measures
-    (September: 2). "Check the quote" on ACCEPTED rows: exact 225 of 237 → 232 of 233.
-  - **Not better:** wrong indicator 23 → 29. Indonesia finds 16 more items and nets +1 (7 gained,
-    6 lost). Malaysia's "not discovered" rose 3 → 8. 49 of 71 absence items still missed; 16
-    of the 18 cited absences point at another provision than the key's. The reviewer's load grew faster
-    than the hits: submitted rows 817 → 1,196 (+46%) for +25% hits.
+  Not run: **SG** SSO throttled us at 18:04 (an adapter bug re-requested its index; fixed in
+  d9dd852). The one retry at 04:00 got the index and the PDPA, then a challenge page for the other
+  28 Acts: 150 provisions against 4,686. Set aside as invalid, NOT scored as 11 → 3. **RU** `pravo.gov.ru` timed out; one attempt.
+  **TH** first stopped at 23:02 for memory (fixed 2026-12-23, below); the row is its first
+  completed run, 01:35. A second one at 02:05 gives 11 hits, an IN repeat at 02:42 again 11, but
+  both reused many cached verdicts, so they are not independent repeats.
+  - **Better:** discovery (not discovered 153 → 130, mostly ID and IN); IN alone is 7 of the net 8
+    hits. "Check the quote" on ACCEPTED rows, six economies without TH: exact 225 of 237 → 232 of 233.
+  - **Worse: Thailand, 15 → 10.** All 6 lost items are in laws the run read, so this is selection or
+    grading, not discovery. Two false absences there (P6-I1, P7-I4).
+  - **Not better:** wrong indicator 24 → 33; false absences 2 → 2 of 38 economy×indicator pairs
+    where the key has only measures (IN's two are gone, TH's two are new). Indonesia finds 16 more items and nets +1 (7 gained,
+    6 lost). Malaysia's "not discovered" rose 3 → 8. 56 of 80 absence items still missed; 16
+    of the 19 cited absences point at another provision than the key's. The reviewer's load grew faster
+    than the hits: submitted rows 929 → 1,360 (+46%) for +12% hits.
   - **What these numbers cannot say:** the grader changed too (September: deepseek-v4-flash with
     a different second-pass model; now Qwen4-35B-A3B on `ml` checking itself, cross-model
     rejection panel off), so the gain is NOT attributable to discovery alone. One run each of a
@@ -264,6 +270,13 @@ Priority order. `[ ]` not started · `[~]` in progress · `[x]` done (move to §
   Thailand run peaks at **4.8 GB**. CER against the text layer on three Thai pages: 7.7 / 14.7 / 1.5% at 960,
   15.6 / 20.1 / 30.9% at 1280; the bundled English scan 0.0% at both. Thai OCR stays above
   the 5% bar on two of those three pages.
+- **DEFECT, open: a bot-challenge page is stored as the law's text.** *What:* SSO's challenge is
+  HTTP 202 with ~2.4 KB of HTML; the fetch layer (`fetch.py`) accepts it as a body and caches it for
+  24 h (`portal.looks_like_a_challenge` guards only the listing requests). Seen 2026-12-23 on 28 of
+  29 Singapore Acts; those files were moved out of the cache. *Consequence:* a run on 1 of 29 laws
+  ends normally with 50 rows, 7 auto-accepted, and says Singapore has no cybersecurity law.
+  *Proposed:* apply the same challenge test in `fetch_to_cache`, store nothing, count the document
+  as not fetched, and stop asking the host after a few in a row.
 - **DEFECT, open: a search that reached nothing is reported as a finding.** *What:* RU fetched 0
   documents, yet the run wrote nine "No provision found" rows saying the pipeline "searched the
   official portal … found no active provision", all auto-accepted. *Consequence:* a portal

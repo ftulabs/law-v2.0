@@ -156,7 +156,7 @@ def install_guard():
 
 
 # ─────────────────────────── sites that refuse us ───────────────────────────
-_REFUSAL = re.compile(r"\] (?:403|429|202) len|HTTP (?:403|429)\b|'(?:403|429) |BOT CHALLENGE")
+_REFUSAL = re.compile(r"\] (?:403|429|202) len|HTTP (?:403|429)\b|\(status (?:403|429|202)\)|'(?:403|429) |BOT CHALLENGE")
 
 
 def skip_hosts(hosts, log) -> None:
