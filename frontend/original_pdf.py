@@ -27,6 +27,7 @@ import subprocess
 import sys
 import tempfile
 import unicodedata
+from collections import Counter
 from pathlib import Path
 from typing import Callable
 
@@ -36,9 +37,10 @@ else:                                           # run as the worker script
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     sys.path.insert(1, str(Path(__file__).resolve().parents[1]))     # quote_locator needs `backend`
     import quote_locator as ql                  # type: ignore[no-redef]
+from backend.pipeline.thai_text import gazette_heading          # noqa: E402
 
 VERSION = 1                    # raise when drawing changes: pictures kept on disk are ignored
-LOCATE_VERSION = 3             # the same for locating: answers about a quote are worked out again
+LOCATE_VERSION = 4             # the same for locating: answers about a quote are worked out again
 VIEW_WIDTH = 1100              # pixels: readable at twice the pane's text size, ~100-200 KB
 OCR_DPI = 300                  # the resolution the pipeline's own reader uses
 SEED = 16                      # letters that must agree before the quote is taken up again
@@ -61,7 +63,20 @@ def _tight(s: str) -> str:
 
 
 def _line_key(line: str) -> str:
-    return "".join(c for c in ql.normalise(line)[0] if not c.isnumeric())
+    return "".join(c for c in _letters(line)[0] if not c.isnumeric())
+
+
+def _letters(text: str) -> tuple[str, list[int]]:
+    """`ql.normalise` without combining marks. A Thai PDF can hold its tone and vowel marks out of
+    place ("หนา ๗ ้ ่" for หน้า ๗); the letters are in order all the same."""
+    kept, idx = ql.normalise(text)
+    at = [k for k, c in enumerate(kept) if unicodedata.category(c)[0] != "M"]
+    return "".join(kept[k] for k in at), [idx[k] for k in at]
+
+
+def _marks(text: str) -> Counter:
+    """How often each mark stands in `text`. Without the ring of ำ, which many files lose."""
+    return Counter(c for c in ql.normalise(text)[0] if unicodedata.category(c)[0] == "M" and c != "\u0e4d")
 
 
 # "[40/2020]", "[27/2015; S 73/2021]": the amendment notes Singapore prints beside each subsection.
@@ -70,6 +85,7 @@ _NOTE = re.compile(r"^[\[(]?\s*(?:S\s*)?\d+/\d{4}(?:\s*[;,]\s*(?:S\s*)?\d+/\d{4}
 _RUNNING = re.compile(r"^(?:Sections?|Articles?|Parts?|Divisions?|Chapters?|Schedules?)\s+[\w.-]{1,8}$"
                       r"|[—–-]\s*continued$", re.I)
 _EDGE_LINES = 8
+_HAS_MARKS = re.compile(r"[\u0e31-\u0e4e\u0eb1-\u0ecd]")      # Thai, Lao
 
 
 def _edges(page_text: str) -> set[str]:
@@ -98,7 +114,7 @@ def _law_lines(gap: str, page: int, n: int, text: Callable[[int], str]) -> list[
     not a page number, not a header or footer repeated on the pages around it, not an amendment
     note. A line that repeats in the BODY of the law is kept: it is law, however often it occurs."""
     lines = [ln.strip() for ln in gap.splitlines() if _line_key(ln) or _NOTE.match(ln.strip())]
-    lines = [ln for ln in lines if not _NOTE.match(ln)]
+    lines = [ln for ln in lines if not _NOTE.match(ln) and not gazette_heading(ln)]
     if not lines:
         return []
     own = _edges(text(page))
@@ -181,6 +197,23 @@ def _by_lines(quote: str, text: str) -> ql.QuoteMatch | None:
 
 
 def locate_pages(quote: str, n: int, text: Callable[[int], str], hint: int | None = None) -> dict:
+    """`_locate`, and for a script with combining marks a second reading by letters alone. The same
+    letters in the same order with the same marks are the same words; a file that lost or changed
+    a mark is said to differ, but the place is then still the right one."""
+    got = _locate(quote, n, text, hint)
+    if got["status"] in ("exact", "normalised") or got["left_out"] or not _HAS_MARKS.search(quote or ""):
+        return got
+    by_letters = _locate(quote, n, text, hint, _letters)
+    if by_letters["status"] != "normalised" or by_letters["left_out"]:
+        return by_letters if by_letters["left_out"] else got
+    said = "\n".join(text(p)[s:e] for p, s, e in by_letters["pieces"])
+    if _marks(said) != _marks(quote):
+        by_letters.update(status="approximate", score=0.99)
+    return by_letters
+
+
+def _locate(quote: str, n: int, text: Callable[[int], str], hint: int | None,
+            norm: Callable = ql.normalise) -> dict:
     """Where `quote` sits in a document of `n` pages; `text(i)` is page i's text (0-based).
 
     `hint` is the page the extracted text places it on: looked at first, which both saves reading
@@ -191,7 +224,7 @@ def locate_pages(quote: str, n: int, text: Callable[[int], str], hint: int | Non
     dropped, is not inside them. `left_out` lists dropped lines of the law; with any, the status
     is "approximate" even though every word of the quote is there.
     """
-    ns = ql.normalise(quote or "")[0]
+    ns = norm(quote or "")[0]
     miss = {"status": "not_found", "score": 0.0, "pieces": [], "left_out": []}
     if not ns or not n:
         return miss
@@ -205,7 +238,7 @@ def locate_pages(quote: str, n: int, text: Callable[[int], str], hint: int | Non
     for win in windows:
         parts, index = [], []                       # letters of the window; where each came from
         for p in win:
-            nt, idx = ql.normalise(text(p))
+            nt, idx = norm(text(p))
             parts.append(nt)
             index.append((p, idx))
         joined = "".join(parts)
@@ -266,8 +299,12 @@ def locate_pages(quote: str, n: int, text: Callable[[int], str], hint: int | Non
                            "pieces": got, "left_out": left}
             break
         said, tight = "".join(_tight(text(p)[s:e]) for p, s, e in got), _tight(quote)
-        status = "exact" if said == tight else "normalised"
-        if status == "normalised":     # opening and closing marks are not letters: look beside
+        if norm is not ql.normalise:          # a mark after the last letter belongs to it
+            for q in got:
+                while q[2] < len(text(q[0])) and unicodedata.category(text(q[0])[q[2]])[0] == "M":
+                    q[2] += 1
+        status = "exact" if said == tight and norm is ql.normalise else "normalised"
+        if status == "normalised" and norm is ql.normalise:     # opening and closing marks are not letters: look beside
             (p0, s0, _e0), (p1, s1, e1) = got[0], got[-1]
             for before in range(0, 4):
                 for after in range(0, 4):
@@ -278,6 +315,8 @@ def locate_pages(quote: str, n: int, text: Callable[[int], str], hint: int | Non
         return {"status": status, "score": 1.0, "pieces": got, "left_out": []}
     if dropped:
         return dropped
+    if norm is not ql.normalise:
+        return miss
 
     best = 0.0                 # words differ: the closest passage
     for win in windows:

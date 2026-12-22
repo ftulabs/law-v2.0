@@ -458,3 +458,22 @@ def test_an_entry_page_gets_no_mark_and_says_what_it_shows():
            source_url="https://indiacode.gov.in/handle/123456789/1")
     url, said = original.official_link(m)
     assert url == m.source_url and "not its text" in said
+
+
+# ── Thai: marks out of place ────────────────────────────────────────────────────────────────
+TH_PAGES = ["หน้า ๑๐\nเล่ม ๑๓๘ ตอนพิเศษ ๒๐๘ ง ราชกิจจานุเบกษา ๖ กันยายน ๒๕๖๔\nข้อ ๔ ให้หน่วยงานของรัฐจัดทําแนวปฏบิัติ",
+            "หนา ๑๑ ้\nเลม ๑๓๘ ตอนพิเศษ ๒๐๘ ง ราชกิจจานุเบกษา ๖ กันยายน ๒๕๖๔\n่\nและแจ้งต่อสํานักงานภายในหนึ่งปี"]
+TH_QUOTE = "ข้อ ๔ ให้หน่วยงานของรัฐจัดทำแนวปฏิบัติ\nและแจ้งต่อสำนักงานภายในหนึ่งปี"
+
+
+def test_a_thai_mark_out_of_place_is_still_the_same_words():
+    got = original_pdf.locate_pages(TH_QUOTE, 2, TH_PAGES.__getitem__)
+    assert got["status"] == "normalised" and got["left_out"] == [] and {p[0] for p in got["pieces"]} == {0, 1}
+
+
+def test_a_different_thai_mark_is_said_to_differ():
+    # ไม่ (not) and ไม้ (wood) have the same letters
+    page = ["ข้อ ๕ ผู้ให้บริการไม้ต้องแจ้งต่อสำนักงานคณะกรรมการ"]
+    got = original_pdf.locate_pages("ข้อ ๕ ผู้ให้บริการไม่ต้องแจ้งต่อสำนักงานคณะกรรมการ", 1, page.__getitem__)
+    assert got["status"] == "approximate" and got["pieces"]
+

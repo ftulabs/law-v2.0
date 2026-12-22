@@ -22,8 +22,19 @@ RINGLESS_AA = re.compile(r"(?<=[\u0e01-\u0e2e])([\u0e48-\u0e4b]?)[ \u00a0]\u0e32
 _MARK = re.compile(r"[\u0e31\u0e34-\u0e3a\u0e47-\u0e4e\uf701-\uf70e\uf710-\uf71a]")
 
 # The gazette's own page heading: "หน้า ๔๐" / "เล่ม ๑๔๐ ตอนพิเศษ ๑๐๗ ง ราชกิจจานุเบกษา ๙ พฤษภาคม ๒๕๖๖"
-_GAZETTE_PAGE = re.compile(r"^\s*หน้า\s*[๐-๙\d]+\s*$")
-_GAZETTE_ISSUE = re.compile(r"^\s*เล่ม\s*[๐-๙\d]+\s+ตอน.{1,40}?ราชกิจจาน\S{0,2}เบกษา\s+[๐-๙\d]{1,2}\s+\S+\s+[๐-๙\d]{4}\s*$")
+# Compared without marks: a text layer can hold them anywhere in the line ("หนา ๗ ้ ่").
+_GAZETTE_PAGE = re.compile(r"^\s*หนา\s*[๐-๙\d]+\s*$")
+_GAZETTE_ISSUE = re.compile(r"^\s*เลม\s*[๐-๙\d]+\s+ตอน.{1,40}?ราชก\s?จจาน\s?เบกษา\s+[๐-๙\d]{1,2}\s+\S+\s+[๐-๙\d]{4}\s*$")
+
+
+def without_marks(text: str) -> str:
+    return _MARK.sub("", text)
+
+
+def gazette_heading(line: str) -> str:
+    """"page", "issue" or "": which line of the gazette's page heading this is."""
+    bare = without_marks(line)
+    return "issue" if _GAZETTE_ISSUE.match(bare) else "page" if _GAZETTE_PAGE.match(bare) else ""
 
 
 def is_thai(text: str) -> bool:
@@ -41,12 +52,12 @@ def strip_gazette_heading(page: str) -> str:
     for i, ln in enumerate(lines):
         if not ln.strip():
             continue
-        if _GAZETTE_ISSUE.match(ln) or _GAZETTE_PAGE.match(ln):
+        if gazette_heading(ln):
             drop.add(i)
         seen += 1
         if seen == 3:
             break
-    if not any(_GAZETTE_ISSUE.match(lines[i]) for i in drop):
+    if not any(gazette_heading(lines[i]) == "issue" for i in drop):
         return page
     return "\n".join(ln for i, ln in enumerate(lines) if i not in drop)
 

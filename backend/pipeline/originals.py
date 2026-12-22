@@ -165,7 +165,6 @@ _HANDLE = re.compile(r"/handle/([\w./-]+)$")
 def _india(url: str, text: str, tools: dict, log: Log):
     """A section's handle → its Act's item (same act_id, collection ACT) → the Act's PDF."""
     from . import adapter_india as ind                            # noqa: PLC0415
-    from .adapter_regulator_listing import _bitstream_pdf         # noqa: PLC0415
     hit = _HANDLE.search(url)
     if not hit or not _allowed(ind.API + "/core/items", log):
         return None
@@ -180,22 +179,36 @@ def _india(url: str, text: str, tools: dict, log: Log):
     act = ind._md(item, "dc.identifier.act_id")
     if not act:
         return None
-    acts = tools.setdefault("acts", {})
-    if act not in acts:
-        acts[act] = None
+    # An Act has a PDF in English and often one in Hindi; the one that says what the text says.
+    pdfs, todo = tools.setdefault("acts", {}).setdefault(act, ([], [None]))
+    if todo == [None]:
         _, found = ind._objects(ask("/discover/search/objects", dsoType="item", size=5, query=(
             f'dc.identifier.act_id:"{act}" AND dc.identifier.collection:ACT')))
-        found = [x for x in found if ind._md(x, "dc.identifier.collection") == "ACT"]
-        href = _bitstream_pdf(tools["client"], found[0]) if found else None
-        if href:
-            time.sleep(settings.crawl_delay_seconds)
-            r = get(href, timeout=180)
-            if r.status_code == 200 and b"%PDF-" in r.content[:1024]:
-                acts[act] = (r.content, href, pdf_text(r.content))
-    if not acts[act]:
-        return None
-    body, href, words = acts[act]
-    return body, "application/pdf", href, "act_pdf", agreement(text, words)
+        todo[:] = [href for x in found if ind._md(x, "dc.identifier.collection") == "ACT"
+                   for href in _act_pdfs(ask, x)][:4]
+    best = max(((agreement(text, w), b, h) for b, h, w in pdfs), default=(0.0, None, ""))
+    while best[0] < AGREE and todo:
+        href = todo.pop(0)
+        time.sleep(settings.crawl_delay_seconds)
+        r = get(href, timeout=180)
+        if r.status_code == 200 and b"%PDF-" in r.content[:1024]:
+            pdfs.append((r.content, href, pdf_text(r.content)))
+            best = max(best, (agreement(text, pdfs[-1][2]), r.content, href))
+    score, body, href = best
+    return (body, "application/pdf", href, "act_pdf", score) if body else None
+
+
+def _act_pdfs(ask, item: dict) -> list[str]:
+    """Addresses of the PDFs in the item's ORIGINAL bundle, English-looking names first."""
+    got = []
+    for bu in (ask(f"/core/items/{item.get('uuid') or item.get('id')}/bundles")
+               .get("_embedded") or {}).get("bundles") or []:
+        if bu.get("name") == "ORIGINAL":
+            for x in (ask(f"/core/bundles/{bu['uuid']}/bitstreams").get("_embedded") or {}).get("bitstreams") or []:
+                name = str(x.get("name", "")).lower()
+                if name.endswith(".pdf"):
+                    got.append((name.startswith("h") or "hindi" in name, x["_links"]["content"]["href"]))
+    return [href for _, href in sorted(got)]
 
 
 PORTALS = {"legalinfo.mn": _mongolia, "www.law.go.th": _thailand, "indiacode.gov.in": _india}
