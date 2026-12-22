@@ -399,6 +399,12 @@ class Settings(BaseSettings):
     # When the document budget cuts, every indicator that found anything keeps at least this
     # many of its best documents (a document serving several indicators counts once). 0 = off.
     discovery_indicator_floor: int = 2
+    # A lane with `adds_docs:` (China's gazette, the regulator listings) fills only ITS OWN
+    # slots, and the base budget is cut among the other lanes, instead of one score cut over
+    # every lane. False = the shared cut. Inert with DISCOVERY_PER_INDICATOR=false.
+    discovery_lane_quotas: bool = True
+    # Slots such a lane could not fill go to the base budget. False = they stay unused.
+    discovery_lane_quota_spill: bool = False
     # ── regulator-listing lanes (backend/pipeline/adapter_regulator_listing.py) ──
     # One switch for the whole family: `regulator_listing` (a regulator's own publication
     # listing, screened by full text) and `in_subordinate` (Rules/Regulations India Code files

@@ -318,6 +318,93 @@ def cap_with_floor(items: Sequence[T], budget: int, indicator_order: Sequence[st
     return [it for k in order if k in chosen for it in units[k]]
 
 
+# ─────────────────────────── per-lane quotas ───────────────────────────
+#: The one group every lane without `adds_docs:` belongs to. They share the base budget, on
+#: scores that were built to be compared with each other.
+BASE_LANE = "base"
+
+
+def split_budget(total: int, base: int, adds: dict[str, int]) -> tuple[int, dict[str, int]]:
+    """Divide `total` document slots between the base budget and each supplementary lane.
+
+    At the deployed budget (`total == base + sum(adds)`) every group gets exactly what the
+    configuration gives it. An explicit smaller total is divided in the SAME proportions and an
+    explicit larger one leaves each lane at its `adds_docs` and gives the rest to the base, so a
+    caller that passes `max_docs` still gets exactly that many slots.
+
+    Slots are handed out one at a time (Sainte-Laguë: next slot to the group with the largest
+    quota / (2 x slots held + 1)), because that is monotonic: a larger total never takes a slot
+    away from any group. Rounding each share on its own does not have that property.
+    """
+    adds = {k: int(n) for k, n in adds.items() if int(n) > 0}
+    held = {k: 0 for k in adds}
+    n_base = 0
+    for _ in range(max(0, int(total))):
+        best, best_q = None, base / (2 * n_base + 1)
+        for k, quota in adds.items():
+            if held[k] >= quota:
+                continue
+            q = quota / (2 * held[k] + 1)
+            if q > best_q:
+                best, best_q = k, q
+        if best is None:
+            n_base += 1
+        else:
+            held[best] += 1
+    return n_base, held
+
+
+def cap_by_lane(items: Sequence[T], base_budget: int, quotas: dict[str, int],
+                scores_of: Callable[[T], dict[str, float]],
+                base_cut: Callable[[list[T], int], list[T]], *,
+                unit_of: Callable[[T], str] | None = None, spill: bool = False
+                ) -> tuple[list[T], dict[str, int]]:
+    """The final cut with each supplementary lane confined to its own slots.
+
+    `scores_of(item)` maps every lane that found the item to the score THAT lane gave it
+    (`BASE_LANE` for the lanes sharing the base budget). Scores are compared only inside a
+    group: a full-text screen and a title match are on different scales, and one shared sort let
+    whichever scale ran higher take the whole budget.
+
+      1. BASE. Items a base lane found, by base score, cut by `base_cut(items, base_budget)`.
+      2. LANES, in configuration order. Each fills its own slots with its best items not kept
+         yet — so a law the base already kept costs the lane nothing, and a law the base cut
+         can still enter on the lane's slots.
+      3. Slots a lane cannot fill stay empty, unless `spill` hands them to the base cut.
+
+    Units are documents, or laws with `unit_of`. Returns (kept items in input order, units kept
+    per group). `items` must be sorted best-first; ties keep that order."""
+    key = unit_of or (lambda d: str(id(d)))
+    found = [(it, scores_of(it) or {BASE_LANE: 0.0}) for it in items]
+
+    def _of(lane: str) -> list[T]:
+        rows = [(s[lane], it) for it, s in found if lane in s]
+        rows.sort(key=lambda r: -r[0])
+        return [it for _, it in rows]
+
+    base_items = _of(BASE_LANE)
+    kept = base_cut(base_items, base_budget)
+    units = {key(d) for d in kept}
+    used = {BASE_LANE: len(units)}
+    empty = 0
+    for lane, quota in quotas.items():
+        new: set[str] = set()
+        for it in _of(lane):
+            k = key(it)
+            if k in units:
+                continue
+            if len(new) >= quota:
+                break
+            new.add(k)
+            units.add(k)
+        used[lane] = len(new)
+        empty += quota - len(new)
+    if spill and empty:
+        units |= {key(d) for d in base_cut(base_items, base_budget + empty)}
+        used[BASE_LANE] = len(units) - sum(n for k, n in used.items() if k != BASE_LANE)
+    return [it for it in items if key(it) in units], used
+
+
 def floor_rescue(items: Sequence[T], indicator_order: Sequence[str], *,
                  floor: int | None = None,
                  indicators_of: Callable[[T], Iterable[str]] = lambda d: d.found_by_indicators

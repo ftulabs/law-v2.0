@@ -491,9 +491,22 @@ def _drop_unscoreable(docs: list[DiscoveredDoc], log,
 _CJK_GAP_RE = re.compile(r"\s+(?=[\u3400-\u9fff])|(?<=[\u3400-\u9fff])\s+")
 
 
+def _merge_lane_scores(table: dict[str, dict[str, float]], url: str,
+                       scores: dict[str, float] | None) -> None:
+    """Record in `table[url]` the best score each lane in `scores` gave this document."""
+    mine = table.setdefault(url, {})
+    for lane, s in (scores or {}).items():
+        mine[lane] = max(s, mine.get(lane, s))
+
+
 def _dedup_by_law_title(docs: list[DiscoveredDoc],
-                        per_indicator: bool = False) -> list[DiscoveredDoc]:
+                        per_indicator: bool = False,
+                        lane_scores: dict[str, dict[str, float]] | None = None
+                        ) -> list[DiscoveredDoc]:
     """Collapse multiple versions/compilations of the same law into the best one.
+
+    `lane_scores` (source_url -> {lane: score}, updated in place): the kept copy also inherits
+    which lanes found the group and what each scored it, for the per-lane cut.
 
     `per_indicator` (on only when the run's per-indicator switch is, so OFF is the legacy
     path): the merged law is ONE record of everything every lane learned about it — the key
@@ -539,6 +552,9 @@ def _dedup_by_law_title(docs: list[DiscoveredDoc],
         merge_attribution(best, *g)
         if per_indicator and len(g) > 1:
             best.relevance_score = max(d.relevance_score for d in g)
+        if lane_scores is not None:
+            for d in g:
+                _merge_lane_scores(lane_scores, best.source_url, lane_scores.get(d.source_url))
         out.append(best)
     return out
 
@@ -1684,13 +1700,14 @@ def discover_live(economy: Economy, pillar: int | None = None,
     # territory sentence, the panel's sectoral answers among them, and inside the shared 22 the
     # last of them (地图管理条例, one localisation clause) was cut. Only the DEFAULT budget grows;
     # a caller that passes `max_docs` gets exactly that.
+    # A regulator-listing lane switched off (DISCOVERY_REGULATOR_LANES=false) brings no
+    # slots either, so the ablation's OFF run has exactly the statute-only budget.
+    _reg_off = (not settings.discovery_regulator_lanes)
+    adds = {f"{n}:{s.get('name') or s.get('adapter')}": int(s.get("adds_docs") or 0)
+            for n, s in enumerate(sources) if int(s.get("adds_docs") or 0) > 0
+            and not (_reg_off and s.get("adapter") in ("regulator_listing", "in_subordinate"))}
     if not explicit_budget:
-        # A regulator-listing lane switched off (DISCOVERY_REGULATOR_LANES=false) brings no
-        # slots either, so the ablation's OFF run has exactly the statute-only budget.
-        _reg_off = (not settings.discovery_regulator_lanes)
-        max_docs += sum(int(s.get("adds_docs") or 0) for s in sources
-                        if not (_reg_off and s.get("adapter") in ("regulator_listing",
-                                                                   "in_subordinate")))
+        max_docs += sum(adds.values())
 
     by_url: dict[str, DiscoveredDoc] = {}
     unscoreable: dict[str, int] = {}               # dropped before the budget break, per bucket
@@ -1701,6 +1718,18 @@ def discover_live(economy: Economy, pillar: int | None = None,
     per_ind = any(PI.active_for(s) for s in sources)
     ind_order = [i.indicator_id for i in indicators]
     terms_fired: dict[str, int] = {i: 0 for i in ind_order}
+    # PER-LANE QUOTAS (`DISCOVERY_LANE_QUOTAS`; off with the per-indicator switch, so OFF stays
+    # legacy). Raising the total by `adds_docs` never reserved those slots for the lane: the cut
+    # was one sort over scores from different scales. Measured 2026-12-19 on China pillar 7, the
+    # gazette's screened rows (0.90) took the slots of statutes cac.gov.cn had found (0.75).
+    # With no base lane configured there is nobody to protect: the lanes share the whole budget.
+    has_base = any(int(s.get("adds_docs") or 0) <= 0 for s in sources)
+    lane_quotas = (PI.enabled() and settings.discovery_lane_quotas and bool(adds) and has_base)
+    lane_scores: dict[str, dict[str, float]] = {}      # url -> {lane: that lane's own score}
+
+    def _found_by_lane(lane: str, d: DiscoveredDoc) -> None:
+        _merge_lane_scores(lane_scores, d.source_url,
+                           {lane if lane in adds else PI.BASE_LANE: float(d.relevance_score or 0)})
 
     def _fired(terms) -> None:
         for i, n in PI.describe(terms, indicators).items():
@@ -1740,6 +1769,7 @@ def discover_live(economy: Economy, pillar: int | None = None,
                 # register ids the OData API confirms as in-force (repealed evidence is penalised)
                 found = [d for d in found if _au_verify_in_force(d)]
             for d in found:
+                _found_by_lane(PI.BASE_LANE, d)
                 prev = by_url.setdefault(d.source_url, d)
                 PI.merge_attribution(prev, d)
 
@@ -1773,6 +1803,8 @@ def discover_live(economy: Economy, pillar: int | None = None,
             # regulator_listing + in_subordinate (regulators' own publication listings).
             from . import adapter_regulator_listing  # noqa: F401
             for src in api_sources:
+                lane_id = next((k for k in adds if sources[int(k.split(":", 1)[0])] is src),
+                               PI.BASE_LANE)
                 log(f"[discovery] portal lane: {src.get('name', '?')} "
                     f"(adapter {src.get('adapter')})")
                 searcher = (_ADAPTERS.get(src.get("adapter"))
@@ -1869,6 +1901,7 @@ def discover_live(economy: Economy, pillar: int | None = None,
                 for bucket in buckets:
                     bucket.sort(key=lambda d: d.relevance_score, reverse=True)
                 def _admit(d: DiscoveredDoc) -> None:
+                    _found_by_lane(lane_id, d)
                     prev = by_url.get(d.source_url)
                     if prev is None or d.relevance_score > prev.relevance_score:
                         by_url[d.source_url] = d
@@ -1910,7 +1943,7 @@ def discover_live(economy: Economy, pillar: int | None = None,
     docs = list(by_url.values())
     # Collapse multiple URL variants / year-compilations of the same law into one,
     # preferring the most current/consolidated/in-force version.
-    docs = _dedup_by_law_title(docs, per_indicator=per_ind)
+    docs = _dedup_by_law_title(docs, per_indicator=per_ind, lane_scores=lane_scores)
     # For MY: prefer English-language documents over Bahasa Malaysia equivalents.
     if economy.value == "MY":
         docs = _prefer_english_my(docs)
@@ -1936,6 +1969,21 @@ def discover_live(economy: Economy, pillar: int | None = None,
     docs.sort(key=lambda d: d.relevance_score, reverse=True)
     if economy.value == "MY":
         kept = _cap_with_my_companions(docs, max_docs, section_unit, log=log)
+    elif lane_quotas:
+        base_budget, quotas = PI.split_budget(max_docs, settings.discovery_max_docs, adds)
+        unit = _budget_key if section_unit else None
+
+        def _base_cut(rows: list[DiscoveredDoc], budget: int) -> list[DiscoveredDoc]:
+            return (PI.cap_with_floor(rows, budget, ind_order, unit_of=unit) if per_ind
+                    else _cap(rows, budget, section_unit))
+
+        kept, used = PI.cap_by_lane(docs, base_budget, quotas,
+                                    lambda d: lane_scores.get(d.source_url) or {},
+                                    _base_cut, unit_of=unit,
+                                    spill=settings.discovery_lane_quota_spill)
+        log(f"{PI.PREFIX} {economy.value} slots used per lane: base "
+            f"{used[PI.BASE_LANE]}/{base_budget}; "
+            + "; ".join(f"{k.split(':', 1)[1][:40]} {used[k]}/{n}" for k, n in quotas.items()))
     elif per_ind:
         # Every indicator that found anything keeps its best `discovery_indicator_floor`
         # documents (laws, on a section-unit portal); the rest of the budget by score.

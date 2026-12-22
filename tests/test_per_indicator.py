@@ -459,3 +459,99 @@ def test_early_cut_is_per_lane_so_a_later_lane_is_not_starved(switch, monkeypatc
     switch(False)
     off = discovery.discover_live(Economy.CN, pillar=6, max_docs=2, log=lambda *_: None)
     assert [d.doc_id for d in off] == ["d100", "d0"]       # legacy: later lane got ONE row in
+
+
+# ───────────── per-lane quotas (2026-12-22) ─────────────
+def test_split_budget_is_exact_at_the_deployed_total_and_never_takes_a_slot_back():
+    split = per_indicator.split_budget
+    adds = {"x": 30, "y": 8, "off": 0}
+    assert split(22 + 38, 22, adds) == (22, {"x": 30, "y": 8})
+    prev = (0, {"x": 0, "y": 0})
+    for total in range(1, 140):
+        base, held = split(total, 22, adds)
+        assert base + sum(held.values()) == total
+        assert base >= prev[0] and all(held[k] >= prev[1][k] for k in held)
+        prev = (base, held)
+    assert prev[1] == {"x": 30, "y": 8}          # a lane never gets more than its adds_docs
+
+
+def _two_lanes(monkeypatch, n_base=12, n_lane=6, adds=3, shared=()):
+    """A base lane scoring 0.7 downwards and a screened lane whose every row scores 0.9."""
+    from backend.pipeline import portal
+    base = [_doc(i, score=0.70 - i / 100, title=f"base law {i}") for i in range(n_base)]
+    lane = [_doc(100 + i, score=0.90, title=f"screened rule {i}") for i in range(n_lane)]
+    lane += [_doc(200 + i, score=0.90, title=f"base law {i}") for i in shared]
+
+    def _stub(rows):
+        return lambda *a, **k: [d.model_copy(deep=True) for d in rows]
+
+    portal.register("stub_base", _stub(base), enumerates_portal=True)
+    portal.register("stub_lane", _stub(lane), enumerates_portal=True)
+    srcs = [{"economy": "CN", "name": "base", "adapter": "stub_base",
+             "queries_by_indicator": {"P6-I1": ["x"]}},
+            {"economy": "CN", "name": "lane", "adapter": "stub_lane", "adds_docs": adds}]
+    monkeypatch.setattr(discovery, "load_sources", lambda: srcs)
+    monkeypatch.setattr(settings, "discovery_max_docs", 5)
+    monkeypatch.setattr(settings, "discovery_indicator_floor", 0)
+
+
+def _run(max_docs=None):
+    docs = discovery.discover_live(Economy.CN, pillar=6, max_docs=max_docs, log=lambda *_: None)
+    names = {d.title for d in docs}
+    return names, sum(n.startswith("base") for n in names), len(names)
+
+
+def test_a_supplementary_lane_fills_only_its_own_slots(switch, monkeypatch):
+    _two_lanes(monkeypatch)
+    switch(True)
+    assert _run()[1:] == (5, 8)                  # 5 base + 3 lane, although all 6 lane rows win
+    monkeypatch.setattr(settings, "discovery_lane_quotas", False)
+    assert _run()[1:] == (2, 8)                  # the shared cut: the lane took base slots
+    monkeypatch.setattr(settings, "discovery_lane_quotas", True)
+    switch(False)
+    assert _run()[1:] == (2, 8)                  # per-indicator off = legacy, whatever the switch
+
+
+def test_kept_sets_are_nested_as_the_budget_grows(switch, monkeypatch):
+    _two_lanes(monkeypatch)
+    switch(True)
+    prev: set = set()
+    for budget in range(1, 16):
+        names, _, n = _run(budget)
+        assert n == min(budget, 15) and prev <= names
+        prev = names
+
+
+def test_unused_lane_slots_stay_empty_unless_spill_is_on(switch, monkeypatch):
+    _two_lanes(monkeypatch, n_lane=1)
+    switch(True)
+    assert _run()[1:] == (5, 6)
+    monkeypatch.setattr(settings, "discovery_lane_quota_spill", True)
+    assert _run()[1:] == (7, 8)
+
+
+def test_a_law_both_lanes_find_costs_one_slot_and_can_enter_by_either(switch, monkeypatch):
+    """Law 0 leads the base cut, so the lane's slots go to other rows; law 9 is below the base
+    cut and enters on a lane slot."""
+    _two_lanes(monkeypatch, n_lane=0, shared=(0, 9))
+    switch(True)
+    names, base, n = _run()
+    assert {"base law 0", "base law 9"} <= names and n == 6
+
+
+def test_the_floor_applies_inside_the_base_budget(switch, monkeypatch):
+    from backend.pipeline import portal
+    hi = [_doc(i, score=0.9 - i / 1000, inds=["P6-I1"], title=f"hi {i}") for i in range(6)]
+    lo = [_doc(50, score=0.05, inds=["P6-I4"], title="lo")]
+    lane = [_doc(100 + i, score=0.95, inds=["P6-I4"], title=f"lane {i}") for i in range(4)]
+    portal.register("stub_base", lambda *a, **k: [d.model_copy(deep=True) for d in hi + lo],
+                    enumerates_portal=True)
+    portal.register("stub_lane", lambda *a, **k: [d.model_copy(deep=True) for d in lane],
+                    enumerates_portal=True)
+    monkeypatch.setattr(discovery, "load_sources", lambda: [
+        {"economy": "CN", "name": "b", "adapter": "stub_base", "queries_by_indicator": {"P6-I1": ["x"]}},
+        {"economy": "CN", "name": "l", "adapter": "stub_lane", "adds_docs": 2}])
+    monkeypatch.setattr(settings, "discovery_max_docs", 3)
+    monkeypatch.setattr(settings, "discovery_indicator_floor", 1)
+    switch(True)
+    assert _run()[0] == {"hi 0", "hi 1", "lo", "lane 0", "lane 1"}
