@@ -5,7 +5,7 @@
     python -m backend.corpus.cli catalogue --economy SG --kinds Act SL
     python -m backend.corpus.cli build     --economy MY --limit 50
     python -m backend.corpus.cli resplit   --economy MY [--laws ID ...] [--dry-run]
-    python -m backend.corpus.cli select    --economy MY [--pillar 6] [--k-mult 2]
+    python -m backend.corpus.cli select    --economy MY [--pillar 6] [--k-mult 2] [--selector v1]
     python -m backend.corpus.cli stats
 """
 from __future__ import annotations
@@ -53,6 +53,8 @@ def main(argv=None) -> int:
     sel.add_argument("--k", type=int, default=None, help="override the shortlist depth")
     sel.add_argument("--k-mult", type=float, default=1.0,
                      help="scale the shipped per-economy budget (reach experiments only)")
+    sel.add_argument("--selector", choices=["v1", "v2"], default=None,
+                     help="v2 (default) ranks one copy of a text stored several times; v1 ranks all")
     sel.add_argument("--no-store", action="store_true", help="compute, do not write L4 rows")
 
     s = sub.add_parser("stats", help="what is in the corpus store")
@@ -97,10 +99,11 @@ def main(argv=None) -> int:
         else:
             ids = [i for p in (a.pillar or [6, 7]) for i in sel_mod.indicator_ids_for(p)]
         res = sel_mod.select_economy(a.economy, indicator_ids=ids, k=a.k, k_mult=a.k_mult,
-                                     store_result=not a.no_store,
+                                     store_result=not a.no_store, selector=a.selector,
                                      log=lambda m: print(m, file=sys.stderr))
         cands = res.pop("candidates")
         res["n_candidates"] = {i: len(c) for i, c in cands.items()}
+        res["aliases"] = len(res["aliases"])
         res["caches"] = sel_mod.cache_report()
         print(json.dumps(res, indent=1))
     elif a.cmd == "stats":

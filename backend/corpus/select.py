@@ -20,6 +20,12 @@ ran on. Change any of them and the next `select` writes NEW rows beside the old 
 selectors (or two parameter sets) can be compared on identical laws; re-running with nothing
 changed is a no-op lookup.
 
+Copies (v2). The store holds one document per URL, and a regulator re-publishes the Act it
+administers, so one section could take several shortlist places. `@v2` ranks one canonical copy
+per text (`collapse_duplicates`); the others are kept as aliases (`corpus_alias`, and "aliases"
+in the result), so a citation to any of the copies resolves to the ranked one (`resolve`).
+`selector="v1"`, `--selector v1` or `CORPUS_SELECTOR=v1` select without it.
+
 Incremental by construction, through the caches that already exist: after laws are added,
 BM25 is rebuilt (seconds), only the new provisions' embeddings are computed (the disk cache is
 keyed by the embedded text), and only new entrants to the cross-encoder pool are scored (that
@@ -37,6 +43,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
+import re
 import time
 from dataclasses import dataclass
 
@@ -46,7 +54,10 @@ from ..storage.engine import get_engine, metadata
 
 #: Bump when the SELECTION LOGIC changes (not when a parameter does — parameters are in the
 #: fingerprint). Rows tagged with an older version stay in the table for A/B comparison.
-SELECTOR_VERSION = "hybrid-bm25+dense+ce@v1"
+SELECTOR_V1 = "hybrid-bm25+dense+ce@v1"      # every stored provision is ranked
+SELECTOR_V2 = "hybrid-bm25+dense+ce@v2"      # one copy of each text is ranked, the rest are aliases
+SELECTORS = {"v1": SELECTOR_V1, "v2": SELECTOR_V2, SELECTOR_V1: SELECTOR_V1, SELECTOR_V2: SELECTOR_V2}
+SELECTOR_VERSION = SELECTOR_V2               # what runs unless the caller or the env says otherwise
 
 # ── L4 tables (new; created on first use, the existing tables are untouched) ──
 corpus_selection = Table(
@@ -73,6 +84,16 @@ corpus_candidate = Table(
     Column("score", Float),
 )
 
+# Copies left out of a @v2 ranking. Keyed by the corpus, not by the selection: which copies are
+# collapsed depends on the stored texts only, so every indicator and every k share these rows.
+corpus_alias = Table(
+    "corpus_alias", metadata,
+    Column("corpus_key", String, primary_key=True),
+    Column("provision_id", String, primary_key=True),   # the copy
+    Column("economy", String, index=True),
+    Column("canonical_id", String, index=True),         # the provision ranked in its place
+)
+
 
 @dataclass(frozen=True)
 class Candidate:
@@ -82,15 +103,23 @@ class Candidate:
 
 
 def init() -> None:
-    metadata.create_all(get_engine(), tables=[corpus_selection, corpus_candidate])
+    metadata.create_all(get_engine(), tables=[corpus_selection, corpus_candidate, corpus_alias])
 
 
 # ─────────────────────────── parameters ───────────────────────────
-def selector_params() -> dict:
+def resolve_selector(selector: str | None = None) -> str:
+    """Full version string for "v1" / "v2" / a full string; None → env CORPUS_SELECTOR → default."""
+    name = selector or os.environ.get("CORPUS_SELECTOR") or SELECTOR_VERSION
+    if name not in SELECTORS:
+        raise ValueError(f"unknown selector {name!r} (known: v1, v2)")
+    return SELECTORS[name]
+
+
+def selector_params(selector: str | None = None) -> dict:
     """Every setting that can change which provisions are selected. Read, never set."""
     from ..config import settings
     return {
-        "selector_version": SELECTOR_VERSION,
+        "selector_version": resolve_selector(selector),
         "hybrid_alpha": settings.hybrid_alpha,
         "retrieve_per_law_k": settings.retrieve_per_law_k,
         "dense_recall_extra": settings.dense_recall_extra,
@@ -131,6 +160,128 @@ def budget_k(economy: str, n: int, k_mult: float = 1.0) -> tuple[int, str]:
         k2 = min(n, max(1, int(round(k * k_mult))))
         return k2, f"{k_mult:g}x shipped budget ({k}) = {k2}; shipped: {why}"
     return k, why
+
+
+# ─────────────────────────── copies (v2) ───────────────────────────
+#: A shorter text ("Section 12. (Deleted by Act A1234)") says nothing about being a copy.
+MIN_COPY_CHARS = 40
+#: Two principal Acts are one instrument from this share of the shorter one's text.
+SAME_INSTRUMENT = 0.6
+_COLLECTION_RANK = {"act": 0, "regulation": 1, "code_of_practice": 2, "standard": 3,
+                    "guidance": 4, "amendment": 5}
+
+
+def normalise_text(text: str) -> str:
+    """Case, spacing, line breaks and punctuation are the PDF's; the words are the law's."""
+    return re.sub(r"[\W_]+", " ", (text or "").casefold()).strip()
+
+
+def document_facts(version_ids) -> dict[str, dict]:
+    """{version_id: {portal, collection, title, law_id, current, official}} for stored versions.
+    `official` = the portal publishes this economy's Acts (it has a catalogue of them), as
+    opposed to a regulator re-publishing the one it administers."""
+    from . import store
+    store.init()                 # provisions handed in directly may come with an empty store
+    want = set(version_ids)
+    law, ver = store.corpus_law, store.corpus_version
+    q = (select(ver.c.version_id, ver.c.law_id, ver.c.superseded_by, law.c.portal,
+                law.c.collection, law.c.title, law.c.economy)
+         .join(law, law.c.law_id == ver.c.law_id))
+
+    def _r():
+        with get_engine().connect() as c:
+            return [dict(r._mapping) for r in c.execute(q)]
+    rows = _retry_read(_r)
+    acts = {(r["economy"], r["portal"]) for r in rows if (r["collection"] or "").lower() == "act"}
+    return {r["version_id"]: {
+        "law_id": r["law_id"], "portal": r["portal"] or "", "title": r["title"] or "",
+        "collection": (r["collection"] or "").lower(), "current": r["superseded_by"] is None,
+        "official": (r["economy"], r["portal"]) in acts} for r in rows if r["version_id"] in want}
+
+
+def collapse_duplicates(provisions: list, facts: dict[str, dict]) -> tuple[list, dict[str, str]]:
+    """(the provisions to rank, {copy's provision_id: canonical provision_id}).
+
+    A copy is the same words (`normalise_text`) in ANOTHER stored document. Which one stays:
+      1. the current version before a superseded one;
+      2. the official legislation portal before a regulator's re-publication;
+      3. the principal Act before the amending Act that inserted the words;
+      4. the smaller provision_id, so the choice never depends on row order.
+
+    Two different principal Acts are never collapsed into each other, although Malaysia drafts
+    them alike (the Financial Services Act 2013 and the Islamic Financial Services Act 2013
+    share whole sections): each is law in its own right and is cited by its own name. They count
+    as one instrument only with the same title or `SAME_INSTRUMENT` of the shorter text.
+    Repeats inside one document stay too: they are different provisions."""
+    groups: dict[str, list] = {}
+    size: dict[str, int] = {}
+    for p in provisions:
+        key = normalise_text(p.verbatim_snippet)
+        size[p.doc_id] = size.get(p.doc_id, 0) + len(key)
+        if len(key) >= MIN_COPY_CHARS:
+            groups.setdefault(key, []).append(p)
+    groups = {k: v for k, v in groups.items() if len({p.doc_id for p in v}) > 1}
+    shared: dict[tuple[str, str], int] = {}
+    for key, ps in groups.items():
+        docs = sorted({p.doc_id for p in ps})
+        for i, a in enumerate(docs):
+            for b in docs[i + 1:]:
+                shared[a, b] = shared.get((a, b), 0) + len(key)
+
+    def fact(p, name, default):
+        return facts.get(p.doc_id, {}).get(name, default)
+
+    def order(p):
+        return (not fact(p, "current", True), not fact(p, "official", False),
+                _COLLECTION_RANK.get(fact(p, "collection", ""), 4), p.provision_id)
+
+    def different_acts(a, b) -> bool:
+        if fact(a, "collection", "") != "act" or fact(b, "collection", "") != "act":
+            return False
+        if fact(a, "law_id", a.doc_id) == fact(b, "law_id", b.doc_id):
+            return False
+        if normalise_text(fact(a, "title", "")) == normalise_text(fact(b, "title", "")):
+            return False
+        pair = tuple(sorted((a.doc_id, b.doc_id)))
+        return shared.get(pair, 0) < SAME_INSTRUMENT * min(size[a.doc_id], size[b.doc_id])
+
+    alias: dict[str, str] = {}
+    for ps in groups.values():
+        kept: list = []
+        for p in sorted(ps, key=order):
+            same = next((k for k in kept if k.doc_id != p.doc_id and not different_acts(k, p)), None)
+            if same is None:
+                kept.append(p)
+            else:
+                alias[p.provision_id] = same.provision_id
+    return [p for p in provisions if p.provision_id not in alias], alias
+
+
+def save_aliases(economy: str, corpus_key_: str, alias: dict[str, str]) -> None:
+    from sqlalchemy import delete
+
+    from .store import _retry_write
+    rows = [{"corpus_key": corpus_key_, "provision_id": a, "economy": economy, "canonical_id": c}
+            for a, c in sorted(alias.items())]
+
+    def _w():
+        with get_engine().begin() as c:
+            c.execute(delete(corpus_alias).where(corpus_alias.c.corpus_key == corpus_key_))
+            for i in range(0, len(rows), 500):
+                c.execute(corpus_alias.insert(), rows[i:i + 500])
+    _retry_write(_w, attempts=10)
+
+
+def resolve(provision_id: str, corpus_key_: str) -> str:
+    """The provision ranked in place of this one: itself, unless it is a copy. The key is the
+    "corpus_key" of the selection the citation is checked against."""
+    def _r():
+        with get_engine().connect() as c:
+            return c.execute(select(corpus_alias.c.canonical_id)
+                             .where(corpus_alias.c.corpus_key == corpus_key_)
+                             .where(corpus_alias.c.provision_id == provision_id)).fetchone()
+    row = _retry_read(_r)
+    return row[0] if row else provision_id
 
 
 # ─────────────────────────── the pure function ───────────────────────────
@@ -207,8 +358,9 @@ def indicator_ids_for(pillar: int | None) -> list[str]:
     return [i.indicator_id for i in get_indicators(pillar)]
 
 
-def selection_id(economy: str, indicator_id: str, k: int, pkey: str, ckey: str) -> str:
-    blob = f"{economy}|{indicator_id}|{SELECTOR_VERSION}|{pkey}|{ckey}|{k}"
+def selection_id(economy: str, indicator_id: str, k: int, pkey: str, ckey: str,
+                 selector: str | None = None) -> str:
+    blob = f"{economy}|{indicator_id}|{resolve_selector(selector)}|{pkey}|{ckey}|{k}"
     return hashlib.sha1(blob.encode()).hexdigest()[:16]
 
 
@@ -246,12 +398,18 @@ def save_selection(head: dict, cands: list[Candidate]) -> None:
 def select_economy(economy: str, indicator_ids: list[str] | None = None,
                    pillar: int | None = None, k: int | None = None, k_mult: float = 1.0,
                    provisions: list | None = None, store_result: bool = True,
-                   log=print) -> dict:
+                   log=print, selector: str | None = None) -> dict:
     """Run (or look up) the selection for every indicator of one economy.
 
     Returns {"economy", "k", "k_note", "n_provisions", "corpus_key", "params_key",
-    "selector_version", "seconds", "cached": [ids reused], "candidates": {ind: [Candidate]}}.
+    "selector_version", "seconds", "cached": [ids reused], "candidates": {ind: [Candidate]},
+    "aliases": {copy's provision_id: ranked provision_id}, "n_ranked"}.
+
+    `n_provisions`, `k` and `corpus_key` describe the corpus as GIVEN, for both selectors: a
+    different budget would be a change of parameter, and the two would no longer be compared
+    at the same number of grader calls.
     """
+    version = resolve_selector(selector)
     economy = economy.upper()
     if indicator_ids is None:
         indicator_ids = indicator_ids_for(pillar)
@@ -262,15 +420,25 @@ def select_economy(economy: str, indicator_ids: list[str] | None = None,
         k, k_note = budget_k(economy, n, k_mult)
     else:
         k_note = f"k={k} given explicitly"
-    params = selector_params()
+    params = selector_params(version)
     pkey, ckey = params_key(params), corpus_key(provs)
+    alias: dict[str, str] = {}
+    ranked = provs
+    if version == SELECTOR_V2:
+        ranked, alias = collapse_duplicates(provs, document_facts({p.doc_id for p in provs}))
+        if alias:
+            log(f"[select] {economy}: {len(alias)} copies of a text stored elsewhere set aside, "
+                f"{len(ranked)} of {n} provisions ranked")
     if store_result:
         init()
+        if alias:
+            save_aliases(economy, ckey, alias)
     result: dict[str, list[Candidate]] = {}
     cached: list[str] = []
     todo: list[str] = []
     for ind in indicator_ids:
-        hit = stored_selection(selection_id(economy, ind, k, pkey, ckey)) if store_result else None
+        hit = stored_selection(selection_id(economy, ind, k, pkey, ckey, version)) \
+            if store_result else None
         if hit is not None:
             result[ind] = hit
             cached.append(ind)
@@ -279,22 +447,23 @@ def select_economy(economy: str, indicator_ids: list[str] | None = None,
     t_load = time.time() - t0
     for ind in todo:
         t1 = time.time()
-        cands = select_candidates(provs, [ind], k)[ind]
+        cands = select_candidates(ranked, [ind], k)[ind]
         result[ind] = cands
         secs = round(time.time() - t1, 2)
-        log(f"[select] {economy} {ind}: {len(cands)} candidates of {n} in {secs}s")
+        log(f"[select] {economy} {ind}: {len(cands)} candidates of {len(ranked)} in {secs}s")
         if store_result:
             save_selection({
-                "selection_id": selection_id(economy, ind, k, pkey, ckey),
-                "economy": economy, "indicator_id": ind, "selector_version": SELECTOR_VERSION,
+                "selection_id": selection_id(economy, ind, k, pkey, ckey, version),
+                "economy": economy, "indicator_id": ind, "selector_version": version,
                 "params_key": pkey, "corpus_key": ckey, "k": k, "k_note": k_note,
                 "n_provisions": n, "n_candidates": len(cands),
                 "params_json": json.dumps(params, sort_keys=True, default=str),
                 "seconds": secs, "created_at": _now()}, cands)
     return {"economy": economy, "k": k, "k_note": k_note, "n_provisions": n,
-            "corpus_key": ckey, "params_key": pkey, "selector_version": SELECTOR_VERSION,
+            "corpus_key": ckey, "params_key": pkey, "selector_version": version,
             "seconds": round(time.time() - t0, 1), "load_seconds": round(t_load, 1),
-            "cached": cached, "candidates": result}
+            "cached": cached, "candidates": result,
+            "aliases": alias, "n_ranked": len(ranked)}
 
 
 def _now() -> str:

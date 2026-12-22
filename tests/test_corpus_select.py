@@ -115,3 +115,83 @@ def test_added_provisions_change_the_corpus_key():
     b = l4.to_provisions(_rows(101), "MY")
     assert l4.corpus_key(a) != l4.corpus_key(b)
     assert l4.corpus_key(a) == l4.corpus_key(l4.to_provisions(_rows(100), "MY"))
+
+
+# ─────────────── @v2: one copy of each text is ranked, the others are aliases ───────────────
+def _prov(doc: str, n: int, text: str):
+    return {"provision_id": f"{doc}::p{n}", "version_id": doc, "law_name": doc, "law_number": None,
+            "article_section": f"Section {n}", "text": text, "location_ref": None,
+            "char_start": 0, "char_end": len(text)}
+
+
+def _facts(**over):
+    base = {"law_id": "", "portal": "acts.test", "title": "", "collection": "act",
+            "current": True, "official": True}
+    return {**base, **over}
+
+
+def _collapse(rows, facts):
+    return l4.collapse_duplicates(l4.to_provisions(rows, "MY"), facts)
+
+
+def test_official_portal_copy_is_canonical_and_layout_does_not_matter():
+    rows = [_prov("a-mirror", 1, TRANSFER.replace(" ", "\n").upper()), _prov("z-act", 1, TRANSFER)]
+    facts = {"a-mirror": _facts(law_id="m", collection="guidance", official=False),
+             "z-act": _facts(law_id="o")}
+    kept, alias = _collapse(rows, facts)
+    assert [p.provision_id for p in kept] == ["z-act::p1"]
+    assert alias == {"a-mirror::p1": "z-act::p1"}
+
+
+def test_current_version_beats_superseded_and_principal_beats_amending_act():
+    rows = [_prov("a-old", 1, TRANSFER), _prov("b-new", 1, TRANSFER)]
+    _k, alias = _collapse(rows, {"a-old": _facts(law_id="x", current=False),
+                                 "b-new": _facts(law_id="x")})
+    assert alias == {"a-old::p1": "b-new::p1"}
+    _k, alias = _collapse(rows, {"a-old": _facts(law_id="x", collection="amendment"),
+                                 "b-new": _facts(law_id="y")})
+    assert alias == {"a-old::p1": "b-new::p1"}
+
+
+def test_two_different_acts_with_a_shared_section_both_stay():
+    rows = [_prov("a", 1, TRANSFER), _prov("b", 1, TRANSFER)]
+    rows += [_prov(d, i, f"{FILLER[0]} Rule {i} of instrument {d}.") for d in "ab" for i in range(2, 12)]
+    facts = {"a": _facts(law_id="a", title="Widgets Act 1999"),
+             "b": _facts(law_id="b", title="Gadgets Act 1999")}
+    kept, alias = _collapse(rows, facts)
+    assert alias == {} and len(kept) == len(rows)
+    facts["b"]["title"] = "WIDGETS ACT 1999"               # the same Act catalogued twice
+    assert _collapse(rows, facts)[1] == {"b::p1": "a::p1"}
+
+
+def test_repeats_in_one_document_and_short_texts_are_not_copies():
+    rows = [_prov("a", 1, TRANSFER), _prov("a", 2, TRANSFER),
+            _prov("a", 3, "3. (Deleted)"), _prov("b", 3, "3. (Deleted)")]
+    assert _collapse(rows, {})[1] == {}
+
+
+def test_v2_ranks_one_copy_and_an_alias_resolves_v1_is_unchanged(temp_db):
+    rows = _rows() + [_prov("mirror@x", 1, TRANSFER)]
+    provs = l4.to_provisions(rows, "MY")
+    kw = dict(provisions=provs, k=12, log=lambda _m: None)
+    v1 = l4.select_economy("MY", ["P6-I4"], selector="v1", **kw)
+    assert v1["selector_version"] == "hybrid-bm25+dense+ce@v1" and v1["aliases"] == {}
+    assert v1["candidates"] == l4.select_candidates(provs, ["P6-I4"], k=12)   # nothing collapsed
+
+    v2 = l4.select_economy("MY", ["P6-I4"], **kw)
+    assert v2["cached"] == [] and v2["selector_version"].endswith("@v2")      # beside v1's rows
+    ((copy, canonical),) = v2["aliases"].items()
+    ids = [c.provision_id for c in v2["candidates"]["P6-I4"]]
+    assert canonical in ids and copy not in ids
+    assert {copy, canonical} <= {c.provision_id for c in v1["candidates"]["P6-I4"]}
+    assert l4.resolve(copy, v2["corpus_key"]) == canonical
+    assert l4.resolve(canonical, v2["corpus_key"]) == canonical
+    assert l4.select_economy("MY", ["P6-I4"], selector="v1", **kw)["cached"] == ["P6-I4"]
+
+
+def test_selector_from_the_environment(monkeypatch):
+    monkeypatch.setenv("CORPUS_SELECTOR", "v1")
+    assert l4.resolve_selector() == l4.SELECTOR_V1
+    assert l4.resolve_selector("v2") == l4.SELECTOR_V2
+    with pytest.raises(ValueError):
+        l4.resolve_selector("v9")
