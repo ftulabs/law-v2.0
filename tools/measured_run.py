@@ -24,6 +24,14 @@ run's own database under --out, not to the one the dashboard shows.
 `night` runs the economies one after another. After a connection error it waits ten minutes,
 asks `/v1/models` once, and resumes the same economy ONCE; a second connection error ends the
 night. It starts no economy after --last-start.
+
+A site that refuses us is left alone. Both switches are off unless given, hold for this process
+only, and leave the fetch layer as it is:
+  --skip-hosts H ...       never request these hosts (they already refused); each skipped address
+                           is logged once as a gap
+  --stop-if-refused H ...  end the run, exporting nothing, the first time one of these listing
+                           hosts answers 403, 429 or a throttle (`th_law_api` names a lane by its
+                           log tag)
 """
 from __future__ import annotations
 
@@ -43,7 +51,7 @@ sys.path.insert(0, str(ROOT))
 
 OPEN_HOUR, CLOSE_HOUR = 18, 7
 MAX_IN_FLIGHT = 16
-EXIT_CONNECTION, EXIT_WINDOW = 3, 4
+EXIT_CONNECTION, EXIT_WINDOW, EXIT_REFUSED = 3, 4, 5
 PAID_KEYS = ("OPENROUTER_API_KEY", "VLM_OCR_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY",
              "GEMINI_API_KEY", "SERPER_API_KEY")
 
@@ -142,6 +150,33 @@ def install_guard():
     return guard, settings
 
 
+# ─────────────────────────── sites that refuse us ───────────────────────────
+_REFUSAL = re.compile(r"\] (?:403|429|202) len|HTTP (?:403|429)\b|'(?:403|429) |BOT CHALLENGE")
+
+
+def skip_hosts(hosts, log) -> None:
+    """Refuse `hosts` (exact names) at the gate every fetch asks first, `robots.allowed`."""
+    from urllib.parse import urlparse
+    from backend.pipeline import robots
+    names, ask, told = {h.lower() for h in hosts}, robots.allowed, set()
+
+    def allowed(url, *a, **k):
+        if (urlparse(url).hostname or "").lower() not in names:
+            return ask(url, *a, **k)
+        if url not in told:
+            told.add(url)
+            log(f"[gap] not requested, this host refused us earlier: {url}")
+        return False, "host skipped for this run: it refused us earlier"
+    robots.allowed = allowed
+
+
+def refused_by(line: str, hosts) -> str | None:
+    """The listing host (or lane tag) that this log line says has refused us."""
+    if not _REFUSAL.search(line):
+        return None
+    return next((h for h in hosts if f"//{h}" in line or f"[{h}]" in line), None)
+
+
 # ─────────────────────────── one economy ───────────────────────────
 def cmd_run(a) -> int:
     from datetime import datetime, timezone
@@ -162,8 +197,17 @@ def cmd_run(a) -> int:
     print(f"[measured] {econ.value} started {time.strftime('%Y-%m-%d %H:%M:%S')} grader="
           f"{settings.llm_provider}/{settings.local_llm_model} absence={settings.absence_findings}/"
           f"{settings.absence_alongside_measures}", flush=True)
+
+    def log(*x):
+        print(*x, flush=True)
+        host = refused_by(" ".join(map(str, x)), a.stop_if_refused)
+        if host:
+            print(f"[STOP] {host} refused us; {econ.value} ends here, nothing exported. "
+                  f"sent={dict(guard.sent)}", flush=True)
+            os._exit(EXIT_REFUSED)      # from any thread, before the next request leaves
+    skip_hosts(a.skip_hosts, log)
     result = run_pipeline(econ, [6, 7], use_samples=False, llm_provider="local",
-                          log=lambda *x: print(*x, flush=True), use_result_cache=False)
+                          log=log, use_result_cache=False)
     if guard.halted:
         print(f"[measured] {econ.value} HALTED ({guard.halted}); nothing exported. "
               f"sent={dict(guard.sent)}", flush=True)
@@ -229,7 +273,8 @@ def run_night(economies, last_start, start_one, probe_=probe, sleep=time.sleep,
                 done.update({e: "not started: host down" for e in economies[n + 1:]})
                 break
         done[ec] = {0: "done", EXIT_CONNECTION: "halted: connection error",
-                    EXIT_WINDOW: "halted: window closed"}.get(rc, f"failed (exit {rc})")
+                    EXIT_WINDOW: "halted: window closed",
+                    EXIT_REFUSED: "stopped: a listing host refused us"}.get(rc, f"failed (exit {rc})")
         if rc in (EXIT_CONNECTION, EXIT_WINDOW):
             done.update({e: "not started: " + done[ec] for e in economies[n + 1:]})
             break
@@ -244,7 +289,9 @@ def cmd_night(a) -> int:
     def start_one(ec: str) -> int:
         print(f"[night] {time.strftime('%H:%M:%S')} start {ec}", flush=True)
         with (logs / f"{ec}.log").open("a", encoding="utf-8") as f:
-            rc = subprocess.run([sys.executable, __file__, "run", "--economy", ec, "--out", a.out],
+            rc = subprocess.run([sys.executable, __file__, "run", "--economy", ec, "--out", a.out,
+                                 "--skip-hosts", *a.skip_hosts,
+                                 "--stop-if-refused", *a.stop_if_refused],
                                 stdout=f, stderr=subprocess.STDOUT, cwd=ROOT, env=env).returncode
         print(f"[night] {time.strftime('%H:%M:%S')} {ec} exit {rc}", flush=True)
         if rc == 0:
@@ -362,6 +409,9 @@ def main() -> int:
     n.add_argument("--out", default="outputs/rt_1222")
     n.add_argument("--logs", default="logs/rt_1222")
     n.add_argument("--last-start", default="05:30")
+    for x in (r, n):
+        x.add_argument("--skip-hosts", nargs="*", default=[])
+        x.add_argument("--stop-if-refused", nargs="*", default=[])
     t = sub.add_parser("table")
     t.add_argument("--economies", nargs="+", default=nine)
     t.add_argument("--before", default="outputs/rt_0930")

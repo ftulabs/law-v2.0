@@ -91,3 +91,25 @@ def test_lost_calls_are_read_from_the_last_attempt():
     first = "[measured] A started\n[warn] 9 of 90 LLM call(s) failed\n[measured] A HALTED\n"
     last = "[measured] A started\n[warn] 2 of 90 LLM call(s) failed\n[warn] absence step: 1 call(s)\n"
     assert mr.lost_calls(first + last + "[measured] A done") == 3
+
+
+def test_a_skipped_host_is_never_asked_and_the_gap_is_logged_once(monkeypatch):
+    from backend.pipeline import robots
+    asked, lines = [], []
+    monkeypatch.setattr(robots, "allowed", lambda u, *a, **k: (asked.append(u), (True, ""))[1])
+    mr.skip_hosts(["files.example"], lines.append)
+    for _ in range(2):
+        assert robots.allowed("https://files.example/a.pdf", "ua")[0] is False
+    assert robots.allowed("https://www.files.example/a.pdf")[0] is True     # exact names only
+    assert asked == ["https://www.files.example/a.pdf"]
+    assert len(lines) == 1 and lines[0].startswith("[gap]")
+
+
+def test_only_a_refusal_by_a_listing_host_stops_the_run():
+    hosts = ["list.example", "some_api"]
+    assert mr.refused_by("[portal] 403 len=54 (attempt 1/2) https://list.example/x", hosts)
+    assert mr.refused_by("[some_api] search 'a' -> HTTP 429", hosts) == "some_api"
+    assert mr.refused_by("[portal] BOT CHALLENGE (202, 9 bytes) x https://list.example/", hosts)
+    assert not mr.refused_by("[portal] 403 len=54 (attempt 1/2) https://other.example/x", hosts)
+    assert not mr.refused_by("[portal] 404 len=403 (attempt 1/2) https://list.example/x", hosts)
+    assert not mr.refused_by("[fetch] ok 403 rows https://list.example/x", hosts)
