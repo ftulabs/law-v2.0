@@ -605,9 +605,15 @@ def _extract_pdf(path: str, provider, metrics: OCRMetrics) -> tuple[str, OCRMetr
     # Reuse the shared parse when it exists; otherwise ask for just the readable pages.
     page_text = ({p: t for p, t in _cached_pages.items() if p in set(prof.text_pages())}
                  if _cached_pages is not None else _pdf_page_texts(path, prof.text_pages()))
-    ocr_text, ocr_metrics = _run_provider(provider, path, pages=ocr_pages)
-    for page, chunk in zip(ocr_pages, _split_pages(ocr_text, len(ocr_pages))):
-        page_text[page] = chunk
+    by_page: dict[int, str] = {}
+    ocr_text, ocr_metrics = _run_provider(provider, path, pages=ocr_pages, by_page=by_page)
+    if set(ocr_pages) <= set(by_page):
+        # The engine says which page each text came from: a page with a blank line in it, or an
+        # engine that read more pages than asked, can then not put text on the wrong page.
+        page_text.update({p: by_page[p] for p in ocr_pages})
+    else:
+        for page, chunk in zip(ocr_pages, _split_pages(ocr_text, len(ocr_pages))):
+            page_text[page] = chunk
 
     ordered = [page_text.get(p, "") for p in range(1, (prof.page_count or 0) + 1)]
     merged = _join_pages(_strip_running_chrome(ordered))
@@ -712,11 +718,13 @@ def _measure_cer(provider_name: str, path: str, ocr_text: str) -> float | None:
     return character_error_rate(ref.read_text(encoding="utf-8", errors="ignore"), ocr_text)
 
 
-def _run_provider(provider, path: str, pages: list[int] | None = None) -> tuple[str, OCRMetrics]:
+def _run_provider(provider, path: str, pages: list[int] | None = None,
+                  by_page: dict[int, str] | None = None) -> tuple[str, OCRMetrics]:
     """Run an OCR engine and force its output into the canonical plain-text contract.
 
     `pages` (1-indexed) is passed through to engines that support page selection; ones that
-    don't simply OCR the whole file, which costs time but never changes the result.
+    don't simply OCR the whole file, which costs time but never changes the result. `by_page`,
+    when given, is filled with {page number: its text}.
     """
     try:
         _t0 = _time.monotonic()
@@ -727,6 +735,8 @@ def _run_provider(provider, path: str, pages: list[int] | None = None) -> tuple[
         result = provider.ocr_pdf(path)          # provider predates the `pages` argument
         _metering.record_ocr(provider.name, len(result.pages), _time.monotonic() - _t0)
     text = to_canonical(result.text)
+    if by_page is not None:
+        by_page.update({p.page: to_canonical(p.text) for p in result.pages})
     metrics = OCRMetrics(
         used=True,
         provider=result.provider,
