@@ -505,6 +505,92 @@ def _strip_au_chrome(text: str) -> str:
     return text
 
 
+# On text that carries page sentinels the furniture is found by POSITION instead: AU prints its
+# running header as the first lines of the page — the unit titles, left- or right-aligned and
+# often wrapped, then "Section 77A" — and nothing of the kind mid-page.
+#
+# Until 2026-12-22 a line-frequency filter did this job: any line occurring four times or more in
+# the document was deleted after its first occurrence. A statute repeats itself. Over the 22
+# Australian documents of the 2026-09-30 run it deleted "and" 639 times and "or" 297, "(1) A
+# person commits an offence if:" 153, "Penalty: Imprisonment for 10 years." 68, "following:" 66 —
+# operative words, taken out of the Verbatim Snippet column without a trace. Two of three
+# Australian provisions could not be found word for word in the text they came from.
+_AU_UNIT = r"(?:Chapter|Part|Division|Subdivision|Schedule)[ \t]+[0-9IVXLCA-Z][0-9A-Za-z.\-]*"
+_AU_UNIT_LEFT = re.compile(rf"^({_AU_UNIT})(?:[ \t]+(\S.*))?$")
+_AU_UNIT_RIGHT = re.compile(rf"^(\S.*?)[ \t]+({_AU_UNIT})$")
+_AU_UNIT_HEADING = re.compile(rf"(?m)^[ \t]*({_AU_UNIT})[ \t]*[—–][ \t]*(\S[^\n]*)$")
+_AU_SECTION_LINE = re.compile(r"^(?:Section|Clause)[ \t]+\d+[0-9A-Za-z.\-]*$")
+_AU_FOOTER = re.compile(r"^(?:\d{1,4}[ \t]+[A-Z][^\n]{3,90}? Act (?:19|20)\d{2}"
+                        r"|[A-Z][^\n]{3,90}? Act (?:19|20)\d{2}[ \t]+(?:\d{1,4}|[ivxl]{1,7}))$")
+_AU_ENDNOTES = re.compile(r"^Endnotes?\b")
+
+
+def _pages(text: str) -> list[str]:
+    """[text before the first page, "\\x0c1\\x0c…", "\\x0c2\\x0c…", …]; "".join() gives `text` back."""
+    cuts = [0] + [m.start() for m in PAGE_MARK_RE.finditer(text)] + [len(text)]
+    return [text[a:b] for a, b in zip(cuts, cuts[1:])]
+
+
+def _au_header_lines(lines: list[str], titles: dict[str, set[str]]) -> int:
+    """How many of a page's opening lines are its running header."""
+    for k, line in enumerate(lines[:10]):
+        if _AU_SECTION_LINE.match(line):
+            above = lines[:k]
+            if not above:
+                return 1
+            if (all(len(x) <= 110 and x[-1] not in ".;:," and "—" not in x for x in above)
+                    and any(_AU_UNIT_LEFT.match(x) or _AU_UNIT_RIGHT.match(x) for x in above)):
+                return k + 1
+            break
+    # No section line: a page that opens a Part, a Schedule, a table. A unit line counts only
+    # when its title is that unit's own title elsewhere in the document ("Part 5.3—Terrorism"),
+    # so "Division 3 of Part 2 applies" at the top of a page stays where it is.
+    n = 0
+    while n < len(lines):
+        for width in (1, 2, 3):
+            joined = " ".join(lines[n:n + width])
+            left, right = _AU_UNIT_LEFT.match(joined), _AU_UNIT_RIGHT.match(joined)
+            pair = ((left.group(1), left.group(2)) if left and left.group(2) else None,
+                    (right.group(2), right.group(1)) if right else None)
+            if any(p and any(t.startswith(p[1].lower()) for t in titles.get(p[0], ()))
+                   for p in pair):
+                n += width
+                break
+        else:
+            break
+    return n
+
+
+def _strip_au_page_furniture(text: str) -> str:
+    """Drop running headers and footers at page edges, and the endnotes. Everything between a
+    page's header and its footer is kept byte for byte."""
+    titles: dict[str, set[str]] = {}
+    for m in _AU_UNIT_HEADING.finditer(text):
+        titles.setdefault(m.group(1), set()).add(m.group(2).strip().lower())
+    pages = _pages(text)
+    seen_rows: set[str] = set()
+    out: list[str] = []
+    for i, page in enumerate(pages):
+        lines = page.split("\n")
+        body = [j for j, l in enumerate(lines) if l.strip() and PAGE_MARK not in l]
+        clean = [lines[j].strip() for j in body]
+        if (i > len(pages) // 2 and len(clean) > 1 and clean[0] == "Endnotes"
+                and _AU_ENDNOTES.match(clean[1])):
+            break                                  # legislation and amendment history: not law text
+        drop = _au_header_lines(clean, titles)
+        # A table that runs over the page repeats its caption and column heads under the header.
+        for j in range(drop, min(drop + 3, len(clean))):
+            if " ... " in clean[j] and len(clean[j]) <= 160 and clean[j] in seen_rows:
+                drop = j + 1
+        seen_rows |= {c for c in clean if " ... " in c and len(c) <= 160}
+        gone = set(body[:drop])
+        for j in body[max(drop, len(body) - 3):]:
+            if _AU_FOOTER.match(lines[j].strip()):
+                gone.add(j)
+        out.append("\n".join(l for j, l in enumerate(lines) if j not in gone))
+    return "".join(out)
+
+
 def _strip_au_table_continuation(text: str) -> str:
     """When a table spans a page, AU repeats its caption + column-header row at the top of the
     next page ("Permitted CRB disclosures" / "Item  If the disclosure is to … the condition or
@@ -589,8 +675,7 @@ def _passages(body: str, size: int = PASSAGE_CHARS) -> list[tuple[int, int]]:
 
 # ── SG SSO page chrome ───────────────────────────────────────────────────────
 # Consolidated SSO PDFs print running headers/footers BETWEEN provisions that are NOT part of
-# the law text: the consolidation stamp, the statute number (± page number), and bracketed
-# amendment annotations on their own line. Left in, they pollute every verbatim snippet
+# the law text: the consolidation stamp and the statute number (± page number). Left in, they pollute every verbatim snippet
 # ("S 63/2021\n(4) This Part…") and split sections at the wrong place. Worse, these footers are
 # BOLD, so ocr.py marks them with HEADING_MARK — and the page numbers in "1 S 63/2021" then
 # masquerade as font-marked section headings (labels 1,3,5,…), forcing the marked path so the
@@ -601,8 +686,12 @@ _SG_CHROME = [
     re.compile(rf"(?im)^{_M}Informal Consolidation\b.*$"),
     re.compile(rf"(?im)^{_M}S\s*\d+/\d+(?:\s+\d+)?[ \t]*$"),                # "S 63/2021" / "S 63/2021 14"
     re.compile(rf"(?im)^{_M}\d+\s+S\s*\d+/\d+[ \t]*$"),                     # "14 S 63/2021"
-    re.compile(rf"(?im)^{_M}\[\s*S?\s*\d+/\d+(?:\s+wef\b[^\]]*)?\s*\][ \t]*$"),  # "[40/2020]" / "[S 734/2021 wef …]"
 ]
+# The amendment notes SSO prints on the face of a section ("[40/2020]", "[S 734/2021 wef …]") are
+# NOT in this list any more (2026-12-22). They stand inside the section, not at the page edge, and
+# removing them cut the quote in pieces: 1,497 of 4,686 provisions of the 2026-09-30 Singapore run
+# could not be found in the document they quote. Only the stray bold mark before one is dropped,
+# with every other mark, in `_prepare`.
 
 # SSO subsidiary-legislation "Published" snapshot pages (…/SL-Supp/S519-2018/Published) render
 # a print-selection checkbox tree before the real text: "Select the provisions you wish to
@@ -670,7 +759,13 @@ def _strip_sg_act_footer(text: str, law_name: str) -> str:
 # into a bogus provision. The real body begins at the FIRST of: the enacting formula, a
 # section opening with a subsection ("N.—(1)" / "N. (1)"), or a font-marked heading.
 _SECTION_BODY_RE = re.compile(r"(?m)^\s*\d{1,4}[A-Za-z]{0,2}\.\s*[‐-―]?\s*\(\d")
-_ARRANGEMENT_HDR_RE = re.compile(r"ARRANGEMENT OF\b", re.I)
+# At the head of its line, naming what is arranged. Matched as "arrangement of" anywhere, it also
+# hit "a financial hardship arrangement of that kind" (AU Privacy Act s 6QA) and "agreement or
+# arrangement of a kind referred to" (AU AML/CTF Act s 37B), and everything from there to the next
+# heading was deleted. Any case: Malaysia's small-caps text layer reads "aRRanGement of seCtions".
+_ARRANGEMENT_HDR_RE = re.compile(
+    rf"(?im)^[ \t{HEADING_MARK}]*ARRANGEMENT[ \t]+OF[ \t]+(?:SECTIONS?|PROVISIONS?|CLAUSES?|ARTICLES?|"
+    r"REGULATIONS?|RULES?|PARAGRAPHS?|BY-?LAWS?|PARTS?|CHAPTERS?|ORDERS?)\b")
 _ENACTING_RE = re.compile(r"\b(?:ENACTED by|Be it enacted|enacts as follows|hereby enact)", re.I)
 
 
@@ -778,35 +873,6 @@ def _strip_contents_toc(text: str) -> str:
     cut_start, cut_end = hdr.start(), offs[body]
     kept_marks = "".join(m.group(0) for m in PAGE_MARK_RE.finditer(text, cut_start, cut_end))
     return text[:cut_start] + kept_marks + "\n" + text[cut_end:]
-
-
-def _strip_running_headers(text: str, min_repeats: int = 4, max_len: int = 80) -> str:
-    """Remove page running-headers/footers that repeat across pages — the act title, the
-    "Schedule 1 Australian Privacy Principles" banner, "Compilation No. N", page strips. They
-    otherwise match the Schedule/Part rules and fragment a provision at every page break (AU's
-    APP 8 was cut after 8.1 by the per-page "Schedule 1…" header). The FIRST occurrence of each
-    is KEPT so the real "Schedule N" heading that starts a schedule still anchors it."""
-    from collections import Counter
-    lines = text.split("\n")
-    def norm(l: str) -> str:
-        return l.replace(HEADING_MARK, "").strip()
-    counts: Counter = Counter()
-    for l in lines:
-        n = norm(l)
-        if 0 < len(n) <= max_len:
-            counts[n] += 1
-    repeated = {s for s, c in counts.items() if c >= min_repeats}
-    if not repeated:
-        return text
-    out, seen = [], set()
-    for l in lines:
-        n = norm(l)
-        if n in repeated:
-            if n in seen:
-                continue                            # drop all but the first occurrence
-            seen.add(n)
-        out.append(l)
-    return "\n".join(out)
 
 
 # A marginal section heading (SG sentence-case "Legally enforceable obligations") sits on the
@@ -1441,28 +1507,23 @@ def _schedule_starts(text: str) -> list[tuple[int, str]]:
             if m.start() >= floor]
 
 
-def extract_provisions(doc: DiscoveredDoc, raw_text: str, ocr: OCRMetrics) -> list[Provision]:
+def _prepare(doc: DiscoveredDoc, raw_text: str) -> tuple[str, str]:
+    """(the document's text without page furniture, contents list and annexed history; its law
+    name). Every provision is a contiguous span of this text."""
     text = raw_text or ""
-    # A dead/redirected portal URL (e.g. an uncommenced act whose PDF 404s) yields a short
-    # "Page Not Found" HTML page — never a law. Drop it instead of emitting one bogus provision.
-    if _ERROR_PAGE_RE.search(text[:600]) and len(text) < 4000:
-        return []
     text = _strip_page_chrome(text, doc.economy)        # drop SSO running headers/footers
     if doc.economy == Economy.AU:                        # AU PDFs: a dotted-leader "Contents" TOC
-        text = _DOTTED_TOC_RE.sub("", text)              # ("Schedule 1……… 5") — drop those lines so
-        text = _strip_running_headers(text)              # their "Schedule N" entries aren't boundaries
+        # ("Schedule 1……… 5"), dropped so its entries aren't boundaries. Only ahead of the first
+        # font-marked section: past it a dotted line is a blank to fill in ("I, ………, swear").
+        fm = max(text.find(HEADING_MARK), 0) or len(text)
+        text = _DOTTED_TOC_RE.sub("", text[:fm]) + text[fm:]
     law_name = _tidy_law_name(_law_name(doc, text))     # needs the ARRANGEMENT anchor → before TOC strip
-    if not doc.amendment_date:
-        # SG and MY get this date from their portal's own Timeline widget and AU from the OData
-        # compilation feed. China has no such endpoint — and needs none, because a Chinese law
-        # states its own legislative history in the parenthetical under its title. Without this
-        # the Last Amended column was empty for every Chinese row in the submission.
-        stated = _stated_amendment_date(text, doc.economy)
-        if stated:
-            doc = doc.model_copy(update={"amendment_date": stated})
-    if doc.economy == Economy.AU:                        # drop act-title±page footers + word-form
-        text = _strip_au_chrome(text)                    # "Section 77A"/"Clause 8"/"Schedule 1 …" headers
-        text = _strip_au_table_continuation(text)        # repeated table caption + column header
+    if doc.economy == Economy.AU:
+        if PAGE_MARK in text:
+            text = _strip_au_page_furniture(text)
+        else:                                            # no page edges to go by: line shapes
+            text = _strip_au_chrome(text)                # "Section 77A"/"Clause 8"/"Schedule 1 …" headers
+            text = _strip_au_table_continuation(text)    # repeated table caption + column header
     if doc.economy == Economy.SG:
         text = _strip_sg_act_footer(text, law_name)      # wrapped "… Act 2012 2020 Ed." page footer
     if doc.economy in (Economy.SG, Economy.MY):
@@ -1480,7 +1541,6 @@ def extract_provisions(doc: DiscoveredDoc, raw_text: str, ocr: OCRMetrics) -> li
         fm = text.find(HEADING_MARK)
         if fm > 0:
             text = text[fm:]
-    schedules: list[tuple[int, str]] = []
     if doc.economy != Economy.AU:                        # AU schedules are "Schedule 1—…", handled above
         text = _SCHEDULE_CONTINUED_RE.sub("", text)
         hist = _LEGISLATIVE_HISTORY_RE.search(text)
@@ -1498,7 +1558,33 @@ def extract_provisions(doc: DiscoveredDoc, raw_text: str, ocr: OCRMetrics) -> li
                     log(f"[extract] a second instrument starts on this page after "
                         f"{cut} characters — only the first is cited: {law_name[:60]}")
                 text = text[:cut]
-        schedules = _schedule_starts(text)
+    return text, law_name
+
+
+def source_view(doc: DiscoveredDoc, raw_text: str) -> str:
+    """The document as its provisions quote it: page headers, footers and sentinels taken out,
+    nothing else changed. A quote that runs over a page break is one unbroken passage here and
+    is interrupted by the running header in the raw text, so this is the text to search when the
+    question is "does the law say this, word for word"."""
+    return PAGE_MARK_RE.sub("", _prepare(doc, raw_text)[0].replace(HEADING_MARK, ""))
+
+
+def extract_provisions(doc: DiscoveredDoc, raw_text: str, ocr: OCRMetrics) -> list[Provision]:
+    text = raw_text or ""
+    # A dead/redirected portal URL (e.g. an uncommenced act whose PDF 404s) yields a short
+    # "Page Not Found" HTML page — never a law. Drop it instead of emitting one bogus provision.
+    if _ERROR_PAGE_RE.search(text[:600]) and len(text) < 4000:
+        return []
+    if not doc.amendment_date:
+        # SG and MY get this date from their portal's own Timeline widget and AU from the OData
+        # compilation feed. China has no such endpoint — and needs none, because a Chinese law
+        # states its own legislative history in the parenthetical under its title. Without this
+        # the Last Amended column was empty for every Chinese row in the submission.
+        stated = _stated_amendment_date(text, doc.economy)
+        if stated:
+            doc = doc.model_copy(update={"amendment_date": stated})
+    text, law_name = _prepare(doc, text)
+    schedules = _schedule_starts(text) if doc.economy != Economy.AU else []   # AU: "Schedule 1—…"
     total = len(text)
     bounds = _boundaries(text, doc.economy)
     provisions: list[Provision] = []
