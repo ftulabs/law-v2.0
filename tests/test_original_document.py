@@ -331,3 +331,58 @@ def test_a_quote_longer_than_the_pages_read_says_so_and_opens_where_it_starts():
     assert got["too_long"] and got["at"] == 20 and got["pieces"] == []
     assert len(read) <= original_pdf.SCAN_PAGES
     assert "too long" in original.describe("not_found", 0, "", "published PDF", "ocr", too_long=True)[1]
+
+
+# ─────────────────────────── Australian page furniture (real pages, 2026-12-23) ───────────────────────────
+def _au(page: str, no: int, side: str, division: str) -> str:
+    """A page of the Cyber Security Act 2024 as PDFium reads it: heading first, notice last."""
+    top = (f"Cyber Incident Review Board Part 5\n{division[1]} {division[0]}\nSection {no}\n"
+           f"No. 98, 2024 Cyber Security Act 2024 {no}\n" if side == "right" else
+           f"Part 5 Cyber Incident Review Board\n{division[0]} {division[1]}\nSection {no}\n"
+           f"{no} Cyber Security Act 2024 No. 98, 2024\n")
+    lines = [f"Note {w}: see also the rules." for w in ("one", "two")] if side == "right" else []
+    return "\n".join([top + page, *lines, "Authorised Version C2024A00098 registered 05/12/2024"])
+
+
+def _au_pages(broken: str, after: str) -> list[str]:
+    d3, d4 = ("Division 3", "Reviews"), ("Division 4", "Establishment, functions and powers of the Board")
+    body = "The Board may cause a review to be\nconducted in relation to an\nincident of number {}."
+    out = [_au(body.format("abcdefgh"[i]), 60 + i, "left" if i % 2 else "right", d3) for i in range(5)]
+    return out + [_au(broken, 65, "left", d3), _au(after, 66, "right", d4)]
+
+
+def test_a_heading_printed_on_one_page_only_is_not_a_missing_line():
+    # "Division 4 Establishment, functions and powers of the Board" stands on this page and no
+    # other; the line under it ("Cyber Security Act 2024 No. 98, 2024") is on every page.
+    pages = _au_pages("62 Functions of the Board\n(1) The Board has the function of deciding which "
+                      "cyber security incident may be reviewed.",
+                      "(2) It is not a function of the Board to apportion blame for the incident.")
+    got = original_pdf.locate_pages(
+        "(1) The Board has the function of deciding which cyber security incident may be reviewed.\n"
+        "(2) It is not a function of the Board to apportion blame for the incident.",
+        len(pages), pages.__getitem__)
+    assert got["left_out"] == [] and got["status"] in ("exact", "normalised")
+
+
+def test_the_first_letter_of_the_footer_is_not_taken_for_a_paragraph_mark():
+    # "…satisfied that:" / "Authorised Version" / "(a) the relevant": the quote's "a" matched the
+    # A of "Authorised", and the real "(a)" was then reported as left out of the quote.
+    pages = _au_pages("(3) Before the regulations are made, the Minister must be satisfied that:",
+                      "(a) the relevant agency has been consulted about the proposed regulations;")
+    got = original_pdf.locate_pages(
+        "(3) Before the regulations are made, the Minister must be satisfied that:\n"
+        "(a) the relevant agency has been consulted about the proposed regulations;",
+        len(pages), pages.__getitem__)
+    assert got["left_out"] == [] and got["status"] in ("exact", "normalised")
+
+
+def test_a_dropped_line_of_law_at_a_page_top_is_still_reported():
+    pages = _au_pages("(1) The Board may do any of the following in relation to an incident:",
+                      "(a) appoint an expert to assist with the review;\nor\n"
+                      "(b) request that a person give information to the Board.")
+    got = original_pdf.locate_pages(
+        "(1) The Board may do any of the following in relation to an incident:\n"
+        "(a) appoint an expert to assist with the review;\n"
+        "(b) request that a person give information to the Board.",
+        len(pages), pages.__getitem__)
+    assert got["left_out"] == ["or"] and got["status"] == "approximate"

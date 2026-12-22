@@ -36,7 +36,8 @@ else:                                           # run as the worker script
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     import quote_locator as ql                  # type: ignore[no-redef]
 
-VERSION = 1                    # raise when locating or drawing changes: old answers are ignored
+VERSION = 1                    # raise when drawing changes: pictures kept on disk are ignored
+LOCATE_VERSION = 2             # the same for locating: answers about a quote are worked out again
 VIEW_WIDTH = 1100              # pixels: readable at twice the pane's text size, ~100-200 KB
 OCR_DPI = 300                  # the resolution the pipeline's own reader uses
 SEED = 16                      # letters that must agree before the quote is taken up again
@@ -75,6 +76,22 @@ def _edges(page_text: str) -> set[str]:
     return set(keys[:_EDGE_LINES] + keys[-_EDGE_LINES:])
 
 
+def _head(page: int, n: int, text: Callable[[int], str]) -> set[str]:
+    """The first lines of a page that belong to its printed heading: everything above the last
+    line that also stands at the head of the pages around it (left and right pages differ). "Division 4 Establishment of the
+    Board" is printed once when the division fits on one page, but "Compilation No. 9" under it
+    is on every page, and nothing of the law is printed above that."""
+    def top(q):
+        return [k for k in map(_line_key, text(q).splitlines()) if k][:_EDGE_LINES]
+    around = [set(top(q)) for q in range(max(0, page - 4), min(n, page + 5)) if q != page]
+    mine, last = top(page), 0
+    foot = {k for k in map(_line_key, text(page).splitlines()[-3:]) if k}      # of a short page
+    for i, k in enumerate(mine, 1):
+        if k not in foot and len(k) >= 12 and len(around) >= 3 and sum(k in o for o in around) >= max(2, 0.4 * len(around)):
+            last = i
+    return set(mine[:last])
+
+
 def _law_lines(gap: str, page: int, n: int, text: Callable[[int], str]) -> list[str]:
     """The lines of `gap` (text of page `page` the quote does not have) that are words of the law:
     not a page number, not a header or footer repeated on the pages around it, not an amendment
@@ -88,8 +105,10 @@ def _law_lines(gap: str, page: int, n: int, text: Callable[[int], str]) -> list[
     for q in range(max(0, page - 4), min(n, page + 5)):
         if q != page:
             near |= _edges(text(q))
+    head = _head(page, n, text)
     return [ln for ln in lines
-            if not (_line_key(ln) in own and (_line_key(ln) in near or _RUNNING.search(ln)))]
+            if not (_line_key(ln) in own and (_line_key(ln) in near or _RUNNING.search(ln)))
+            and _line_key(ln) not in head]
 
 
 def _follow(ns: str, nt: str, start: int, word: set[int] | frozenset = frozenset()) -> list[tuple[int, int]] | None:
@@ -119,7 +138,9 @@ def _follow(ns: str, nt: str, start: int, word: set[int] | frozenset = frozenset
                 hit = nt.find(want, end - back + 1, end + GAP + size)
                 if hit < 0:
                     continue
-                rank = (hit + back, hit not in word)
+                # The earliest place; then the reading whose two ends fall between words. "…that:
+                # A|uthorised Version" took the A of the footer for the "(a)" of the next page.
+                rank = (hit + back, (hit not in word) + (end - back not in word), -back)
                 if best is None or rank < best[2]:
                     best = (hit, back, rank)
             if best:
@@ -515,7 +536,7 @@ def open_at_quote(path: str, quote: str, hint: int | None = None, economy: str =
     """Where the quote is in this PDF, with its first page already drawn. `extracted` is the text
     of a SCAN as the pipeline read it; it only steers which pages to read, never what is marked."""
     cache = _cache_for(path)
-    q = hashlib.sha256(f"{hint}|{quote}".encode("utf-8", "ignore")).hexdigest()[:16]
+    q = hashlib.sha256(f"{LOCATE_VERSION}|{hint}|{quote}".encode("utf-8", "ignore")).hexdigest()[:16]
     f = cache / f"q_{q}.json"
     if f.exists():
         try:
