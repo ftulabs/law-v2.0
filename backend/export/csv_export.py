@@ -11,10 +11,11 @@ from __future__ import annotations
 import csv
 from pathlib import Path
 
+from .. import run_reach
 from ..config import settings
 from ..rdtii import codes, instrument
 from ..schemas import (ECONOMY_UN_NAME, PLACEHOLDER_LAW_NAMES, SUBMISSION_COLUMNS,
-                       SUBMITTABLE_STATUSES, TRANSLATION_COLUMNS, EvidenceMapping)
+                       SUBMITTABLE_STATUSES, TRANSLATION_COLUMNS, EvidenceMapping, RunMeta)
 
 
 def _row(m: EvidenceMapping) -> dict[str, str]:
@@ -91,16 +92,20 @@ def _with_translations(mappings: list[EvidenceMapping]) -> bool:
     return any(m.law_name_translated or m.snippet_translated for m in mappings)
 
 
-def csv_text(mappings: list[EvidenceMapping], submission_only: bool = True) -> str:
+def csv_text(mappings: list[EvidenceMapping], submission_only: bool = True,
+             meta: RunMeta | None = None) -> str:
     """The submission CSV as a string, for a caller that has nowhere to put a file.
 
     The browser is one such caller: during the live test the operator downloads the evidence
     from the interface, and routing that through a path on the server's disk would hand them
     whatever the server happened to write last rather than the run in front of them.
+
+    `meta` is the run the rows come from: a run that did not read enough law states no absence
+    here (`run_reach.withhold`), including one stored before the pipeline knew the difference.
     """
     import io                                                          # noqa: PLC0415
 
-    rows = [m for m in mappings
+    rows = [m for m in run_reach.withhold(mappings, run_reach.of(meta))
             if (not submission_only or m.review_status.value in SUBMITTABLE_STATUSES)]
     buf = io.StringIO()
     translated = _with_translations(rows)
@@ -117,10 +122,12 @@ def csv_text(mappings: list[EvidenceMapping], submission_only: bool = True) -> s
 
 
 def export_csv(mappings: list[EvidenceMapping], run_id: str, out_dir: Path | None = None,
-               submission_only: bool = True, out_stem: str | None = None) -> Path:
+               submission_only: bool = True, out_stem: str | None = None,
+               meta: RunMeta | None = None) -> Path:
     out_dir = out_dir or settings.output_path
-    path = Path(out_dir) / f"{out_stem or ('veritrade_' + run_id)}.csv"
-    path.write_text(csv_text(mappings, submission_only), encoding="utf-8-sig", newline="")
+    tag = run_reach.file_tag(run_reach.of(meta))
+    path = Path(out_dir) / f"{out_stem or ('veritrade_' + run_id)}{tag}.csv"
+    path.write_text(csv_text(mappings, submission_only, meta), encoding="utf-8-sig", newline="")
     return path
 
 

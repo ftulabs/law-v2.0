@@ -38,7 +38,7 @@ def main() -> None:
 
     out_dir = Path(args.output_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
-    all_mappings, all_metas = [], []
+    all_mappings, all_metas, short = [], [], []
     for name in args.economies:
         economy = parse_economy(name)
         result = run_pipeline(economy, args.pillar, use_samples=not args.live,
@@ -46,18 +46,23 @@ def main() -> None:
                               use_result_cache=not args.fresh)
         ts = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
         stem = f"{economy.value}_P{''.join(map(str, args.pillar))}_{ts}"
-        export_csv(result.mappings, result.meta.run_id, out_dir, out_stem=stem)
+        export_csv(result.mappings, result.meta.run_id, out_dir, out_stem=stem, meta=result.meta)
         export_json(result, out_dir, out_stem=stem)
         if any(m.raw_score is not None for m in result.mappings):
-            export_scored_csv(result.mappings, result.meta.run_id, out_dir, out_stem=stem)
+            export_scored_csv(result.mappings, result.meta.run_id, out_dir, out_stem=stem,
+                              meta=result.meta)
         all_mappings.extend(result.mappings)
         all_metas.append(result.meta)
         print(f"[{economy.value}] {result.meta.mappings_produced} mappings -> {stem}.csv/.json\n")
+        if result.meta.reach and result.meta.reach.reason:
+            short.append(f"[{economy.value}] {result.meta.reach.reason}")
 
     # Final submission = ONE consolidated sheet across all economies + pillars.
     if all_mappings:
         import json
         ts = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
+        if short:                       # one economy cut short makes the sheet incomplete
+            ts += "_INCOMPLETE"
         master = export_master_csv(all_mappings, out_dir, out_stem=f"VeriTrade_MASTER_{ts}")
         master_json = out_dir / f"VeriTrade_MASTER_{ts}.json"
         master_json.write_text(json.dumps({
@@ -66,6 +71,8 @@ def main() -> None:
         }, indent=1, ensure_ascii=False), encoding="utf-8")
         print(f"[master] {master}")
         print(f"[master] {master_json}")
+    for line in short:
+        print("NOT A COMPLETE RESULT:", line)
 
 
 if __name__ == "__main__":

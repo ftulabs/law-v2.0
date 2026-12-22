@@ -47,6 +47,7 @@ class Job:
     current: str = "A"
     run_id: str | None = None
     served_from_cache: str | None = None
+    reach: object | None = None        # schemas.RunReach of the last pass
     compare: dict | None = None        # frontend/compare.py state, for kind == "compare"
     error: BaseException | None = None
     done: bool = False
@@ -115,17 +116,17 @@ def _file(job: Job, result) -> None:
     from backend.export import export_csv, export_json, export_scored_csv   # noqa: PLC0415
     from backend.storage import db                                          # noqa: PLC0415
     db.claim_run(result.meta.run_id, job.user_id)
-    export_csv(result.mappings, result.meta.run_id)
+    export_csv(result.mappings, result.meta.run_id, meta=result.meta)
     export_json(result)
     if any(m.raw_score is not None for m in result.mappings):
-        export_scored_csv(result.mappings, result.meta.run_id)
+        export_scored_csv(result.mappings, result.meta.run_id, meta=result.meta)
 
 
 def _work(job: Job) -> None:
     """The worker thread. It never touches Streamlit: a value read from the browser session in
     here comes back empty, which once turned a second pass into a fresh crawl."""
     from . import compare                                                   # noqa: PLC0415
-    reuse_docs = None
+    reuse_docs = first_reach = None
     try:
         if job.kind == "compare":
             job.compare = compare.new_state(job.economy, job.pillars[0], job.passes)
@@ -139,7 +140,7 @@ def _work(job: Job) -> None:
                     Economy(job.economy), job.pillars, log=job.note, top_k=5,
                     ocr_provider=job.ocr_provider, llm_provider=p.llm_provider,
                     llm_model=p.llm_model or None, llm_api_key=p.llm_api_key or None,
-                    reuse_documents=reuse_docs, **job.options)
+                    reuse_documents=reuse_docs, first_reach=first_reach, **job.options)
             except Exception as e:  # noqa: BLE001 - filed against its model, then reported
                 if job.compare is not None:
                     compare.capture_failure(job.compare, p.slot, e, began, now(),
@@ -147,6 +148,7 @@ def _work(job: Job) -> None:
                 raise
             _file(job, result)
             job.run_id = result.meta.run_id
+            job.reach = result.meta.reach
             waiting = sum(m.review_status.value == "pending_review" for m in result.mappings)
             with job.lock:
                 job.view["sub"] = f"{len(result.mappings)} rows recorded, {waiting} need a check"
@@ -155,7 +157,7 @@ def _work(job: Job) -> None:
                 compare.capture(job.compare, p.slot, result, began, now(),
                                 log_lines=job.log[line_from:])
                 # The second model reads the very same documents and contacts no portal.
-                reuse_docs = list(result.meta.documents)
+                reuse_docs, first_reach = list(result.meta.documents), result.meta.reach
     except Exception as e:  # noqa: BLE001 - shown on the run screen
         job.error = e
         with job.lock:

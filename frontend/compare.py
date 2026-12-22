@@ -22,6 +22,7 @@ import streamlit as st
 from backend import auth
 from backend.config import settings
 from backend.export import engine_compare, live_note
+from backend import run_reach
 from backend.schemas import PLACEHOLDER_LAW_NAMES
 from backend.storage import db
 
@@ -287,9 +288,10 @@ def result(state: dict) -> None:
     c[1].download_button("Totals (CSV)", engine_comparison(state), f"{stem}_totals.csv",
                          "text/csv", width="stretch", key="cmp_dl_totals")
     for col, slot in ((c[2], "A"), (c[3], "B")):
+        res = state["runs"][slot]["result"]
         col.download_button(f"Result of model {slot} (CSV)",
-                            csv_text(state["runs"][slot]["result"].mappings),
-                            f"{stem}_model{slot}.csv", "text/csv", width="stretch",
+                            csv_text(res.mappings, meta=res.meta),
+                            f"{stem}_model{slot}{run_reach.file_tag(run_reach.of(res.meta))}.csv", "text/csv", width="stretch",
                             key=f"cmp_dl_{slot}")
     with st.expander("Full traces (JSON)"):
         for slot in "AB":

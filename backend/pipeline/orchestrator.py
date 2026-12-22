@@ -10,16 +10,16 @@ import time
 import uuid
 from datetime import datetime, timezone
 
-from .. import metering
+from .. import metering, run_reach
 from ..config import settings
 from ..console import safe_log
 from ..schemas import ECONOMY_UN_NAME
 from ..providers import get_llm_provider, get_ocr_provider
 from ..rdtii import get_indicators
 from ..schemas import (FINDING_MEASURE, FINDING_NOT_ASSESSED, PLACEHOLDER_LAW_NAMES, Economy,
-                       OCRMetrics, OCRReport, RunMeta, RunResult)
+                       OCRMetrics, OCRReport, RunMeta, RunReach, RunResult)
 from ..storage import db
-from . import absence, discovery, extraction, mapping, scoring, translate, websearch
+from . import absence, discovery, extraction, mapping, portal, scoring, translate, websearch
 from .ocr import get_document_text
 
 
@@ -224,7 +224,7 @@ def _no_evidence_placeholders(run_id, economy, indicators, mappings, log,
             # a human instead of auto-accepting it.
             lost, planned = gaps[ind.indicator_id]
             out.append(EvidenceMapping(
-                mapping_id=f"map-notassessed-{ind.indicator_id.lower()}",
+                mapping_id=f"map-notassessed-{run_id}-{ind.indicator_id.lower()}",
                 run_id=run_id, economy=economy, pillar=ind.pillar,
                 indicator_id=ind.indicator_id,
                 law_name="Not assessed", law_number=None, last_amended=None,
@@ -244,7 +244,10 @@ def _no_evidence_placeholders(run_id, economy, indicators, mappings, log,
             ))
             continue
         out.append(EvidenceMapping(
-            mapping_id=f"map-noevidence-{ind.indicator_id.lower()}",
+            # The run id belongs in it: the store's key is this id alone, so without it every
+            # new run took these rows away from the run before (2026-12-23: Russia kept 6 of 9
+            # because Singapore, two runs later, had claimed three).
+            mapping_id=f"map-noevidence-{run_id}-{ind.indicator_id.lower()}",
             run_id=run_id, economy=economy, pillar=ind.pillar, indicator_id=ind.indicator_id,
             law_name="No provision found", law_number=None, last_amended=None,
             article_section="N/A", location_ref=None,
@@ -483,6 +486,7 @@ def run_pipeline(
     translation_enabled: bool | None = None,
     use_result_cache: bool = True,
     reuse_documents: list | None = None,
+    first_reach: RunReach | None = None,
 ) -> RunResult:
     """Run the pipeline end to end.
 
@@ -491,7 +495,8 @@ def run_pipeline(
     what the live-test template means by "documents fetched during this pass: must be 0". It is
     also the only way an engine comparison is honest: two live crawls minutes apart can differ
     in what the portal served, so without it a difference between engines could just as easily
-    be a difference in the weather.
+    be a difference in the weather. `first_reach` is that run's `meta.reach`: laws the first pass
+    could not get are missing from the second as well, and it must say so too.
     """
     run_id = "run-" + uuid.uuid4().hex[:8]
     t0 = time.perf_counter()
@@ -552,6 +557,8 @@ def run_pipeline(
     # discover across all requested pillars (union) — or use a single provided file
     _t = time.perf_counter()
     seen, docs = set(), []
+    asked_before = portal.answers()
+    missed: list[tuple[str, str]] = []        # (kind, host) of documents that did not arrive
     live_discovery = reuse_documents is None and not pdf_path
     if reuse_documents is not None:
         docs = list(reuse_documents)
@@ -564,6 +571,7 @@ def run_pipeline(
             log(f"[discovery] {len(missing)} of them have no cached body and will be skipped: "
                 + ", ".join(d.title[:40] for d in missing[:3]))
             docs = [d for d in docs if d.local_path]
+            missed += [("unreachable", "")] * len(missing)
             if not docs:
                 _explain_lost_cached_bodies(economy, len(missing), log=log)
     elif pdf_path:
@@ -683,7 +691,8 @@ def run_pipeline(
     _t = time.perf_counter()
     fetched = 0
     if not use_samples and not pdf_path and reuse_documents is None:
-        from .fetch import fetch_to_cache
+        from urllib.parse import urlsplit
+        from .fetch import UNAVAILABLE, fetch_to_cache, why_missing
         from .discovery import _resolve_pdf_url
         kept, by_content = [], {}   # sha256 -> doc already kept
         for d in docs:
@@ -695,6 +704,8 @@ def run_pipeline(
             fetch_url, _ = _resolve_pdf_url(d.economy, d.source_url)   # landing -> PDF body
             fr = fetch_to_cache(fetch_url, log=log)
             if not fr:
+                kind, _why = why_missing(fetch_url) or (UNAVAILABLE, "")
+                missed.append((kind, urlsplit(fetch_url).hostname or ""))
                 continue
             # Content-level dedup: title normalisation can miss a law surfaced under two
             # very different search titles; here the fetched bytes are identical, so the
@@ -744,6 +755,17 @@ def run_pipeline(
     for ex_ in early_ex:
         ex_.shutdown(wait=True)
     _retrieval.flush_prewarm()
+
+    # What this run may say about absence, decided before anything is graded.
+    listing = {h: (a - asked_before.get(h, (0, 0))[0], m - asked_before.get(h, (0, 0))[1])
+               for h, (a, m) in portal.answers().items()} if live_discovery and not use_samples else {}
+    reach = run_reach.assess(
+        listed=len(docs) + len(missed), read=len({p.doc_id for p in provisions}),
+        provisions=len(provisions), missed=missed, listing=listing, prior=first_reach)
+    if not run_reach.can_say_absent(reach):
+        log(f"[error] {reach.reason} What was not found is reported as Not assessed, never as "
+            f"absent, and the exported files carry {run_reach.file_tag(reach)[1:]} in their name.")
+        log("[error] what to do: wait until the portal answers again, then run this economy again")
 
     # Same-law dedup by resolved name. A portal serves one law under several URLs whose
     # bytes differ (an as-enacted gazette snapshot vs the current consolidated edition both
@@ -806,9 +828,13 @@ def run_pipeline(
         _t = time.perf_counter()
         for m in mappings:
             m.finding = FINDING_MEASURE
-        absent, _rep = absence.find_absences(
-            run_id, indicators, provisions, mappings, shortlists, llm, docs=docs,
-            doc_tags=doc_tags, gaps=grading_gaps, with_score=do_score, log=log)
+        absent = []
+        if run_reach.can_say_absent(reach):
+            absent, _rep = absence.find_absences(
+                run_id, indicators, provisions, mappings, shortlists, llm, docs=docs,
+                doc_tags=doc_tags, gaps=grading_gaps, with_score=do_score, log=log)
+        else:
+            log("[absence] skipped: this run did not read enough to say what is absent")
         if absent:
             _tag_discoveries(absent, log)
             mappings.extend(absent)
@@ -822,7 +848,7 @@ def run_pipeline(
         for m in placeholders:
             m.finding = m.finding or (FINDING_NOT_ASSESSED if m.law_name == "Not assessed"
                                       else None)
-    mappings.extend(placeholders)
+    mappings.extend(run_reach.withhold(placeholders, reach))
 
     # Working translation of Law Name + Verbatim Snippet, for a reviewer who does not read the
     # statute language. LAST, and after the placeholders, on purpose: it reads the final row
@@ -868,13 +894,15 @@ def run_pipeline(
         model_version=llm.model_version,
         ocr_reports=ocr_reports,
         cost=meter.report(),
+        reach=reach,
     )
     log(f"[cost] {meta.cost.get('total_usd', 0):.4f} USD"
         + ("" if meta.cost.get("total_is_complete") else
            f"  (floor — unpriced: {', '.join(meta.cost.get('unpriced', []))})"))
     db.finish_run(meta)
     result = RunResult(meta=meta, mappings=mappings)
-    if settings.result_cache_enabled:
+    # A run the portal cut short is never replayed as the answer: the next click must ask again.
+    if settings.result_cache_enabled and run_reach.can_say_absent(reach):
         try:
             # Same configuration, same key, same file: a new live run replaces the old one.
             cache_f.write_text(result.model_dump_json(), encoding="utf-8")

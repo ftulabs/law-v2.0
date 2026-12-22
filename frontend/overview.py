@@ -6,8 +6,11 @@ opens the place where you act on it.
 """
 from __future__ import annotations
 
+from html import escape
+
 import streamlit as st
 
+from backend import run_reach
 from backend.schemas import Economy
 from backend.storage import db, verdicts
 
@@ -53,11 +56,26 @@ def unfinished(runs: list[dict], active_since: str | None = None) -> list[dict]:
             and not (active_since and (r["started_at"] or "") >= active_since)]
 
 
+def no_result(runs: list[dict]) -> list[dict]:
+    """Runs that ended but read no law, or too little of it. A country with a newer complete run
+    has been dealt with, so its older failures are left out."""
+    out, fine = [], set()
+    for r in runs:                                    # newest first
+        if r["finished_at"]:
+            for p in stored.pillars_of(r):
+                if run_reach.can_say_absent(db.reach_of(r)):
+                    fine.add((r["economy"], p))
+                elif (r["economy"], p) not in fine and r not in out:
+                    out.append(r)
+    return out
+
+
 def _cell(col, economy: str, pillar: int, s) -> None:
     label = "Not run yet"
     if s.exists:
         label = f"{day_text(s.run['finished_at'])}, " + (f"{s.to_check} to check" if s.to_check
                                                         else "none to check")
+        label += ", incomplete" if s.incomplete else ""
     if col.button(label, key=f"ov_{economy}_{pillar}", width="stretch"):
         st.session_state.update(economy=economy, pillar=pillar)
         if s.exists:
@@ -108,9 +126,15 @@ def render(user) -> None:
                     _cell(col, e, p, statuses[(e, p)])
     with right:
         job = runner.running(user.user_id)
-        failed = unfinished(db.list_runs(limit=100), job.started if job else None)[:5]
+        recent = db.list_runs(limit=100)
+        failed = unfinished(recent, job.started if job else None)[:5]
+        cut_short = no_result(recent)[:5]
         shell.heading("Did not finish")
-        if failed:
+        for r in cut_short:
+            st.markdown(f'<p class="vt-small"><b>{econ_label(r["economy"])}</b>, topic '
+                        f'{", ".join(map(str, stored.pillars_of(r)))}, {when_text(r["finished_at"])}. '
+                        f'{escape(db.reach_of(r).reason)}</p>', unsafe_allow_html=True)
+        if failed or cut_short:
             for r in failed:
                 st.markdown(f'<p class="vt-small"><b>{econ_label(r["economy"])}</b>, topic '
                             f'{", ".join(map(str, stored.pillars_of(r)))}, started '

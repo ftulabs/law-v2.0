@@ -22,6 +22,9 @@ DEMO = ROOT / "outputs" / "demo" / "veritrade_demo.db"
 os.environ["DATABASE_URL"] = f"sqlite:///{DEMO.as_posix()}"
 sys.path.insert(0, str(ROOT))
 
+from backend import run_reach                                     # noqa: E402
+from backend.schemas import RunMeta                               # noqa: E402
+
 
 def load(folder: Path, economies: list[str]) -> list[str]:
     """Copy the newest finished run of each economy out of `folder`/runs.db. Its run ids."""
@@ -31,10 +34,13 @@ def load(folder: Path, economies: list[str]) -> list[str]:
     done = []
     with dst:                                       # one transaction: all of it or none
         for ec in economies:
-            run = src.execute("SELECT run_id FROM runs WHERE economy=? AND finished_at IS NOT NULL "
-                              "ORDER BY started_at DESC LIMIT 1", (ec,)).fetchone()
+            # The newest that read enough law to be shown as a result (backend/run_reach.py).
+            run = next(((rid,) for rid, meta in src.execute(
+                "SELECT run_id, meta_json FROM runs WHERE economy=? AND finished_at IS NOT NULL "
+                "ORDER BY started_at DESC", (ec,)).fetchall()
+                if run_reach.can_say_absent(run_reach.of(RunMeta.model_validate_json(meta)))), None)
             if not run:
-                sys.exit(f"no finished {ec} run in {folder}")
+                sys.exit(f"no finished and complete {ec} run in {folder}")
             if dst.execute("SELECT 1 FROM runs WHERE run_id=?", run).fetchone():
                 print(f"{ec} {run[0]}: already there")
                 continue

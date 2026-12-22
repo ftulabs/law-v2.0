@@ -15,7 +15,7 @@ from backend.auth import ADMIN, RESEARCHER
 from backend.rdtii.indicators import get_indicators
 from backend.rdtii.indicators_wide import PILLAR_NAMES
 from backend.schemas import ECONOMY_UN_NAME
-from backend.storage import verdicts
+from backend.storage import db, verdicts
 
 #: Tabs of a result per role. A researcher reads, checks and downloads; what exposes the
 #: pipeline's internals belongs to the administrator.
@@ -84,6 +84,7 @@ def _topic_note(s) -> str:
     if not s.exists:
         return "Not run yet"
     return (f"Finished {day_text(s.run['finished_at'])}, "
+            + ("incomplete, " if s.incomplete else "")
             + (f"{s.to_check} rows to check" if s.to_check else "nothing left to check"))
 
 
@@ -137,6 +138,8 @@ def render(user) -> None:
             st.markdown(empty_state_html(economy, pillar), unsafe_allow_html=True)
             return
         shell.heading("Latest result")
+        if s.incomplete:
+            shell.reach_notice(db.reach_of(s.run), admin=False)
         st.markdown(f'<dl class="vt-kv"><dt>Finished</dt><dd>{when_text(s.run["finished_at"])}</dd>'
                     f'<dt>Indicators with evidence</dt><dd>{s.covered} of '
                     f'{len(get_indicators(pillar))}</dd>'

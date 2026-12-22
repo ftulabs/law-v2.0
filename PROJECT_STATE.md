@@ -270,18 +270,30 @@ Priority order. `[ ]` not started · `[~]` in progress · `[x]` done (move to §
   Thailand run peaks at **4.8 GB**. CER against the text layer on three Thai pages: 7.7 / 14.7 / 1.5% at 960,
   15.6 / 20.1 / 30.9% at 1280; the bundled English scan 0.0% at both. Thai OCR stays above
   the 5% bar on two of those three pages.
-- **DEFECT, open: a bot-challenge page is stored as the law's text.** *What:* SSO's challenge is
-  HTTP 202 with ~2.4 KB of HTML; the fetch layer (`fetch.py`) accepts it as a body and caches it for
-  24 h (`portal.looks_like_a_challenge` guards only the listing requests). Seen 2026-12-23 on 28 of
-  29 Singapore Acts; those files were moved out of the cache. *Consequence:* a run on 1 of 29 laws
-  ends normally with 50 rows, 7 auto-accepted, and says Singapore has no cybersecurity law.
-  *Proposed:* apply the same challenge test in `fetch_to_cache`, store nothing, count the document
-  as not fetched, and stop asking the host after a few in a row.
-- **DEFECT, open: a search that reached nothing is reported as a finding.** *What:* RU fetched 0
-  documents, yet the run wrote nine "No provision found" rows saying the pipeline "searched the
-  official portal … found no active provision", all auto-accepted. *Consequence:* a portal
-  outage reads as "this country has no such law". *Proposed:* with 0 documents read, write "Not
-  assessed" and hold for review (`orchestrator._no_evidence_placeholders`).
+- **FIXED 2026-12-23 (58e3933): a bot-challenge page was stored as the law's text.** *Was:* SSO's
+  challenge is HTTP 202 with ~2.4 KB of HTML; the fetch layer took it as the body and cached it for
+  24 h, on 28 of 29 Singapore Acts, and the run said Singapore has no cybersecurity law. *Now:*
+  `fetch._store`, the one door into the cache, refuses a challenge and any status but 200, and a
+  challenge already in the cache is not served. A full page that only carries the vendor's script is
+  still accepted (`portal.looks_like_a_challenge`, one detector for every lane). Each lost document
+  keeps its reason (`fetch.why_missing`); a refused one gets one visit to the existing browser lane;
+  after three refusals in a row the host is left alone for 10 minutes. A landing page no longer
+  stands in for a law its host refused. *Not verified:* a live Singapore run since.
+- **FIXED 2026-12-23: a search that reached nothing was reported as a finding.** *Was:* RU fetched 0
+  documents and the run wrote nine auto-accepted "no active provision" rows. *Now:*
+  `backend/run_reach.py` decides once per run whether it read enough law to say what is absent, and
+  stores it in `RunMeta.reach`. `not_run` = no legal text read; `incomplete` = 20% or more of the
+  chosen laws unread, or half of the listing pages (at least 3) unanswered. The seven good runs of
+  2026-12-22 lost 0% to 0.2%. Neither state may claim absence: those rows become "Not assessed",
+  held for review, no score, with the reason in Notes; the 14 columns are unchanged. The absence
+  step, exports (`_INCOMPLETE` / `_NOT_RUN` in the file name), result cache, latest result, screens,
+  `measured_run.py`, `score_round2.py` and `load_demo.py` all ask it. A complete older run is shown
+  before a newer incomplete one. *Also fixed:* "No provision found" rows had one id per indicator
+  for ALL runs, so a later run took them from earlier ones (RU kept 6 of 9). Rows already lost in
+  stored databases do not come back.
+  *Still open:* the lanes with their own HTTP client (AU, MY, IN, MN, TH) do not count unanswered
+  SEARCH requests, so a partly failed search there is not flagged (a total failure is `not_run`);
+  runs stored before this carry no reach, so an old Singapore-type run is not recognised.
 - **Quotes are checked on the ORIGINAL document (2026-12-22, completed 2026-12-23;
   `frontend/original*.py`, `backend/export/source_file.py`, `backend/pipeline/originals.py`).** The
   pane opens on the published PDF page or web page with the quote marked. Every row on show has its

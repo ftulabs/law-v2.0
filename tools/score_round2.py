@@ -179,7 +179,8 @@ def answer_key(economy: str, pillars: list[int] | None = None) -> dict[str, list
 
 def latest_run(economy: str, pillar: int) -> Path | None:
     hits = glob.glob(str(ROOT / "outputs" / f"{economy}_P{pillar}_*.csv"))
-    hits = [h for h in hits if not h.endswith("_scored.csv")]
+    hits = [h for h in hits
+            if not h.endswith(("_scored.csv", "_INCOMPLETE.csv", "_NOT_RUN.csv"))]
     return Path(max(hits, key=os.path.getmtime)) if hits else None
 
 

@@ -56,6 +56,7 @@ sys.path.insert(0, str(ROOT))
 OPEN_HOUR, CLOSE_HOUR = 18, 7
 MAX_IN_FLIGHT = 16
 EXIT_CONNECTION, EXIT_WINDOW, EXIT_REFUSED, EXIT_NOTHING_READ, EXIT_MEMORY = 3, 4, 5, 6, 7
+EXIT_INCOMPLETE = 8
 MAX_PRIVATE_GB, THREADS = 12.0, 4
 PAID_KEYS = ("OPENROUTER_API_KEY", "VLM_OCR_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY",
              "GEMINI_API_KEY", "SERPER_API_KEY")
@@ -194,6 +195,7 @@ def cmd_run(a) -> int:
     from backend.console import enable_utf8_stdio
     enable_utf8_stdio()
     guard, settings = install_guard()
+    from backend import run_reach
     from backend.export import export_csv, export_json
     from backend.pipeline import grade_cache
     from backend.pipeline.orchestrator import run_pipeline
@@ -221,14 +223,12 @@ def cmd_run(a) -> int:
         print(f"[measured] the run used '{result.meta.llm_provider}', not the local grader; "
               f"nothing exported")
         return 1
-    if not result.meta.provisions_extracted:
-        # The pipeline writes "No provision found" for all nine indicators, which reads as an
-        # answer about the economy. Nothing was read, so there is nothing to score.
-        print(f"[measured] {econ.value}: discovery reached no legal text; nothing exported",
-              flush=True)
+    reach = run_reach.of(result.meta)
+    if reach.state == run_reach.NOT_RUN:
+        print(f"[measured] {econ.value}: {reach.reason} Nothing exported", flush=True)
         return EXIT_NOTHING_READ
     stem = f"{econ.value}_P67_{datetime.now(timezone.utc).strftime('%Y%m%d-%H%M%S')}"
-    export_csv(result.mappings, result.meta.run_id, out, out_stem=stem)
+    export_csv(result.mappings, result.meta.run_id, out, out_stem=stem, meta=result.meta)
     export_json(result, out, out_stem=stem)
     stats = getattr(grade_cache, "_stats", {})
     (out / f"{stem}_calls.json").write_text(json.dumps(
@@ -237,6 +237,10 @@ def cmd_run(a) -> int:
         indent=1), encoding="utf-8")
     print(f"[measured] {econ.value} done -> {stem} sent={dict(guard.sent)} "
           f"failed={dict(guard.failed)} cached={stats.get('hit', 0)}", flush=True)
+    if reach.state == run_reach.INCOMPLETE:
+        # Its files are named so that the scoring tools do not pick them up.
+        print(f"[measured] {econ.value} NOT TO BE SCORED. {reach.reason}", flush=True)
+        return EXIT_INCOMPLETE
     return 0
 
 
@@ -329,6 +333,7 @@ def run_night(economies, last_start, start_one, probe_=probe, sleep=time.sleep,
                     EXIT_WINDOW: "halted: window closed",
                     EXIT_REFUSED: "stopped: a listing host refused us",
                     EXIT_NOTHING_READ: "not run: discovery reached no legal text",
+                    EXIT_INCOMPLETE: "incomplete: the portal refused part of the law; not scored",
                     EXIT_MEMORY: "not run: memory"}.get(rc, f"failed (exit {rc})")
         if rc in (EXIT_CONNECTION, EXIT_WINDOW):
             done.update({e: "not started: " + done[ec] for e in economies[n + 1:]})

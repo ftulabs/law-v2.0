@@ -96,11 +96,12 @@ def pipeline_run(req: RunRequest):
         req.economy, req.pillars, use_samples=req.use_samples, top_k=req.top_k, log=lambda *_: None,
         ocr_provider=req.ocr_provider, llm_provider=req.llm_provider,
         llm_model=req.llm_model, llm_api_key=req.llm_api_key)
-    csv_path = export_csv(result.mappings, result.meta.run_id)
+    csv_path = export_csv(result.mappings, result.meta.run_id, meta=result.meta)
     json_path = export_json(result)
     exports = {"csv": str(csv_path), "json": str(json_path)}
     if any(m.raw_score is not None for m in result.mappings):
-        exports["scored_csv"] = str(export_scored_csv(result.mappings, result.meta.run_id))
+        exports["scored_csv"] = str(export_scored_csv(result.mappings, result.meta.run_id,
+                                                      meta=result.meta))
     return {
         "run": result.meta.model_dump(),
         "summary": workflow.summary(result.meta.run_id),
@@ -155,4 +156,4 @@ def export(run_id: str):
         raise HTTPException(404, "run not found")
     mappings = db.list_mappings(run_id=run_id)
     result = RunResult(meta=meta, mappings=mappings)
-    return {"csv": str(export_csv(mappings, run_id)), "json": str(export_json(result))}
+    return {"csv": str(export_csv(mappings, run_id, meta=meta)), "json": str(export_json(result))}

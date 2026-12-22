@@ -103,11 +103,15 @@ def main() -> None:
     ts = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
     stem = f"{economy.value}_P{''.join(map(str, pillars))}_{ts}"
     if args.format in ("csv", "both"):
-        print("CSV ", export_csv(result.mappings, result.meta.run_id, out_dir, out_stem=stem))
+        print("CSV ", export_csv(result.mappings, result.meta.run_id, out_dir, out_stem=stem,
+                                  meta=result.meta))
         if any(m.raw_score is not None for m in result.mappings):
-            print("SCORED CSV", export_scored_csv(result.mappings, result.meta.run_id, out_dir, out_stem=stem))
+            print("SCORED CSV", export_scored_csv(result.mappings, result.meta.run_id, out_dir,
+                                                  out_stem=stem, meta=result.meta))
     if args.format in ("json", "both"):
         print("JSON", export_json(result, out_dir, out_stem=stem))
+    if result.meta.reach and result.meta.reach.reason:
+        print("NOT A COMPLETE RESULT:", result.meta.reach.reason)
 
 
 if __name__ == "__main__":

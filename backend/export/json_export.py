@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+from .. import run_reach
 from ..config import settings
 from ..schemas import EvidenceMapping, RunResult
 from . import source_file, source_text
@@ -16,6 +17,7 @@ from . import source_file, source_text
 
 def build_payload(result: RunResult) -> dict:
     from ..pipeline.scoring import aggregate_indicator_scores
+    rows = run_reach.withhold(result.mappings, run_reach.of(result.meta))
     payload: dict = {
         "run": result.meta.model_dump(),
         "provider_versions": {
@@ -23,13 +25,13 @@ def build_payload(result: RunResult) -> dict:
             "llm_provider": result.meta.llm_provider,
             "model_version": result.meta.model_version,
         },
-        "summary": _summary(result.mappings),
+        "summary": _summary(rows),
         # document-level OCR proof (scanned PDFs): provider + measured CER vs reference,
         # independent of whether those provisions were mapped. Technical-judge audit path.
         "ocr_reports": [r.model_dump() for r in result.meta.ocr_reports],
-        "mappings": [_mapping_payload(m) for m in result.mappings],
+        "mappings": [_mapping_payload(m) for m in rows],
     }
-    agg = aggregate_indicator_scores(result.mappings)
+    agg = aggregate_indicator_scores(rows)
     if agg:
         payload["analytical_index"] = {
             "_note": "not part of the submission — RDTII index computation only",
@@ -116,6 +118,7 @@ def export_json(result: RunResult, out_dir: Path | None = None, out_stem: str | 
         source_file.persist_run(result)
     except Exception:  # noqa: BLE001
         pass
-    path = Path(out_dir) / f"{out_stem or ('veritrade_' + result.meta.run_id)}.json"
+    tag = run_reach.file_tag(run_reach.of(result.meta))
+    path = Path(out_dir) / f"{out_stem or ('veritrade_' + result.meta.run_id)}{tag}.json"
     path.write_text(json.dumps(build_payload(result), indent=2, ensure_ascii=False), encoding="utf-8")
     return path

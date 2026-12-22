@@ -15,7 +15,7 @@ from pathlib import Path
 import pandas as pd
 import streamlit as st
 
-from backend import auth
+from backend import auth, run_reach
 from backend.export import export_csv, export_json, export_scored_csv
 from backend.rdtii.indicators import get_indicator
 from backend.review import workflow
@@ -90,6 +90,10 @@ def render(user) -> None:
                 nav.go("run")
             return
         mappings = db.list_mappings(run_id=run["run_id"])
+        reach = db.reach_of(run)
+        if reach.state == run_reach.NOT_RUN:
+            shell.reach_notice(reach, admin)
+            return
     else:
         economy, pillar = st.session_state.get("economy"), st.session_state.get("pillar")
         if not economy or not pillar:
@@ -106,6 +110,8 @@ def render(user) -> None:
         st.warning("This analysis recorded no rows. Run it again to get a result.")
         return
 
+    reach = db.reach_of(run)
+    mappings = run_reach.withhold(mappings, reach)
     waiting, done = stored.queue(mappings), stored.decided(mappings)
     check = st.session_state.get("check")
     if check and check[0] == run_id:
@@ -121,6 +127,7 @@ def render(user) -> None:
                       f'{when_text(run["finished_at"])}.</p>', unsafe_allow_html=True)
         if c[1].button("Change country or topic", key="res_change", width="stretch"):
             nav.go("arrive")
+    shell.reach_notice(reach, admin)
     stored_at = st.session_state.get("served_from_cache", {}).get(run_id)
     if stored_at:
         st.info(f"**Stored result from {when_text(stored_at)}.** No portal was contacted and no "
@@ -310,7 +317,8 @@ def _about(mappings, meta, inds, admin: bool) -> None:
                 ("Cited as not imposed", sum(m.review_status.value in SUBMITTABLE_STATUSES
                                              for m in absent)),
                 ("Set aside, too weak to use", n("quarantined")),
-                ("Indicators with no law found", sum(evidence.is_no_evidence(m) for m in mappings))]
+                ("Indicators with no law found", sum(evidence.is_no_evidence(m) and m.law_name != "Not assessed"
+                                                  for m in mappings))]
         st.markdown('<dl class="vt-kv">' + "".join(f"<dt>{k}</dt><dd>{v}</dd>" for k, v in rows)
                     + "</dl>", unsafe_allow_html=True)
         tiles = evidence.scorecard_html(mappings)
@@ -386,13 +394,12 @@ def _details(mappings) -> None:
     if evidence.is_no_evidence(m):
         # A no-evidence row has nothing to score or quote — show a clean explanation instead
         # of an all-zero confidence breakdown that reads as a broken result.
-        st.markdown(f"### {m.indicator_id} — No relevant law found")
+        title, text = evidence.no_evidence_text(m)
+        st.markdown(f"### {m.indicator_id} — {title}")
         st.markdown(f'<div class="cite">{m.economy.value} &middot; Pillar {m.pillar}</div>', unsafe_allow_html=True)
-        st.markdown('<div class="quote">The official portal was searched for this indicator and no active '
-                    'provision matched its legal test. It appears in the submission file as an explicit '
-                    '“No evidence” row, so the indicator is never left blank.</div>', unsafe_allow_html=True)
+        st.markdown(f'<div class="quote">{text}</div>', unsafe_allow_html=True)
         if m.source_url:
-            st.markdown(f'<div class="srcurl">Searched · <a href="{m.source_url}">{evidence.host(m.source_url)}</a></div>',
+            st.markdown(f'<div class="srcurl">Portal · <a href="{m.source_url}">{evidence.host(m.source_url)}</a></div>',
                         unsafe_allow_html=True)
     elif evidence.is_cited_absence(m):
         # No confidence breakdown: the figures would read as "how sure we are it was found".
@@ -514,10 +521,10 @@ def _download(mappings, meta, run_id: str, admin: bool) -> None:
                 unsafe_allow_html=True)
     sub_only = st.toggle("Submission set only — leave out rejected & set-aside rows", value=True,
                          help="Keeps sector-flagged and low-confidence rows out of the official submission.")
-    csv_path = export_csv(mappings, run_id, submission_only=sub_only)
+    csv_path = export_csv(mappings, run_id, submission_only=sub_only, meta=meta)
     json_path = export_json(result)
     has_scores = any(m.raw_score is not None for m in mappings)
-    scored_path = export_scored_csv(mappings, run_id, submission_only=sub_only) if has_scores else None
+    scored_path = export_scored_csv(mappings, run_id, submission_only=sub_only, meta=meta) if has_scores else None
     n_rows = len(pd.read_csv(csv_path, dtype=str))   # records, not lines: quotes span lines
     _exported = split_findings(
         [m for m in mappings if not sub_only or m.review_status.value in SUBMITTABLE_STATUSES],

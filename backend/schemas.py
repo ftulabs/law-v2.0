@@ -335,6 +335,20 @@ class OCRReport(BaseModel):
     cer_under_5pct: Optional[bool] = None    # rubric pass/fail when CER was measured
 
 
+class RunReach(BaseModel):
+    """How much of the law it went for a run actually read. Decided by `backend/run_reach.py`."""
+    state: str = "complete"                  # complete | incomplete | not_run
+    reason: str = ""                         # one plain sentence, for the row, the log, the screen
+    documents_listed: int = 0
+    documents_read: int = 0                  # gave at least one provision
+    documents_refused: int = 0               # bot check, 202, 403, 429
+    documents_unreachable: int = 0           # timeout, DNS, 5xx
+    documents_unreadable: int = 0            # dead link, closed by robots.txt, or no law text in it
+    listing_requests: int = 0
+    listing_unanswered: int = 0
+    hosts: list[str] = Field(default_factory=list)      # the hosts that refused or were down
+
+
 class RunMeta(BaseModel):
     run_id: str
     economy: Economy
@@ -367,6 +381,8 @@ class RunMeta(BaseModel):
     # A screen that shows those figures without this date presents a stored answer as a live
     # one, which is exactly what the panel is testing for.
     served_from_cache: Optional[str] = None
+    # None on runs stored before 2026-12-23; read it through `run_reach.of`.
+    reach: Optional[RunReach] = None
 
 
 class RunResult(BaseModel):
@@ -415,8 +431,8 @@ TRANSLATION_COLUMNS = [
 ]
 
 #: `law_name` of the rows written for an indicator with no evidence: "No provision found" when
-#: the run graded it and found nothing, "Not assessed" when grading calls were lost and the run
-#: cannot say. Neither is a law; every consumer that skips placeholders must skip both.
+#: the run graded it and found nothing, "Not assessed" when grading calls were lost, or the law
+#: itself was never read, and the run cannot say. Neither is a law; every consumer that skips placeholders must skip both.
 PLACEHOLDER_LAW_NAMES = frozenset({"No provision found", "Not assessed"})
 
 #: `finding` values, and the words that open the Notes cell of every absence row. The official

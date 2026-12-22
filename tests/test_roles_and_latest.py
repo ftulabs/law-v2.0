@@ -287,6 +287,50 @@ def test_the_researcher_result_has_the_matrix_and_no_run_control(store, monkeypa
     assert calls == []
 
 
+def _cut_short(run_id, finished, state, reason, rows):
+    """A finished run whose envelope says it did not read enough law (backend/run_reach.py)."""
+    from backend.schemas import RunMeta, RunReach
+    from backend.storage import db
+    db.init_db()
+    _run(run_id, "SG", [6], finished, finished, rows)
+    db.finish_run(RunMeta(run_id=run_id, economy="SG", pillars=[6], started_at=finished,
+                          finished_at=finished, reach=RunReach(state=state, reason=reason)))
+
+
+def test_a_run_that_read_nothing_is_never_shown_as_a_result(store, tmp_path, monkeypatch, _restore_main):
+    from backend.config import settings
+    monkeypatch.setattr(settings, "output_dir", str(tmp_path))
+    why = "Not run: portal unreachable (portal.test). No legal text was read."
+    _cut_short("run-none", "2026-12-10T10:00:00", "not_run", why, [_mapping("run-none")])
+    at, _ = _app(monkeypatch, "researcher", "results")
+    at.session_state["economy"], at.session_state["pillar"] = "SG", 6
+    at.run()
+    assert not at.exception, at.exception
+    assert "No analysis has been run" in _text(at) and not at.tabs
+    # the administrator opens the run itself: the reason, and no matrix or download
+    at, _ = _app(monkeypatch, "admin", "results")
+    at.run()
+    assert not at.exception, at.exception
+    assert why in at.error[0].value and not at.tabs
+    at, _ = _app(monkeypatch, "admin", "overview")
+    at.run()
+    assert not at.exception, at.exception
+    assert why in _text(at) and "Every analysis finished" not in _text(at)
+
+
+def test_a_run_the_portal_cut_short_carries_its_warning(store, tmp_path, monkeypatch, _restore_main):
+    from backend.config import settings
+    monkeypatch.setattr(settings, "output_dir", str(tmp_path))
+    why = "Incomplete: 28 of 29 laws were not read (28 refused by the portal) (portal.test)."
+    _cut_short("run-part", "2026-12-10T10:00:00", "incomplete", why, [_mapping("run-part")])
+    for section in ("results", None):
+        at, _ = _app(monkeypatch, "researcher", section)
+        at.session_state["economy"], at.session_state["pillar"] = "SG", 6
+        at.run()
+        assert not at.exception, at.exception
+        assert any(why in w.value and "unknown, not absent" in w.value for w in at.warning)
+
+
 def test_the_run_service_refuses_a_researcher():
     """The screens hide the button; this is what holds if someone gets past them."""
     from backend import auth

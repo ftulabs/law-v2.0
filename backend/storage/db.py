@@ -18,7 +18,8 @@ from datetime import datetime, timezone
 from sqlalchemy import delete, insert, select, update
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
-from ..schemas import DiscoveredDoc, EvidenceMapping, Provision, RunMeta
+from .. import run_reach
+from ..schemas import DiscoveredDoc, EvidenceMapping, Provision, RunMeta, RunReach
 from .engine import (
     documents, get_engine, init_schema, mappings, provisions, review_log, runs,
 )
@@ -137,6 +138,17 @@ def list_runs(user_id: str | None = None, limit: int | None = None) -> list[dict
     return [dict(r._mapping) for r in rows]
 
 
+_REACH: dict[tuple, RunReach] = {}      # a finished run never changes; its envelope can be 2 MB
+
+
+def reach_of(run: dict) -> RunReach:
+    """Whether a row of the run index read enough law to be a result (`run_reach`)."""
+    key = (str(get_engine().url), run["run_id"], run["finished_at"])
+    if key not in _REACH:
+        _REACH[key] = run_reach.of(get_run(run["run_id"]))
+    return _REACH[key]
+
+
 def latest_run_for(economy: str, pillar: int) -> dict | None:
     """The most recent COMPLETED run that produced rows for (economy, pillar), or None.
 
@@ -146,6 +158,9 @@ def latest_run_for(economy: str, pillar: int) -> dict | None:
     pillars only, or produced nothing, cannot blank out an earlier good result. Runs are
     read across all accounts: the researcher did not launch them. Newest by finish time,
     run id as the tie-break so the answer is deterministic.
+
+    A run that read no law is not a result and is passed over. One that was cut short by the
+    portal is used only when there is no complete one: it must not replace a good answer.
     """
     code = str(getattr(economy, "value", economy) or "").upper()
     has_rows = (select(mappings.c.run_id)
@@ -155,11 +170,17 @@ def latest_run_for(economy: str, pillar: int) -> dict | None:
                 runs.c.finished_at, runs.c.user_id)
          .where(runs.c.economy == code, runs.c.finished_at.is_not(None),
                 runs.c.run_id.in_(has_rows))
-         .order_by(runs.c.finished_at.desc(), runs.c.run_id.desc())
-         .limit(1))
+         .order_by(runs.c.finished_at.desc(), runs.c.run_id.desc()))
     with get_engine().connect() as c:
-        row = c.execute(q).fetchone()
-    return dict(row._mapping) if row else None
+        found = [dict(r._mapping) for r in c.execute(q).fetchall()]
+    cut_short = None
+    for run in found:
+        state = reach_of(run).state
+        if state == run_reach.COMPLETE:
+            return run
+        if state == run_reach.INCOMPLETE:
+            cut_short = cut_short or run
+    return cut_short
 
 
 def latest_result(economy: str, pillar: int) -> tuple[dict | None, list[EvidenceMapping]]:

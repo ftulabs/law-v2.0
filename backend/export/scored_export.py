@@ -16,9 +16,10 @@ from __future__ import annotations
 import csv
 from pathlib import Path
 
+from .. import run_reach
 from ..config import settings
 from ..pipeline.scoring import aggregate_indicator_scores
-from ..schemas import ECONOMY_UN_NAME, SUBMITTABLE_STATUSES, EvidenceMapping
+from ..schemas import ECONOMY_UN_NAME, SUBMITTABLE_STATUSES, EvidenceMapping, RunMeta
 
 SCORED_COLUMNS = [
     "Pillar_ID",
@@ -63,16 +64,18 @@ def _row(m: EvidenceMapping) -> dict[str, str]:
 
 
 def export_scored_csv(mappings: list[EvidenceMapping], run_id: str, out_dir: Path | None = None,
-                      submission_only: bool = True, out_stem: str | None = None) -> Path:
+                      submission_only: bool = True, out_stem: str | None = None,
+                      meta: RunMeta | None = None) -> Path:
     """Write the Database-shaped scored CSV. Only rows that carry a raw_score are emitted
     (scoring may be disabled). Sorted by (pillar, indicator, score desc) for readability."""
     out_dir = out_dir or settings.output_path
-    rows = [m for m in mappings
+    reach = run_reach.of(meta)
+    rows = [m for m in run_reach.withhold(mappings, reach)
             if m.raw_score is not None
             and (not submission_only or m.review_status.value in SUBMITTABLE_STATUSES)]
     rows.sort(key=lambda m: (m.pillar, _indicator_num(m.indicator_id), -(m.raw_score or 0)))
 
-    path = Path(out_dir) / f"{out_stem or ('veritrade_' + run_id)}_scored.csv"
+    path = Path(out_dir) / f"{out_stem or ('veritrade_' + run_id)}{run_reach.file_tag(reach)}_scored.csv"
     with path.open("w", newline="", encoding="utf-8-sig") as f:
         writer = csv.DictWriter(f, fieldnames=SCORED_COLUMNS, quoting=csv.QUOTE_ALL)
         writer.writeheader()

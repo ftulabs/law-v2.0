@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass, field
 
+from backend import run_reach
 from backend.schemas import PLACEHOLDER_LAW_NAMES, SUBMITTABLE_STATUSES
 from backend.storage import db, verdicts
 
@@ -50,6 +51,7 @@ class Status:
     to_check: int = 0
     checked: int = 0
     covered: int = 0
+    incomplete: str = ""        # why, when the portal cut the run short
 
     @property
     def exists(self) -> bool:
@@ -57,8 +59,13 @@ class Status:
 
 
 def countries() -> set[str]:
-    """Countries with at least one finished analysis."""
-    return {r["economy"] for r in db.list_runs(limit=1000) if r["finished_at"]}
+    """Countries with at least one finished analysis that read some law."""
+    have: set[str] = set()
+    for r in db.list_runs(limit=1000):
+        if (r["finished_at"] and r["economy"] not in have
+                and db.reach_of(r).state != run_reach.NOT_RUN):
+            have.add(r["economy"])
+    return have
 
 
 def status(economy: str, pillar: int) -> Status:
@@ -69,4 +76,6 @@ def status(economy: str, pillar: int) -> Status:
     left = sum(m.mapping_id not in done for m in waiting)
     covered = {m.indicator_id for m in rows if not is_no_evidence(m) and not is_absence(m)
                and m.review_status.value in SUBMITTABLE_STATUSES}
-    return Status(run, rows, left, len(waiting) - left, len(covered))
+    reach = db.reach_of(run)
+    return Status(run, rows, left, len(waiting) - left, len(covered),
+                  "" if run_reach.can_say_absent(reach) else reach.reason)

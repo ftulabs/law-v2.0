@@ -241,7 +241,7 @@ In the interface: **Compare two models** → **Run both models**. Model B re-rea
 documents model A downloaded — discovery and fetching are skipped, no portal is contacted, and
 the run log says *"second pass — reusing N documents from the first, no portal was contacted"*.
 Code path: `run_pipeline(reuse_documents=...)` in
-[`backend/pipeline/orchestrator.py`](backend/pipeline/orchestrator.py#L485).
+[`backend/pipeline/orchestrator.py`](backend/pipeline/orchestrator.py#L488).
 
 Where downloaded documents are cached: **`data/cache/`** — one file per document named by the
 SHA-256 of its content, indexed by URL in `data/cache/_index.json` (`CACHE_DIR` in `.env`).
@@ -274,9 +274,9 @@ Built in and on by default — nothing to configure.
 
 | Setting | Value | Where it is set |
 | :--- | :--- | :--- |
-| Max requests per second per host | 1 (a 1-second gap per host; 2 s for `sso.agc.gov.sg`, which answers pressure with empty pages; a larger `Crawl-delay` from the host wins) | [`backend/config.py:292`](backend/config.py#L292) `crawl_delay_seconds`, applied in [`backend/pipeline/fetch.py:111`](backend/pipeline/fetch.py#L111) `_polite_wait` |
-| Parallel requests per host | 1 (documents are fetched one after another) | [`backend/pipeline/orchestrator.py:689`](backend/pipeline/orchestrator.py#L689) — sequential fetch loop |
-| robots.txt respected | yes | [`backend/config.py:300`](backend/config.py#L300) `crawl_respect_robots`; enforced at [`backend/pipeline/fetch.py:189`](backend/pipeline/fetch.py#L189) (downloads) and [`backend/pipeline/portal.py:93`](backend/pipeline/portal.py#L93) (portal listing pages) |
+| Max requests per second per host | 1 (a 1-second gap per host; 2 s for `sso.agc.gov.sg`, which answers pressure with empty pages; a larger `Crawl-delay` from the host wins) | [`backend/config.py:292`](backend/config.py#L292) `crawl_delay_seconds`, applied in [`backend/pipeline/fetch.py:154`](backend/pipeline/fetch.py#L154) `_polite_wait` |
+| Parallel requests per host | 1 (documents are fetched one after another) | [`backend/pipeline/orchestrator.py:698`](backend/pipeline/orchestrator.py#L698) — sequential fetch loop |
+| robots.txt respected | yes | [`backend/config.py:300`](backend/config.py#L300) `crawl_respect_robots`; enforced at [`backend/pipeline/fetch.py:233`](backend/pipeline/fetch.py#L233) (downloads) and [`backend/pipeline/portal.py:95`](backend/pipeline/portal.py#L95) (portal listing pages) |
 
 - A skipped URL is logged with its reason, never dropped silently.
 - A robots.txt that answers with a server error is treated as *disallowed*, except for hosts

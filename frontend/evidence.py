@@ -161,6 +161,16 @@ def is_no_evidence(m) -> bool:
     return (m.verbatim_snippet or "").strip().startswith("No evidence") or m.law_name in PLACEHOLDER_LAW_NAMES
 
 
+def no_evidence_text(m) -> tuple[str, str]:
+    """(heading, sentence) for a placeholder row: searched and not found, or never assessed."""
+    if m.law_name == "Not assessed":
+        return "Not assessed", (_html_mod.escape(m.mapping_rationale or "")
+                                or "This analysis could not judge the indicator.")
+    return "No relevant law found", (
+        "The official portal was searched and no active provision matched this test. It ships in "
+        "the submission file as an explicit “no evidence” row, so the indicator is never left blank.")
+
+
 def is_cited_absence(m) -> bool:
     """A row citing a real provision to show a measure is NOT imposed. The placeholder rows
     are also marked as absences but cite nothing; `is_no_evidence` handles those."""
@@ -369,14 +379,12 @@ def evidence_panel_html(m, split: bool = False):
 
     if is_no_evidence(m):
         where = (f'<a class="evlink" href="{m.source_url}" target="_blank">'
-                 f'Searched · {host(m.source_url)}</a>') if m.source_url else ""
+                 f'{"Portal" if m.law_name == "Not assessed" else "Searched"} · {host(m.source_url)}</a>') if m.source_url else ""
         html_ = (f'<div class="evp empty">{head}'
-                f'<h4>No relevant law found</h4>'
+                f'<h4>{no_evidence_text(m)[0]}</h4>'
                 f'<div class="evcite">{m.economy.value} · Pillar {m.pillar}</div>'
                 f'{legal_test_html(m.indicator_id)}'
-                f'<div class="nofind">The official portal was searched and no active provision '
-                f'matched this test. It ships in the submission file as an explicit '
-                f'“no evidence” row, so the indicator is never left blank.</div>{where}</div>')
+                f'<div class="nofind">{no_evidence_text(m)[1]}</div>{where}</div>')
         return (html_, "") if split else html_
 
     if is_cited_absence(m):

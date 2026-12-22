@@ -158,10 +158,18 @@ def render(user) -> None:
             runner.clear(user.user_id)
             st.rerun()
         return
-    shell.heading(f"{job.label} is finished")
+    not_run = job.reach is not None and job.reach.state == "not_run"
+    shell.heading(f"{job.label} has no result" if not_run else f"{job.label} is finished")
+    if job.reach is not None:
+        shell.reach_notice(job.reach, admin=True)
     st.markdown(job.snapshot()[0], unsafe_allow_html=True)
     st.markdown('<hr class="vt-rule" style="border:0">', unsafe_allow_html=True)
     c = st.columns([1, 1, 3])
+    if not_run:
+        if c[0].button("Set up the run again", type="primary", key="run_again", width="stretch"):
+            runner.clear(user.user_id)
+            st.rerun()
+        return
     if c[0].button("Open the result", type="primary", key="run_open", width="stretch"):
         st.session_state.update(run_id=job.run_id, economy=job.economy, pillar=job.pillars[0])
         if job.served_from_cache:

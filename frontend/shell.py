@@ -226,6 +226,20 @@ def lead(text: str) -> None:
     st.markdown(f'<p class="vt-lead">{text}</p>', unsafe_allow_html=True)
 
 
+def reach_notice(reach, admin: bool) -> None:
+    """Above anything a run shows when it did not read enough law (`backend/run_reach.py`)."""
+    if reach.state == "not_run":
+        st.error(f"**This analysis has no result.** {reach.reason} It does not mean the country "
+                 "has no such law. Run it again when the portal answers.",
+                 icon=":material/error:")
+    elif reach.state == "incomplete":
+        st.warning(f"**Part of the law is missing from this analysis.** {reach.reason} The rows "
+                   "below are quoted from laws that were read. An indicator marked \u201cNot assessed\u201d "
+                   "is unknown, not absent. "
+                   + ("Run it again when the portal answers." if admin else
+                      "Ask your administrator to run it again."), icon=":material/warning:")
+
+
 def to_top() -> None:
     """Scroll the page to its top. Moving to the next row keeps the browser where the Save
     button was, which is below the row the reviewer now has to read."""

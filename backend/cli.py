@@ -89,13 +89,15 @@ def run_pipeline_cmd(
                                      ocr_provider=ocr, llm_provider=llm, llm_model=llm_model)
     _print_mappings(result.mappings)
     if export:
-        csv_path = export_csv(result.mappings, result.meta.run_id)
+        csv_path = export_csv(result.mappings, result.meta.run_id, meta=result.meta)
         json_path = export_json(result)
         console.print(f"\n[green]CSV[/green]  {csv_path}")
         console.print(f"[green]JSON[/green] {json_path}")
         if any(m.raw_score is not None for m in result.mappings):
             from .export import export_scored_csv
-            console.print(f"[green]SCORED[/green] {export_scored_csv(result.mappings, result.meta.run_id)}")
+            console.print(f"[green]SCORED[/green] {export_scored_csv(result.mappings, result.meta.run_id, meta=result.meta)}")
+    if result.meta.reach and result.meta.reach.reason:
+        console.print(f"[red]NOT A COMPLETE RESULT[/red] {result.meta.reach.reason}")
     console.print(f"\nrun_id = [bold cyan]{result.meta.run_id}[/bold cyan]  "
                   f"({result.meta.processing_time_seconds}s, providers: "
                   f"OCR={result.meta.ocr_provider} / LLM={result.meta.llm_provider})")
@@ -141,7 +143,7 @@ def export_cmd(run: str = typer.Option(...), fmt: str = typer.Option("both", "--
         raise typer.BadParameter(f"run {run} not found")
     mappings = db.list_mappings(run_id=run)
     if fmt in ("csv", "both"):
-        console.print(f"CSV  {export_csv(mappings, run)}")
+        console.print(f"CSV  {export_csv(mappings, run, meta=meta)}")
     if fmt in ("json", "both"):
         console.print(f"JSON {export_json(RunResult(meta=meta, mappings=mappings))}")
 
