@@ -34,10 +34,11 @@ if __package__:
     from . import quote_locator as ql
 else:                                           # run as the worker script
     sys.path.insert(0, str(Path(__file__).resolve().parent))
+    sys.path.insert(1, str(Path(__file__).resolve().parents[1]))     # quote_locator needs `backend`
     import quote_locator as ql                  # type: ignore[no-redef]
 
 VERSION = 1                    # raise when drawing changes: pictures kept on disk are ignored
-LOCATE_VERSION = 2             # the same for locating: answers about a quote are worked out again
+LOCATE_VERSION = 3             # the same for locating: answers about a quote are worked out again
 VIEW_WIDTH = 1100              # pixels: readable at twice the pane's text size, ~100-200 KB
 OCR_DPI = 300                  # the resolution the pipeline's own reader uses
 SEED = 16                      # letters that must agree before the quote is taken up again

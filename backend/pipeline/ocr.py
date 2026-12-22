@@ -24,6 +24,7 @@ from ..config import settings
 from ..providers import get_ocr_provider
 from ..providers.ocr_base import OCRProvider
 from ..schemas import DiscoveredDoc, DocFormat, OCRMetrics
+from . import thai_text
 
 
 #: Class and id fragments that mark site chrome. The semantic tags below cover a page written
@@ -238,6 +239,8 @@ def _strip_running_chrome(pages: list[str]) -> list[str]:
     look at the first 2 / last 3 lines of every page, and treat any normalised line that recurs
     in that band on a large fraction of pages as chrome — then drop those lines everywhere.
     Body text and one-off marginal headings don't repeat in the band, so they're kept."""
+    pages = [thai_text.strip_gazette_heading(thai_text.repair(p)) if thai_text.is_thai(p) else p
+             for p in pages]
     if len(pages) < 3:
         return pages
     from collections import Counter
@@ -274,6 +277,7 @@ def _pdf_page_texts(path: str, pages: list[int] | None = None) -> dict[int, str]
             for idx, pg in enumerate(pdf.pages, start=1):
                 if want is not None and idx not in want:
                     continue
+                thai_text.anchor_marks(pg.chars)
                 try:
                     # x_tolerance=2 infers spaces from glyph gaps — without it legal PDFs come
                     # out jammed ("personaldatamustnot"); matches the old extract_text() spacing.
@@ -351,12 +355,16 @@ def _content_key(doc: DiscoveredDoc) -> str | None:
 # v6 (2026-09-25): `_strip_running_chrome` no longer deletes bare article headings — every text
 # cached under v5 from a PDF whose articles start at page tops is missing its "Pasal N" lines.
 EXTRACT_FORMAT_VERSION = "v6"
+# Thai has its own number, so that a repair of Thai text does not make ten other economies read
+# every document again. v7 (2026-12-23): `thai_text` (the vowel am, private code points, marks on
+# their own letter, the Royal Gazette's page heading).
+_FORMAT_BY_ECONOMY = {"TH": "v7"}
 
 
-def _extract_cache_path(key: str, provider_name: str) -> Path:
+def _extract_cache_path(key: str, provider_name: str, economy: str = "") -> Path:
     d = settings.cache_path / "_extracted"
     d.mkdir(parents=True, exist_ok=True)
-    return d / f"{key}_{provider_name}_{EXTRACT_FORMAT_VERSION}.json"
+    return d / f"{key}_{provider_name}_{_FORMAT_BY_ECONOMY.get(economy, EXTRACT_FORMAT_VERSION)}.json"
 
 
 def get_document_text(doc: DiscoveredDoc, ocr_provider: OCRProvider | None = None) -> tuple[str, OCRMetrics]:
@@ -373,7 +381,7 @@ def get_document_text(doc: DiscoveredDoc, ocr_provider: OCRProvider | None = Non
     key = _content_key(doc)
     if key is None:
         return _extract_document_text(doc, ocr_provider)
-    cache_f = _extract_cache_path(key, provider_name)
+    cache_f = _extract_cache_path(key, provider_name, getattr(doc.economy, "value", doc.economy))
     if cache_f.exists():
         try:
             data = json.loads(cache_f.read_text(encoding="utf-8"))

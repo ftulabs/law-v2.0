@@ -34,6 +34,8 @@ from functools import lru_cache
 # line such as "and") all score 0.87-0.98.
 FUZZY_MIN = 0.75
 
+from backend.pipeline.thai_text import _PRIVATE as _THAI_PRIVATE   # noqa: E402
+
 PAGE_MARK = "\x0c"                        # ocr._join_pages: "\x0c<page>\x0c" before each page
 _PAGE_RE = re.compile(r"\x0c(\d+)\x0c\n?")
 
@@ -97,7 +99,8 @@ def normalise(text: str) -> tuple[str, list[int]]:
     """Comparison form of `text`, plus the index in `text` each kept character came from.
 
     NFKC folds full-width digits and Latin (１２ → 12), compatibility forms and ligatures;
-    casefold handles Cyrillic and Latin case. Punctuation, symbols, spacing and control
+    casefold handles Cyrillic and Latin case. Native digits become 0-9 (๒๕๖๒ → 2562): law.go.th
+    prints Thai digits on the page and answers with Arabic ones from its API. Punctuation, symbols, spacing and control
     characters are dropped, which also absorbs curly vs straight quotes, dashes, Chinese
     full-width punctuation and Markdown marks left by the text extractor.
     """
@@ -117,9 +120,12 @@ def _normalise_cached(text: str) -> tuple[str, list[int]]:
                 add_c(ch.lower())
                 add_i(i)
             continue
-        for f in unicodedata.normalize("NFKC", ch).casefold():
+        if ch == "\u0e32" and i > 1 and text[i - 1] in " \u00a0" and "\u0e01" <= text[i - 2] <= "\u0e4b":
+            add_c("\u0e4d")                      # "ก าหนด": the file lost the ring of ำ (thai_text)
+            add_i(i)
+        for f in unicodedata.normalize("NFKC", _THAI_PRIVATE.get(ord(ch), ch)).casefold():
             if _keep(f):
-                add_c(f)
+                add_c(str(unicodedata.decimal(f)) if f.isdecimal() else f)
                 add_i(i)
     return "".join(chars), index
 
