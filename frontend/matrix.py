@@ -25,6 +25,7 @@ import streamlit.components.v1 as components
 from backend.rdtii.indicators import get_indicators
 
 from . import theme
+from .findings import is_absence
 
 _DIR = Path(__file__).resolve().parent / "components" / "matrix"
 _matrix = components.declare_component("veritrade_matrix", path=str(_DIR))
@@ -81,7 +82,8 @@ def band(confidence: float) -> str:
 
 
 def cell_mappings(mappings, cell_key: str | None, is_no_evidence) -> list:
-    """Every mapping behind one cell ("<law>|<indicator>"), strongest first.
+    """Every mapping behind one cell ("<law>|<indicator>"): measures first, strongest first,
+    then absence citations, then "nothing found" placeholders.
 
     The ONE ordering both sides use: the matrix labels a cell with the first of these and the
     evidence panel opens on the first of these. Two rules used to exist — the cell kept the
@@ -92,7 +94,20 @@ def cell_mappings(mappings, cell_key: str | None, is_no_evidence) -> list:
         return []
     law, _, ind = cell_key.partition("|")
     return sorted((m for m in mappings if m.law_name == law and m.indicator_id == ind),
-                  key=lambda m: (is_no_evidence(m), -m.confidence_score))
+                  key=lambda m: (is_no_evidence(m), is_absence(m), -m.confidence_score))
+
+
+def is_measure_cell(cell: dict | None) -> bool:
+    """A cell that counts towards an indicator: not empty, not "nothing found", not absent."""
+    return bool(cell) and cell["s"] not in ("n", "x")
+
+
+def column_state(rows: list[dict], indicator_id: str) -> tuple[int, int]:
+    """(laws with a measure, laws cited as not imposing it) for one column. The component
+    draws its footer from the same rule."""
+    cells = [r["cells"].get(indicator_id) for r in rows]
+    return (sum(1 for c in cells if is_measure_cell(c)),
+            sum(1 for c in cells if c and c["s"] == "x"))
 
 
 def build_rows(mappings, is_no_evidence, host) -> list[dict]:
@@ -101,6 +116,10 @@ def build_rows(mappings, is_no_evidence, host) -> list[dict]:
     A "no provision found" placeholder is not evidence — it is a stated negative, so it
     gets its own neutral band ("n") rather than being coloured by its 0.0 confidence,
     which would paint an honest finding red.
+
+    A cell holding only absence citations gets its own state ("x"): the law is cited to show
+    the measure is NOT imposed, so it is neither a finding nor a gap, and its confidence is
+    not coloured.
     """
     rows: dict[str, dict] = {}
     for m in mappings:
@@ -115,9 +134,11 @@ def build_rows(mappings, is_no_evidence, host) -> list[dict]:
             cands = cell_mappings(mappings, f'{row["law"]}|{ind}', is_no_evidence)
             m = cands[0]
             no_ev = is_no_evidence(m)
+            absent = not no_ev and is_absence(m)
             extra = sum(1 for x in cands[1:] if not is_no_evidence(x))
+            extra_absent = sum(1 for x in cands[1:] if not is_no_evidence(x) and is_absence(x))
             row["cells"][ind] = {
-                "s": "n" if no_ev else band(m.confidence_score),
+                "s": "n" if no_ev else "x" if absent else band(m.confidence_score),
                 "t": "none" if no_ev else (m.article_section or "—"),
                 # The short form is computed HERE, not in the component: it has to parse Han
                 # numerals, and a citation converter that nothing can unit-test is how §21
@@ -125,15 +146,18 @@ def build_rows(mappings, is_no_evidence, host) -> list[dict]:
                 "r": short_ref("none" if no_ev else (m.article_section or "—")),
                 "k": extra,
                 "band": ("no provision found" if no_ev else
-                         f"confidence {m.confidence_score:.2f}"
+                         ("stated absent: cited to show the measure is not imposed" if absent
+                          else f"confidence {m.confidence_score:.2f}")
                          + (f", {extra} more provision{'s' if extra > 1 else ''} in this law"
-                            if extra else "")),
+                            if extra else "")
+                         + (f" ({extra_absent} cited as not imposing it)"
+                            if extra_absent and not absent else "")),
             }
 
     # Laws first by how many indicators they carry, then alphabetically: the workhorse
     # statute (usually the data-protection act) lands at the top where it belongs.
     ordered = sorted(rows.values(),
-                     key=lambda r: (-sum(1 for c in r["cells"].values() if c["s"] != "n"),
+                     key=lambda r: (-sum(1 for c in r["cells"].values() if is_measure_cell(c)),
                                     r["law"].lower()))
     return ordered
 

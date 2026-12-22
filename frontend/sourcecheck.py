@@ -31,6 +31,7 @@ from backend.export import source_text
 from backend.storage import verdicts
 
 from . import matrix, quote_locator, theme
+from .findings import ABSENCE_HEADING, is_absence
 
 _DIR = Path(__file__).resolve().parent / "components" / "sourcecheck"
 _pane = components.declare_component("veritrade_sourcecheck", path=str(_DIR))
@@ -226,6 +227,7 @@ def quote_card_html(m) -> str:
     return (f'<div class="qc-card"><h4{lang_attr}>{_esc(m.law_name)}</h4>{xname}'
             f'<div class="qc-cite">{_esc(m.article_section)} · indicator '
             f'{matrix.num(m.indicator_id)}</div>'
+            + (f'<div class="qc-cite"><b>{ABSENCE_HEADING}</b></div>' if is_absence(m) else "") +
             f'<span class="qc-lab">The quote in this result</span>'
             f'<blockquote{lang_attr} tabindex="0">{_esc(m.verbatim_snippet)}</blockquote>{xlat}</div>')
 
@@ -295,13 +297,16 @@ def section(m, meta, user, run_id: str) -> None:
         if prior:
             st.markdown(prior_html(prior, run_id), unsafe_allow_html=True)
 
+        absent = is_absence(m)
         with st.form(key=f"qc_form_{run_id}_{m.mapping_id}", border=False):
             choice = st.radio(
                 "Your decision", list(verdicts.VERDICTS), index=None,
                 format_func=lambda v: {"accept": "Accept — the quote matches the law",
                                        "reject": "Reject — it does not"}[v],
-                captions=["It is in the law, and it meets the indicator's legal test.",
-                          "It is missing or altered, or it does not meet the test."],
+                captions=(["It is in the law, and it shows the measure is not imposed.",
+                           "It is missing or altered, or it does not show that."] if absent else
+                          ["It is in the law, and it meets the indicator's legal test.",
+                           "It is missing or altered, or it does not meet the test."]),
                 key=f"qc_choice_{run_id}_{m.mapping_id}")
             reason = st.text_input("Reason (optional)", max_chars=verdicts.REASON_MAX,
                                    placeholder="For example: the quote is from the 2018 version",

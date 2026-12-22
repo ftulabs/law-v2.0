@@ -44,6 +44,11 @@
   .chip.r{background:var(--bad-soft);color:var(--bad);
     border-color:color-mix(in srgb,var(--bad) 34%,transparent)}
   .chip.n{background:var(--paper-2);color:var(--ink-faint);border-color:var(--rule)}
+  /* Stated absent, with a citation: not a finding and not a gap. Neutral tokens only (the
+     traffic-light colours mean confidence), a dashed edge, and the word itself. */
+  .chip.x{background:transparent;color:var(--ink-soft);border:1px dashed var(--ink-faint);
+    height:34px;align-content:center;line-height:1.15;font-size:11px}
+  .chip.x small{font-family:Inter,sans-serif;font-size:9px;font-weight:600;letter-spacing:0}
   .chip.none{color:var(--ink-faint);font-size:15px;opacity:.4}
   .cell[aria-pressed="true"] .chip{outline:2.5px solid var(--accent);outline-offset:2px}
   /* "+2": this law has further provisions for the same indicator. The chip shows the
@@ -60,6 +65,8 @@
   tfoot td.lab{text-align:left;padding-left:14px;font-weight:600;color:var(--ink-soft);
     font-family:inherit}
   tfoot td.gap{color:var(--bad);font-weight:700}
+  tfoot td.absent{font-family:Inter,sans-serif;font-size:9.5px;line-height:1.2;
+    color:var(--ink-soft);font-weight:600;padding-left:0;padding-right:0;cursor:help}
 </style>
 </head>
 <body>
@@ -144,7 +151,7 @@ function build(){
       btn.className = "cell";
       if (cell){
         btn.innerHTML = '<span class="chip ' + cell.s + '">' +
-          esc(shortRef(cell)) + '</span>' +
+          esc(shortRef(cell)) + (cell.s === "x" ? '<small>absent</small>' : '') + '</span>' +
           (cell.k ? '<span class="more" aria-hidden="true">+' + cell.k + '</span>' : '');
         btn.title = cell.s === "n" ? "no provision found" : cell.t + " · " + cell.band;
         btn.setAttribute("aria-pressed", String(row.law + "|" + ind.id === selected));
@@ -166,7 +173,15 @@ function build(){
      reader has to notice for themselves. */
   var foot = document.getElementById("foot");
   foot.innerHTML = '<td class="lab">Laws per indicator</td>' + INDS.map(function(i){
-    var n = ROWS.filter(function(r){ var c = r.cells[i.id]; return c && c.s !== "n"; }).length;
+    var n = 0, x = 0;
+    ROWS.forEach(function(r){
+      var c = r.cells[i.id];
+      if (c && c.s === "x") x++; else if (c && c.s !== "n") n++;
+    });
+    if (!n && x) {
+      var say = "not imposed — see citation";
+      return '<td class="absent" title="' + say + '" aria-label="' + say + '">not<br>imposed</td>';
+    }
     return '<td class="' + (n ? '' : 'gap') + '">' + n + '</td>';
   }).join("");
 }

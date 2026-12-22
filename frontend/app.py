@@ -74,6 +74,7 @@ from frontend import (  # noqa: E402
     auth_ui, decisions, enginebench, geo, home, livetest, matrix, researcher, runview,
     sourcecheck, theme,
 )
+from frontend.findings import ABSENCE_HEADING, is_absence, split as split_findings  # noqa: E402
 from frontend.theme import site_footer  # noqa: E402
 from backend.rdtii.indicators import get_indicator  # noqa: E402
 
@@ -244,6 +245,7 @@ st.markdown(
       .legend .dot {{width:11px; height:11px; border-radius:50%; flex:none;}}
       .legend .dot.g {{background:var(--good);}} .legend .dot.a {{background:var(--warn);}}
       .legend .dot.r {{background:var(--bad);}}
+      .legend .dot.x {{border:1px dashed var(--ink-faint); background:transparent;}}
       .legend b {{color:var(--ink); font-weight:600;}}
 
       /* ── result card ── */
@@ -687,6 +689,18 @@ def is_no_evidence(m) -> bool:
     return (m.verbatim_snippet or "").strip().startswith("No evidence") or m.law_name in PLACEHOLDER_LAW_NAMES
 
 
+def is_cited_absence(m) -> bool:
+    """A row citing a real provision to show a measure is NOT imposed. The placeholder rows
+    are also marked as absences but cite nothing; `is_no_evidence` handles those."""
+    return is_absence(m) and not is_no_evidence(m)
+
+
+def absence_seal_html(status: str) -> str:
+    """Neutral, whatever the review status: the traffic-light colours mean confidence."""
+    return (f'<span class="seal s-none">stated absent · '
+            f'{STATUS_LABEL.get(status, status.replace("_", " "))}</span>')
+
+
 def _host(url: str) -> str:
     try:
         return urlparse(url).netloc or url
@@ -758,7 +772,9 @@ def scorecard_html(mappings) -> str:
             f'<span class="ind">Indicator {_num(ind)}</span>'
             f'<span class="scrow"><span class="pie" style="--p:{pct}%"></span>'
             f'<span class="scv">{_score_num(sc)}</span></span>'
-            f'<span class="meta">{info["n_measures"]} measure{"s" if info["n_measures"] != 1 else ""}</span></div>'
+            + (f'<span class="meta">{info["n_measures"]} measure'
+               f'{"s" if info["n_measures"] != 1 else ""}</span></div>'
+               if info["n_measures"] else '<span class="meta">not imposed</span></div>')
         )
     return ('<div class="kicker" style="margin:.2rem 0 .5rem">RDTII score by indicator '
             '<span class="muted">(one score per indicator, 0–1)</span></div>'
@@ -906,6 +922,30 @@ def evidence_panel_html(m, split: bool = False):
                 f'matched this test. It ships in the submission file as an explicit '
                 f'“no evidence” row, so the indicator is never left blank.</div>{where}</div>')
         return (html_, "") if split else html_
+
+    if is_cited_absence(m):
+        score = score_stamp_html(m.raw_score, mini=True) if m.raw_score is not None else ""
+        quote_part = (
+            f'<div class="evhead"><span class="evid">{matrix.num(m.indicator_id)}</span>'
+            f'{absence_seal_html(m.review_status.value)}</div>'
+            f'<h4>{ABSENCE_HEADING}</h4>'
+            f'<div class="xname"><span{_source_lang_tag(m.economy.value)}><b>{_esc(m.law_name)}</b></span>'
+            + (f' · {_esc(m.law_name_translated)}' if m.law_name_translated else "") + '</div>'
+            f'<div class="evcite">{_esc(m.article_section)} · {_esc(m.law_number or m.economy.value)}'
+            f' · {_host(m.source_url)}</div>'
+            f'<div class="test"><b>{matrix.num(m.indicator_id)} {_esc(ind.title) if ind else ""}'
+            f' — the legal test</b>{_esc(ind.legal_test) if ind else ""}</div>'
+            f'<blockquote{_source_lang_tag(m.economy.value)}>{_esc(m.verbatim_snippet)}</blockquote>'
+            + translation_html(m))
+        rest_part = (
+            f'<p class="why"><b>What this rests on.</b> {_esc(m.notes or "")}</p>'
+            f'<p class="why"><b>Why this provision.</b> {_esc(m.mapping_rationale)}</p>'
+            f'<div style="margin-top:.7rem">{score}</div>'
+            f'<a class="evlink" href="{m.source_url}" target="_blank">{m.source_url}</a>')
+        if split:
+            return (f'<div class="evp evtop">{quote_part}</div>',
+                    f'<div class="evp evbot">{rest_part}</div>')
+        return f'<div class="evp">{quote_part}{rest_part}</div>'
 
     cb = m.confidence.model_dump()
     bars = "".join(
@@ -1326,7 +1366,10 @@ if _stored_at:
 # Count "no provision found" placeholders on their own axis — they are confident
 # negatives, not high-confidence evidence, so they get a neutral "Not found" cell
 # and are kept OUT of the High-confidence count.
-real = [m for m in mappings if not is_no_evidence(m)]
+# `real` is measures found. A row citing a provision to show a measure is NOT imposed is
+# counted on its own, never as evidence found or in the confidence bands.
+real, stated_absent, _nothing = split_findings(mappings, is_no_evidence)
+absent_n = sum(1 for m in stated_absent if m.review_status.value in SUBMITTABLE_STATUSES)
 
 
 def _status_count(*statuses) -> int:
@@ -1346,6 +1389,8 @@ cells = [
 ]
 if not_found_n:
     cells.append(("Not found", not_found_n, ""))   # neutral — searched, nothing matched
+if absent_n:
+    cells.append(("Stated absent", absent_n, ""))  # neutral — cited as not imposed
 if quar_n:                                          # only show when something is actually set aside
     cells.append(("Set aside", quar_n, "ox"))
 st.markdown(
@@ -1363,6 +1408,8 @@ st.markdown(
     '<span class="item"><span class="dot g"></span><b>Green</b>&nbsp;= high confidence, accepted automatically</span>'
     '<span class="item"><span class="dot a"></span><b>Amber</b>&nbsp;= worth a human check</span>'
     '<span class="item"><span class="dot r"></span><b>Red</b>&nbsp;= low confidence, set aside</span>'
+    '<span class="item"><span class="dot x"></span><b>Dashed, “absent”</b>&nbsp;= the law is cited '
+    'to show a measure is not imposed</span>'
     '</div>',
     unsafe_allow_html=True,
 )
@@ -1384,7 +1431,9 @@ with _hb[0]:
     _when = (meta.started_at or "")[:16].replace("T", " ") if meta else ""
     st.markdown(f'<div class="rbsum big">{ECON_NAME.get(meta.economy.value, "—") if meta else "—"}'
                 f' · Pillar {", ".join(str(p) for p in sorted({m.pillar for m in mappings}))}'
-                f'<br><span>{_when} · {len(mappings)} results · run {run_id}</span></div>',
+                f'<br><span>{_when} · {len(mappings) - len(stated_absent)} results'
+                + (f' · {len(stated_absent)} stated absent' if stated_absent else "")
+                + f' · run {run_id}</span></div>',
                 unsafe_allow_html=True)
 if SURFACE["past_runs"]:
     with _hb[1]:
@@ -1436,19 +1485,24 @@ with tab_ev:
     theme.inject_style(_EVIDENCE_CSS)
     rows = matrix.build_rows(view, is_no_evidence, _host)
     inds = matrix.indicator_columns(sorted({m.pillar for m in mappings}))
-    _covered = sum(1 for i in inds
-                   if any(r["cells"].get(i["id"], {}).get("s", "n") != "n" for r in rows))
+    _states = [matrix.column_state(rows, i["id"]) for i in inds]
+    _covered = sum(1 for n, _x in _states if n)
+    _not_imposed = sum(1 for n, x in _states if x and not n)
     st.markdown(
         f'<div class="kicker" style="margin:.6rem 0 .1rem">Coverage matrix '
         f'<span class="muted">— {len(rows)} laws · {_covered} of {len(inds)} indicators covered'
-        f'</span></div>'
+        + (f' · {_not_imposed} not imposed (see citation)' if _not_imposed else "")
+        + f'</span></div>'
         '<div class="mxhint">Each row is a law found on the official portal; each column is an '
         'RDTII indicator. A filled cell means a provision in that law meets that indicator’s '
-        'legal test — press one to read the evidence. An empty column is a gap.</div>',
+        'legal test — press one to read the evidence. A dashed cell marked “absent” cites the '
+        'law to show the measure is not imposed. An empty column is a gap.</div>',
         unsafe_allow_html=True)
 
     # Open on the strongest real finding, so the panel is never empty on arrival.
-    _real = [m for m in view if not is_no_evidence(m)]
+    # A measure whenever there is one; an absence citation only when nothing else is cited.
+    _measures, _absent, _ = split_findings(view, is_no_evidence)
+    _real = _measures or _absent
     _default = (f"{max(_real, key=lambda m: m.confidence_score).law_name}|"
                 f"{max(_real, key=lambda m: m.confidence_score).indicator_id}") if _real else None
 
@@ -1471,9 +1525,11 @@ with tab_ev:
             _i = st.selectbox(
                 f"{len(_cands)} provisions in this law for {matrix.num(_cands[0].indicator_id)}",
                 range(len(_cands)),
-                format_func=lambda i: (f"{_cands[i].article_section} · "
-                                       f"{STATUS_LABEL.get(_cands[i].review_status.value, _cands[i].review_status.value)}"
-                                       f" · {_cands[i].confidence_score:.2f}"),
+                format_func=lambda i: (
+                    f"{_cands[i].article_section} · "
+                    f"{STATUS_LABEL.get(_cands[i].review_status.value, _cands[i].review_status.value)}"
+                    + (" · cited as not imposed" if is_cited_absence(_cands[i])
+                       else f" · {_cands[i].confidence_score:.2f}")),
                 key=f"prov_{run_id}_{picked}")
             _shown = _cands[_i]
         _ev_top, _ev_rest = evidence_panel_html(_shown, split=True)
@@ -1529,7 +1585,9 @@ if tab_review is not None:   # admin only — see researcher.surface()
                     f'<div class="law">{m.indicator_id} &middot; {m.law_name}'
                     f'<span class="cite"> — {m.article_section}</span></div></div>'
                     f'<div style="display:flex;gap:1rem;align-items:center;margin:.4rem 0 .2rem">'
-                    f'<div style="max-width:300px;flex:1">{verdict_html(m.confidence_score)}</div>'
+                    + (f'<div style="flex:1">{absence_seal_html(m.review_status.value)} '
+                       f'<b>{ABSENCE_HEADING}</b></div>' if is_cited_absence(m) else
+                       f'<div style="max-width:300px;flex:1">{verdict_html(m.confidence_score)}</div>') +
                     f'{score_stamp_html(m.raw_score, mini=True)}</div>'
                     f'<div class="quote"{_source_lang_tag(m.economy.value)}>{m.verbatim_snippet}</div>'
                     # The reviewer is being asked to approve or reject THIS row, so a snippet they
@@ -1539,7 +1597,8 @@ if tab_review is not None:   # admin only — see researcher.surface()
                        f'citation</div><div class="quote">{m.snippet_translated}</div>'
                        if m.snippet_translated else "")
                     + f'<div class="cite">Why this mapping · {m.mapping_rationale}</div>'
-                    + (f'<div class="cite">Impact · {m.impact}</div>' if m.impact else ""),
+                    + (f'<div class="cite">Impact · {m.impact}</div>' if m.impact else "")
+                    + (f'<div class="cite">{_esc(m.notes or "")}</div>' if is_cited_absence(m) else ""),
                     unsafe_allow_html=True,
                 )
                 note = st.text_input("Note (optional)", key=f"note_{m.mapping_id}",
@@ -1557,7 +1616,8 @@ if tab_review is not None:   # admin only — see researcher.surface()
 # ── details ────────────────────────────────────────────────────────────────
 if tab_audit is not None:   # admin only — see researcher.surface()
     with tab_audit:
-        ids = [f"{m.indicator_id} · {m.law_name[:30]} {m.article_section}" for m in mappings]
+        ids = [f"{m.indicator_id} · {m.law_name[:30]} {m.article_section}"
+               + (" · stated absent" if is_cited_absence(m) else "") for m in mappings]
         idx = st.selectbox("Pick a result to inspect", range(len(mappings)), format_func=lambda i: ids[i])
         m = mappings[idx]
         if is_no_evidence(m):
@@ -1571,6 +1631,10 @@ if tab_audit is not None:   # admin only — see researcher.surface()
             if m.source_url:
                 st.markdown(f'<div class="srcurl">Searched · <a href="{m.source_url}">{_host(m.source_url)}</a></div>',
                             unsafe_allow_html=True)
+        elif is_cited_absence(m):
+            # No confidence breakdown: the figures would read as "how sure we are it was found".
+            theme.inject_style(_EVIDENCE_CSS)
+            st.markdown(evidence_panel_html(m), unsafe_allow_html=True)
         else:
             left, right = st.columns([1.3, 1])
             with left:
@@ -1659,8 +1723,13 @@ with tab_export:
     json_path = export_json(result)
     has_scores = any(m.raw_score is not None for m in mappings)
     scored_path = export_scored_csv(mappings, run_id, submission_only=sub_only) if has_scores else None
-    n_rows = sum(1 for ln in Path(csv_path).read_text(encoding="utf-8-sig").splitlines()) - 1
-    st.markdown(f'<div class="kicker">{n_rows} rows · {len(SUBMISSION_COLUMNS)} columns</div>', unsafe_allow_html=True)
+    n_rows = len(pd.read_csv(csv_path, dtype=str))   # records, not lines: quotes span lines
+    _exported = split_findings(
+        [m for m in mappings if not sub_only or m.review_status.value in SUBMITTABLE_STATUSES],
+        is_no_evidence)
+    st.markdown(f'<div class="kicker">{n_rows} rows · {len(SUBMISSION_COLUMNS)} columns'
+                + (f' · {len(_exported[1])} of them cite a law to show a measure is not imposed'
+                   if _exported[1] else "") + '</div>', unsafe_allow_html=True)
     cols = st.columns(3 if scored_path else 2)
     cols[0].download_button("⬇  Submission CSV", Path(csv_path).read_bytes(),
                             file_name=Path(csv_path).name, mime="text/csv", width="stretch")

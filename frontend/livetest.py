@@ -44,6 +44,7 @@ from backend.export import engine_compare, live_note
 from backend.providers import registry as reg
 from backend.schemas import LIVE_TEST_POOL, PLACEHOLDER_LAW_NAMES
 
+from .findings import is_absence
 from .home import MEASURED_PILLARS, PILLAR_SHORT
 
 STEPS = [
@@ -329,7 +330,7 @@ def capture(state: dict, slot: str, result, started: str, finished: str,
     # evidence file. "Provisions exported" is counted per provision over these, which is the
     # template's unit; `provisions` stays the number READ, a different figure.
     rows = [m for m in engine_compare.exported(result.mappings)
-            if m.law_name not in PLACEHOLDER_LAW_NAMES]
+            if m.law_name not in PLACEHOLDER_LAW_NAMES and not is_absence(m)]
     n_exported, n_new = engine_compare.provision_counts(rows)
     state["runs"][slot] = {
         "model": meta.model_version or meta.llm_provider,
