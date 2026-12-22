@@ -13,6 +13,7 @@ a server error is not a refusal). One import, and no adapter has to remember it.
 from __future__ import annotations
 
 import hashlib
+import re
 import time
 from typing import Callable, Protocol
 
@@ -136,15 +137,30 @@ _CHALLENGE_MARKS = (
 )
 
 
+_INVISIBLE_RE = re.compile(r"<(script|style|noscript|template)\b.*?</\1\s*>|<!--.*?-->",
+                           re.I | re.S)
+#: Either one is more than any interstitial carries.
+_PAGE_LINKS, _PAGE_WORDS = 20, 300
+
+
 def looks_like_a_challenge(body: str) -> bool:
     """True when a body is a bot-check interstitial rather than the page that was asked for.
 
     Deliberately NOT a size heuristic: a short page can be a real short page, and a challenge
-    can be padded. It matches the vendor's own client-side marker, which is what actually
-    distinguishes the two.
+    can be padded. It matches the vendor's own client-side marker — and then asks whether the
+    page says anything besides. The marker alone stopped being proof on 2026-12-22: SSO
+    answered its Act index with HTTP 200 and 1,824,949 bytes that carry the marker in the head
+    (the vendor's script on an ordinary page). Read as a challenge, the full index was thrown
+    away and requested again six times in a row, and THAT burst drew the real challenge (HTTP
+    202, 2,432 bytes). An interstitial has a sentence or two to read and nothing to follow.
     """
-    low = (body or "")[:8000].lower()
-    return any(m in low for m in _CHALLENGE_MARKS)
+    body = body or ""
+    if not any(m in body[:8000].lower() for m in _CHALLENGE_MARKS):
+        return False
+    seen = _INVISIBLE_RE.sub(" ", body)
+    links = len(re.findall(r"<a\s[^>]*href", seen, re.I))
+    words = len(re.sub(r"<[^>]*>", " ", seen).split())
+    return links < _PAGE_LINKS and words < _PAGE_WORDS
 
 
 def portal_get(client, url: str, log: Log, tries: int = 4, memo: bool = False, **kw):

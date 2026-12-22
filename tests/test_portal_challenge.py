@@ -110,3 +110,18 @@ def test_ordinary_law_text_is_not_mistaken_for_a_challenge():
     assert not portal.looks_like_a_challenge(
         "<html><body><h1>Computer Misuse Act</h1><p>Unauthorised access to computer "
         "material, including any cookie, script or challenge-response mechanism.</p></body></html>")
+
+
+def test_a_full_page_that_only_carries_the_vendor_script_is_the_page():
+    """2026-12-22: SSO's 1.8 MB Act index arrived with the WAF script in its head, was read as a
+    challenge, and was requested again until the portal really did throttle."""
+    head = AWS_WAF_202[:AWS_WAF_202.index("</body>")]
+    rows = "".join(f'<tr><td><a href="/Act/X{i}">Invented Act {i}</a></td></tr>' for i in range(60))
+    page = head + f"<table>{rows}</table></body></html>"
+    client = _Client(_Resp(200, page))
+    assert portal.portal_get(client, "https://sso.agc.gov.sg/x", lambda _m: None) is not None
+    assert client.calls == 1
+    text = head + "<p>" + "the holder shall keep the record " * 80 + "</p></body></html>"
+    assert not portal.looks_like_a_challenge(text)
+    padded = head + "<script>" + "var a = 'x y z'; " * 900 + "</script></body></html>"
+    assert portal.looks_like_a_challenge(padded)
