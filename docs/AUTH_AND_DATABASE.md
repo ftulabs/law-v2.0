@@ -52,20 +52,24 @@ signed in across a browser refresh. Lifetime: `SESSION_DAYS` (default 14).
 
 | Role | Sees | Can do |
 |---|---|---|
-| `researcher` (default for new accounts) | Country → Topic → the **latest stored result** for that pair: coverage matrix, evidence panel, "Check the quote", Download | Accept / reject rows. **Cannot start a run**; sees no engine, model, OCR, key, scoring, cost or log controls |
-| `admin` | Everything: Run, Live test, Engines, Coverage, every past run, plus **Reviewer decisions** (researchers' verdicts, filterable, CSV export, rejections with reasons first) | Run analyses, change engines |
+| `researcher` (default for new accounts) | A globe: country → topic → the **latest stored result** for that pair: coverage matrix, evidence panel, a guided check of each quote, Download | Accept / reject rows. **Cannot start a run**; sees no engine, model, OCR, key, scoring, cost or log controls |
+| `admin` | A left menu: Overview, Run an analysis, Results (every past run), Compare two models, **Reviewer decisions** (researchers' verdicts, filterable, CSV export, rejections with reasons), Engines and settings, Accounts | Run analyses, change engines, change roles |
 
 - **Latest result** (`db.latest_result`): the newest run for that economy with `finished_at`
   set AND at least one stored row for that pillar; runs from every account count. No publish
   step — whatever an admin ran last is what researchers see. Nothing stored → a plain empty
   state ("ask your administrator").
-- **Enforced server-side**: `app.py` drops a run request unless `auth.can_run(user)`, and the
+- **Enforced server-side**: `runner.start` refuses anyone for whom `auth.can_run(user)` is false,
+  an administrator's section is never registered for a researcher (`frontend/nav.py`), and the
   role is re-read from `users` on every rerun, so a role change applies immediately.
 - **Migration**: on first boot `init_schema()` adds `users.role` and sets every existing
   account to `admin`, so nobody loses the ability to run. A NULL/unknown role reads as
   `researcher` (least privilege).
 - **Demo mode** (`AUTH_ENABLED=false`): the local user is an admin, as before.
-- **Change a role**:
+- **First administrator**: while an installation has no administrator, the first screen offers
+  the role to whoever is signed in (`auth.claim_first_admin`, one atomic statement). It is refused
+  for good once one exists. Set up a public server before sharing its address, or use the command.
+- **Change a role**: on the **Accounts** screen. The last administrator cannot be demoted. Or:
 
 ```bash
 python -m backend.auth.roles list

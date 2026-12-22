@@ -49,6 +49,9 @@
   .chip.x{background:transparent;color:var(--ink-soft);border:1px dashed var(--ink-faint);
     height:34px;align-content:center;line-height:1.15;font-size:11px}
   .chip.x small{font-family:Inter,sans-serif;font-size:9px;font-weight:600;letter-spacing:0}
+  .chip.long{font-size:10px;letter-spacing:-.05em;padding:0 1px}
+  .tick{position:absolute;bottom:calc(50% - 21px);right:calc(50% - 24px);font-size:11px;font-weight:700;line-height:1;
+    color:var(--ink-soft)}
   .chip.none{color:var(--ink-faint);font-size:15px;opacity:.4}
   .cell[aria-pressed="true"] .chip{outline:2.5px solid var(--accent);outline-offset:2px}
   /* "+2": this law has further provisions for the same indicator. The chip shows the
@@ -150,13 +153,15 @@ function build(){
       var btn = document.createElement("button");
       btn.className = "cell";
       if (cell){
-        btn.innerHTML = '<span class="chip ' + cell.s + '">' +
+        btn.innerHTML = '<span class="chip ' + cell.s + (shortRef(cell).length > 6 ? ' long' : '') + '">' +
           esc(shortRef(cell)) + (cell.s === "x" ? '<small>absent</small>' : '') + '</span>' +
-          (cell.k ? '<span class="more" aria-hidden="true">+' + cell.k + '</span>' : '');
+          (cell.k ? '<span class="more" aria-hidden="true">+' + cell.k + '</span>' : '') +
+          (cell.c ? '<span class="tick" aria-hidden="true">\u2713</span>' : '');
         btn.title = cell.s === "n" ? "no provision found" : cell.t + " · " + cell.band;
         btn.setAttribute("aria-pressed", String(row.law + "|" + ind.id === selected));
         btn.setAttribute("aria-label", esc(row.law) + ", indicator " + ind.id + ", " +
-          (cell.s === "n" ? "no provision found" : cell.t + ", " + cell.band));
+          (cell.s === "n" ? "no provision found" : cell.t + ", " + cell.band) +
+          (cell.c ? ", checked by a reviewer" : ""));
         btn.dataset.k = row.law + "|" + ind.id;
         btn.onclick = function(){ choose(btn.dataset.k); };
       } else {

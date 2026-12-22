@@ -25,17 +25,15 @@ from . import theme
 
 CSS = """
   .rd-lead{font-size:.92rem;color:var(--ink-soft);max-width:80ch;line-height:1.55;margin:.2rem 0 .8rem;}
-  .rd-sec{font-size:.68rem;font-weight:700;letter-spacing:.09em;text-transform:uppercase;
-    color:var(--ink-faint);margin:1.1rem 0 .45rem;}
-  .rd-rej{border:1px solid var(--rule);border-left:4px solid var(--bad);border-radius:10px;
+  .rd-sec{font-size:1.02rem;font-weight:600;color:var(--ink);margin:1.1rem 0 .45rem;}
+  .rd-rej{border:1px solid var(--rule);border-radius:10px;
     background:var(--panel);padding:.7rem .9rem;margin:0 0 .55rem;}
   .rd-rej .t{font-weight:600;color:var(--ink);font-size:.93rem;}
-  .rd-rej .m{font-family:var(--mono);font-size:.72rem;color:var(--ink-faint);margin:.15rem 0 .35rem;
+  .rd-rej .m{font-size:.82rem;color:var(--ink-soft);margin:.15rem 0 .35rem;
     overflow-wrap:anywhere;}
   .rd-rej .r{font-size:.9rem;color:var(--ink);}
   .rd-rej .r b{font-weight:600;}
-  .rd-rej .q{font-size:.85rem;color:var(--ink-soft);margin-top:.35rem;line-height:1.5;
-    border-left:3px solid var(--rule);padding-left:.6rem;}
+  .rd-rej .q{font-size:.85rem;color:var(--ink-soft);margin-top:.35rem;line-height:1.5;}
 """
 
 ANY = "Any"
@@ -107,19 +105,21 @@ def _esc(s) -> str:
     return html.escape(str(s or ""), quote=True)
 
 
-def rejection_html(r: dict) -> str:
+def rejection_html(r: dict, quote: bool = True) -> str:
     reason = (f'<div class="r"><b>Reason:</b> {_esc(r["reason"])}</div>' if r.get("reason")
               else '<div class="r" style="color:var(--ink-soft)">No reason given.</div>')
     return ('<div class="rd-rej">'
-            f'<div class="t">{_esc(r.get("law_name"))} · {_esc(r.get("provision_label"))}</div>'
+            f'<div class="t">{_esc(r.get("law_name"))}, {_esc(r.get("provision_label"))}</div>'
             f'<div class="m">{_esc(ECONOMY_UN_NAME.get(r.get("economy"), r.get("economy")))} · '
             f'indicator {_num(r.get("indicator_id") or "")} · '
             f'{_esc(r.get("reviewer_name") or r.get("reviewer_id") or "unknown reviewer")} · '
             f'{_esc((r.get("decided_at") or "")[:16].replace("T", " "))} UTC</div>'
-            f'{reason}<div class="q">{_esc((r.get("snippet") or "")[:400])}</div></div>')
+            + reason
+            + (f'<div class="q">{_esc((r.get("snippet") or "")[:400])}</div>' if quote else "")
+            + '</div>')
 
 
-def render() -> None:
+def render(user=None) -> None:
     theme.inject_style(CSS)
     st.markdown('<div class="rd-lead">What researchers decided when they checked quotes '
                 'against the law. <b>Rejected rows with their reasons</b> are the ones to read: '

@@ -2,13 +2,11 @@
 run breaks. A note that says nothing about a failure is worse than no note: the template says
 "an honest account of what broke earns credit"."""
 import io
-import re
-from pathlib import Path
 
 import pytest
 
 from backend.export import live_note
-from frontend import livetest
+from frontend import compare
 
 docx = pytest.importorskip("docx")
 
@@ -52,16 +50,17 @@ class _Result:
 
 
 def _cap(state, slot, rows, *, fetched, log=(), **kw):
-    livetest.capture(state, slot, _Result(_Meta(f"m/{slot}", fetched, **kw), rows),
+    compare.capture(state, slot, _Result(_Meta(f"m/{slot}", fetched, **kw), rows),
                      "2026-10-15T03:00:00+00:00", "2026-10-15T03:02:00+00:00",
                      log_lines=list(log))
 
 
 @pytest.fixture
 def state():
-    s = livetest.new_state()
+    s = compare.new_state()
     s["brief"] = {"economy": "Mongolia", "code": "MN", "pillar": 6,
                   "task": "Mongolia, pillar 6"}
+    s["notes"] = {}
     return s
 
 
@@ -82,7 +81,7 @@ def _text(cell) -> str:
 def test_the_note_is_the_organisers_template_with_every_field_filled(state):
     _cap(state, "A", [_M("P6-I2", LAW, "7.1"), _M("P6-I4", LAW, "8.2", tag="KNOWN")], fetched=3)
     _cap(state, "B", [_M("P6-I2", LAW, "7.1")], fetched=0)
-    d = _read(livetest.short_note_docx(state))
+    d = _read(live_note.to_docx(live_note.fields(state)))
     t_run, t_out, t_wb, t_caution = d.tables[:4]
     assert t_run.rows[1].cells[1].text == "FTU — VeriTrade"
     assert "Mongolia, pillar 6" in t_run.rows[2].cells[1].text
@@ -108,10 +107,10 @@ def test_the_note_is_the_organisers_template_with_every_field_filled(state):
 
 def test_the_by_hand_box_ticks_exactly_one(state):
     _cap(state, "A", [_M("P6-I2", LAW, "7.1")], fetched=3)
-    box = next(p.text for p in _read(livetest.short_note_docx(state)).paragraphs if "by hand." in p.text)
+    box = next(p.text for p in _read(live_note.to_docx(live_note.fields(state))).paragraphs if "by hand." in p.text)
     assert box.count("☒") == 1 and box.index("☒") < box.index("Nothing")
     state["notes"]["by_hand"] = "retyped the task line"
-    d = _read(livetest.short_note_docx(state))
+    d = _read(live_note.to_docx(live_note.fields(state)))
     box = next(p.text for p in d.paragraphs if "by hand." in p.text)
     assert box.count("☒") == 1 and box.index("☒") > box.index("Nothing")
     assert "retyped the task line" in d.tables[4].rows[0].cells[0].text
@@ -149,7 +148,7 @@ def test_a_second_pass_that_fetched_is_reported_and_not_praised(state):
 
 def test_a_pass_that_crashed_is_in_the_note(state):
     _cap(state, "A", [_M("P6-I2", LAW, "7.1")], fetched=3)
-    livetest.capture_failure(state, "B", RuntimeError("OpenRouter 402: key limit exceeded"),
+    compare.capture_failure(state, "B", RuntimeError("OpenRouter 402: key limit exceeded"),
                              "2026-10-15T03:05:00+00:00", "2026-10-15T03:06:30+00:00",
                              log_lines=["[error] grading stopped after 5 failed call(s)"])
     broke = " ".join(live_note.auto_broke(state))
@@ -158,7 +157,7 @@ def test_a_pass_that_crashed_is_in_the_note(state):
     assert "fetched nothing" not in " ".join(live_note.auto_worked(state))
     f = live_note.fields(state)
     assert f["exported"] == ("1", "0") and f["elapsed"][1] == "1.5"
-    assert livetest.short_note_docx(state)                        # still printable
+    assert live_note.to_docx(live_note.fields(state))                        # still printable
 
 
 def test_the_offline_stand_in_grader_is_named(state):
@@ -216,14 +215,3 @@ def test_run_issues_keeps_failures_only():
     lines = ["[fetch] retrieved 3 bodies into cache", "[fetch] retrieved 2 bodies into cache (1 duplicate/failed dropped)",
              "[error] extraction failed for X", "[map] 40 provisions", "[portal] robots refuses https://a"]
     assert live_note.run_issues(lines) == [lines[1], lines[2], lines[4]]
-
-
-# ── the second pass reads engine A's documents ───────────────────────────────────────
-def test_the_worker_thread_never_reads_session_state():
-    """`st.session_state` read inside the background thread is an empty stand-in (no script
-    context), which silently turned the second pass into a fresh crawl."""
-    src = Path(__file__).resolve().parent.parent.joinpath("frontend", "app.py").read_text(
-        encoding="utf-8")
-    worker = re.search(r"def _worker\(\):\n(.*?)\n    thread = threading", src, re.S).group(1)
-    assert "session_state" not in worker
-    assert "reuse_documents=reuse_docs" in worker

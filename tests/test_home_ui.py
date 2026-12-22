@@ -114,12 +114,22 @@ def test_the_screen_distinguishes_measured_pillars_from_declared_ones():
     assert home.MEASURED_PILLARS == (6, 7)
 
 
-def test_the_start_screen_offers_the_live_test_before_any_run_exists():
-    """It used to be a tab inside the results, so on the day — with no earlier run — it could
-    not be reached at all."""
-    assert "live" in home.MODES
-    # "decisions" = the admin's Reviewer decisions screen (tests/test_roles_and_latest.py)
-    assert set(home.MODES) == {"run", "live", "engines", "cover", "decisions"}
+def test_the_live_test_screen_and_its_entry_points_are_gone():
+    """Removed on 2026-12-22. What survives is one menu item that compares two models."""
+    front = COMPONENT.parents[1]
+    assert not (front / "livetest.py").exists()
+    for f in front.glob("*.py"):
+        src = f.read_text(encoding="utf-8")
+        assert "import livetest" not in src and '"livetest"' not in src, f.name
+        assert 'home_mode' not in src, f.name
+    from frontend import nav
+    assert "compare" in nav.ADMIN_SECTIONS
+    assert not any("live" in s[0].lower() for s in nav.ADMIN_SECTIONS.values())
+
+
+def test_the_globe_can_say_which_countries_have_a_result():
+    html = (COMPONENT / "index.html").read_text(encoding="utf-8")
+    assert "a.words" in html
 
 
 # ── the citation in a 52px cell ──────────────────────────────────────────────────────
@@ -134,6 +144,26 @@ def test_the_start_screen_offers_the_live_test_before_any_run_exists():
     ("Section 199(1)", "§199"),
     ("s39-40", "§39+"),
     ("(document)", "doc"),
+    # every language the tool runs, in the shapes the stored results contain
+    ("Pasal 11(1)", "§11"),
+    ("Pasal 349(7)", "§349"),
+    ("Lampiran II", "Lam II"),
+    ("Lampiran I, A.10", "A.10"),
+    ("มาตรา 33", "§33"),
+    ("มาตรา ๑๓๒", "§132"),        # Thai digits
+    ("ข้อ ๕", "§5"),
+    ("ມາດຕາ ໒໐", "§20"),          # Lao digits
+    ("Статья 13.1", "§13.1"),
+    ("Приложение № 1, пункт 11", "п. 11"),
+    ("12.1", "§12.1"),
+    ("Section 26WC", "§26WC"),
+    ("s 5", "§5"),
+    ("Article 20", "§20"),
+    ("APP 8", "APP 8"),
+    ("SCHEDULE 1", "Sch 1"),
+    ("Second Schedule, paragraph 4", "Sch 2"),
+    ("Division 104 (part 2 of 5)", "Div104"),
+    ("Security 3", "Sec 3"),      # not "s" + "ecurity"
 ])
 def test_a_citation_is_converted_for_the_cell_never_truncated(citation, expected):
     """The matrix column is read vertically, so every jurisdiction reduces to §N.
@@ -146,6 +176,18 @@ def test_a_citation_is_converted_for_the_cell_never_truncated(citation, expected
     from frontend.matrix import short_ref
 
     assert short_ref(citation) == expected
+
+
+@pytest.mark.parametrize("n", ["7", "43", "349", "1024", "12.10", "26WC"])
+@pytest.mark.parametrize("word", ["Pasal", "มาตรา", "Статья", "Section", "Article", "s", "Schedule",
+                                  "Division", "Lampiran", "Приложение, пункт", "APP"])
+def test_the_chip_always_carries_the_whole_number(word, n):
+    from frontend.matrix import CHIP_MAX, short_ref
+
+    if word.startswith("Приложение") and not n.replace(".", "").isdigit():
+        pytest.skip("a Russian point is never numbered with Latin letters")
+    chip = short_ref(f"{word} {n}")
+    assert n in chip and len(chip) <= CHIP_MAX, (word, n, chip)
 
 
 def test_a_han_numeral_that_is_not_a_numeral_returns_nothing():

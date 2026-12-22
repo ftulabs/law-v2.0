@@ -1,51 +1,25 @@
-"""The start screen: one decision surface, one screen, almost no prose.
+"""Run an analysis: country on the globe, topic beside it, one button.
 
-What it replaced was six stacked sections — a welcome paragraph, a three-step explainer, the
-globe, two large pillar cards, a row of engine cards, a run bar — each with its own heading
-and subtitle. Every section was individually defensible and the sum was a wall of text you
-scrolled past to reach the button. The feedback was blunt and correct.
-
-The rebuild rests on four decisions.
-
-**The map does the explaining.** The globe is not decoration and not merely a picker: every
-economy is filled by how far it has actually been taken — declared, reachable, extracted,
-measured. That is the first question anyone asks about a tool like this, and answering it
-inside the picker removes both the explanatory paragraph and a separate status table. It is
-also the answer that cannot be over-claimed, because `tools/readiness.py` derives it from the
-registries the pipeline reads rather than from anything typed here.
-
-**Twelve pillars, not two.** The final-round brief warns the sealed test may name a pillar we
-have not worked on, so all twelve are on screen and each says whether its definitions are
-measured or merely declared. Two large cards for pillars 6 and 7 could not have shown that,
-and implied the other ten did not exist.
-
-**Screens, not tabs.** Run · Live test · Engines · Coverage are modes. On 15 October there is
-no completed run to open a results tab from, so a live-test tab that only appears after a run
-is a feature that exists and is not reachable when it is needed. Engines get a screen for the
-opposite reason: provider-swappability is scored, and a screen states it more plainly than a
-drawer does.
-
-**Prose is spent only where a first-time researcher would otherwise be stuck.** Everything
-else is a number, a state, or a name.
+Everything a run needs has a sensible default, so the screen asks for two things and offers the
+rest under "Options". While a run is going the same screen shows its five stages; it runs in the
+background (`runner.py`), so leaving the screen does not stop it.
 """
 from __future__ import annotations
 
 import streamlit as st
 
+from backend import auth
+from backend.config import settings
 from backend.rdtii.indicators import get_indicators
 from backend.rdtii.indicators_wide import PILLAR_NAMES
 from backend.schemas import ECONOMY_UN_NAME
 
-from . import geo, theme
+from . import enginebench, geo, nav, runner, runview, shell, stored, theme
 
-#: Pillars whose indicator definitions were tuned against the panel's own answer key and whose
-#: retrieval parameters were swept against them. The other ten are coded from the Methodology's
-#: scoring criteria and have never been scored — the screen says which is which rather than
-#: presenting twelve equal buttons.
+#: Topics whose indicator definitions were tuned and scored against the panel's answer key. The
+#: other ten are coded from the Methodology and have never been scored; the screen says so.
 MEASURED_PILLARS = (6, 7)
 
-#: Short enough to sit on a chip without wrapping. The official names are longer and are kept
-#: as the tooltip, so nothing is lost.
 PILLAR_SHORT = {
     1: "Tariffs & trade defence", 2: "Public procurement", 3: "Foreign investment",
     4: "Intellectual property", 5: "Telecom & competition", 6: "Cross-border data",
@@ -56,95 +30,9 @@ PILLAR_SHORT = {
 LEVEL_WORD = {"measured": "measured end to end", "extracted": "provisions extracted",
               "reachable": "portal answers", "declared": "declared only"}
 
-# "decisions" is the administrator's read of what researchers accepted and rejected
-# (frontend/decisions.py). The whole start surface is admin-only: a researcher never sees it.
-MODES = {"run": "Run", "live": "Live test", "engines": "Engines", "cover": "Coverage",
-         "decisions": "Reviewer decisions"}
 
-CSS = """
-  /* ── the selection column ─────────────────────────────────────────────── */
-  .pick-h{display:flex;align-items:baseline;gap:.55rem;flex-wrap:wrap;margin:0 0 .1rem;}
-  .pick-h .nm{font-size:1.6rem;font-weight:700;letter-spacing:-.025em;line-height:1.1;}
-  .pick-h .lv{font-size:.68rem;font-weight:600;letter-spacing:.06em;text-transform:uppercase;
-    padding:.16rem .5rem;border-radius:99px;border:1px solid var(--rule);color:var(--ink-soft);
-    background:var(--paper-2);white-space:nowrap;}
-  .pick-h .lv.measured{border-color:var(--accent);color:var(--accent);}
-  .pick-sub{font-family:var(--mono);font-size:.72rem;color:var(--ink-faint);
-    overflow-wrap:anywhere;margin:0 0 .1rem;}
-
-  /* ── section labels: one line, no subtitle ────────────────────────────── */
-  .sec{font-size:.68rem;font-weight:700;letter-spacing:.09em;text-transform:uppercase;
-    color:var(--ink-faint);margin:1.1rem 0 .45rem;display:flex;gap:.5rem;align-items:baseline;}
-  .sec .hint{font-weight:500;letter-spacing:0;text-transform:none;font-size:.75rem;
-    color:var(--ink-faint);opacity:.85;}
-
-  /* ── pillar chips ─────────────────────────────────────────────────────── */
-  /* Streamlit's own button IS the chip. A markdown card with an invisible button beside it
-     was the old approach and it left a dead zone wherever the two disagreed about their
-     bounds — the card looked pressable in places that did nothing. */
-  /* Targeted by widget KEY (Streamlit stamps `st-key-<key>` on the container), not by
-     position. A sibling or nth-child selector here broke every time a wrapper div moved. */
-  [class*="st-key-pill_"] button{
-    width:100%;justify-content:flex-start;text-align:left;padding:.45rem .6rem;
-    border-radius:10px;font-weight:600;font-size:.8rem;line-height:1.2;min-height:50px;}
-  .pnote{font-size:.7rem;color:var(--ink-faint);margin:.4rem 0 0;line-height:1.5;}
-
-  /* ── engines + run ────────────────────────────────────────────────────── */
-  .eng{display:flex;align-items:center;gap:.4rem;flex-wrap:wrap;font-size:.8rem;
-    color:var(--ink-soft);margin-bottom:.2rem;}
-  .eng code{font-family:var(--mono);font-size:.74rem;background:var(--paper-2);
-    border:1px solid var(--rule);border-radius:6px;padding:.1rem .38rem;color:var(--ink);}
-  .runsum{font-size:.75rem;color:var(--ink-faint);margin:.45rem 0 0;text-align:center;
-    font-family:var(--mono);overflow-wrap:anywhere;}
-"""
-
-
-def mode_bar(current: str) -> str:
-    # `default` only on first draw. Once "home_mode" is in session state (a live-test pass
-    # sets it to return to the checklist) passing a default as well makes Streamlit print a
-    # "set via the Session State API" warning box on the screen the operator comes back to.
-    kw = {} if "home_mode" in st.session_state else {"default": current}
-    picked = st.segmented_control(
-        "Screen", list(MODES), format_func=MODES.get, key="home_mode",
-        label_visibility="collapsed", **kw)
-    return picked or current
-
-
-def _pillar_grid(current: int) -> int:
-    st.markdown('<div class="sec">Topic'
-                '<span class="hint">which RDTII pillar to search for</span></div>'
-                '<div class="pgrid"></div>', unsafe_allow_html=True)
-    chosen = current
-    for row_start in (1, 4, 7, 10):
-        for offset, col in enumerate(st.columns(3, gap="small")):
-            pillar = row_start + offset
-            measured = pillar in MEASURED_PILLARS
-            with col:
-                if st.button(f"{pillar} · {PILLAR_SHORT[pillar]}",
-                             key=f"pill_{pillar}", width="stretch",
-                             type="primary" if pillar == current else "secondary",
-                             help=f"{PILLAR_NAMES[pillar]} · {len(get_indicators(pillar))} "
-                                  f"indicators — "
-                                  + ("definitions scored against the panel's answer key"
-                                     if measured else
-                                     "definitions coded from the Methodology, not yet scored")):
-                    chosen = pillar
-    st.markdown(
-        '<p class="pnote">6 and 7 are the mandatory pair, and the only two whose indicator '
-        'definitions have been scored against the panel&rsquo;s answer key. The other ten are '
-        'coded from the same Methodology and have not been measured.</p>',
-        unsafe_allow_html=True)
-    return chosen
-
-
-def _economy_head(code: str) -> None:
-    row = geo.readiness().get(code, {})
-    level = row.get("level", "declared")
-    st.markdown(
-        f'<div class="pick-h"><span class="nm">{ECONOMY_UN_NAME.get(code, code)}</span>'
-        f'<span class="lv {level}">{LEVEL_WORD.get(level, level)}</span></div>'
-        f'<p class="pick-sub">{row.get("portal", "—")}</p>',
-        unsafe_allow_html=True)
+def topic_label(pillar: int) -> str:
+    return f"{pillar}. {PILLAR_SHORT.get(pillar, PILLAR_NAMES.get(pillar, 'Pillar'))}"
 
 
 def translate_needed(economy: str) -> bool:
@@ -161,68 +49,128 @@ def translate_needed(economy: str) -> bool:
         return True
 
 
-def render(*, economy: str, pillar: int, ocr_label: str, llm_label: str,
-           use_samples: bool, fresh: bool, scoring: bool, translate: bool = True) -> dict:
-    """Draw the Run screen. Returns what the user changed, for app.py to commit.
+def topic_picker(current: int) -> int:
+    """The two measured topics as cards, the other ten behind a third card."""
+    options = [*MEASURED_PILLARS, 0]
+    with st.container(key="cards_topic"):
+        pick = st.radio(
+            "Topic", options, index=options.index(current if current in MEASURED_PILLARS else 0),
+            format_func=lambda p: topic_label(p) if p else "Another topic", key="run_topic",
+            captions=[f"{len(get_indicators(p))} indicators, tested against the official answers"
+                      for p in MEASURED_PILLARS] + ["Ten more, not yet tested"], horizontal=True)
+    if pick:
+        return pick
+    rest = [p for p in PILLAR_NAMES if p not in MEASURED_PILLARS]
+    return st.selectbox("Which topic", rest, key="run_topic_other",
+                        index=rest.index(current) if current in rest else 0,
+                        format_func=lambda p: f"{p}. {PILLAR_NAMES[p]}")
 
-    Nothing is written to `st.session_state` here: the caller owns that, so a control can
-    never be written from two places — which is exactly how the theme toggle drifted out of
-    step with Streamlit's own preference.
-    """
-    theme.inject_style(CSS)
-    out: dict = {}
-    left, right = st.columns([1.25, 1], gap="large")
+
+def _options(economy: str) -> dict:
+    """The four switches. Kept in plain session keys, so they survive leaving the screen."""
+    ss = st.session_state
+    with st.expander("Options"):
+        ss["fresh_run"] = st.checkbox(
+            "Search the portals again", value=ss.get("fresh_run", True), key="opt_fresh",
+            help="Off: if the same analysis ran in the last 30 days on this version, its stored "
+                 "result is shown instead, marked as stored.")
+        ss["scoring_on"] = st.checkbox(
+            "Rate how restrictive each law is", key="opt_score",
+            value=ss.get("scoring_on", settings.scoring_enabled),
+            help="Adds the RDTII score (0, 0.5 or 1). One more model call per law. It is never "
+                 "written to the submission file.")
+        needs = translate_needed(economy)
+        on = st.checkbox(
+            "Add an English translation", key="opt_translate", disabled=not needs,
+            value=needs and ss.get("translate_on", settings.translation_enabled),
+            help="Shown beside the original law name and quote, never instead of them." if needs else
+                 "This country publishes its laws in English, so there is nothing to translate.")
+        if needs:
+            ss["translate_on"] = on
+        ss["use_samples"] = st.checkbox(
+            "Use the offline sample documents", value=ss.get("use_samples", False),
+            key="opt_samples", help="For practice, or when a portal is down. Nothing is searched.")
+    return {"use_samples": ss["use_samples"], "use_result_cache": not ss["fresh_run"],
+            "scoring_enabled": ss["scoring_on"], "translation_enabled": bool(on)}
+
+
+def _setup(user) -> None:
+    ss = st.session_state
+    ready = stored.countries()
+    left, right = st.columns([1.15, 1], gap="large")
     with left:
-        # The shell is 1720px wide now, and a 380px globe in a 950px column looked stranded.
-        out["economy"] = geo.country_picker(selected=economy, key="geo_home", height=470)
+        picked = geo.country_picker(selected=ss.get("economy"), key="geo_home", height=430,
+                                    ready=ready)
+        if picked and picked != ss.get("economy"):
+            ss["economy"] = picked
+            st.rerun()
     with right:
-        _economy_head(out.get("economy") or economy)
-        out["pillar"] = _pillar_grid(pillar)
+        economy = ss.get("economy")
+        shell.heading(ECONOMY_UN_NAME.get(economy, "") if economy else "Choose a country on the globe")
+        if economy:
+            if economy not in ready:
+                st.caption("Nothing is stored for this country yet.")
+        ss["pillar"] = topic_picker(ss.get("pillar") or 6)
 
-        st.markdown('<div class="sec">Run</div>', unsafe_allow_html=True)
-        st.markdown(f'<div class="eng"><code>{ocr_label}</code> reads &middot; '
-                    f'<code>{llm_label}</code> maps '
-                    f'<span style="opacity:.7">&mdash; change them on the Engines screen'
-                    f'</span></div>', unsafe_allow_html=True)
+        provider, model = enginebench.current_llm()
+        c1, c2 = st.columns([3, 1], vertical_alignment="center")
+        c1.markdown(f'<p class="vt-small">Model: <b>{enginebench.model_name(provider, model)}</b><br>'
+                    f'Reads scans with: <b>{enginebench.OCR_NAME.get(enginebench.current_ocr())}</b>'
+                    f'</p>', unsafe_allow_html=True)
+        if c2.button("Change", key="run_change_engine", width="stretch"):
+            nav.go("engines")
+        opts = _options(economy or "")
+        issue = enginebench.problem(provider)
+        if issue:
+            st.warning(f"{issue} Press Change to add it or to pick another model.")
+        if (provider == "mock" or opts["use_samples"]) and economy in ready:
+            st.warning("This is a practice run, and it will still be stored. Researchers would see "
+                       "it as the latest result for this country and topic.")
+        if st.button("Run analysis", type="primary", width="stretch", key="run_home",
+                     disabled=not economy or bool(issue)):
+            try:
+                runner.start(user, kind="run", economy=economy, pillars=[ss["pillar"]],
+                             passes=[runner.Pass("A", provider, model, enginebench.key_for(provider))],
+                             ocr_provider=enginebench.current_ocr(), **opts)
+            except (PermissionError, RuntimeError) as e:
+                st.error(str(e))
+            else:
+                st.rerun()
+        st.caption("A run takes between 6 and 30 minutes. You can leave this screen while it runs.")
 
-        _LIVE, _SAMPLE = "Live portals", "Offline samples"
-        where = st.segmented_control(
-            "Where to look", [_LIVE, _SAMPLE], key="where_to_look",
-            default=_SAMPLE if use_samples else _LIVE, label_visibility="collapsed",
-            help="Live crawls the government portals — the scored path. The offline samples "
-                 "are a reproducible fallback for when a portal is down.")
-        out["use_samples"] = (where == _SAMPLE)
 
-        opt = st.columns(3, gap="small")
-        with opt[0]:
-            out["fresh"] = st.checkbox("Search again", value=fresh,
-                                       help="Ticked: search the portals and grade again. "
-                                            "Unticked: if the same analysis ran in the last "
-                                            "30 days on this version, show that saved "
-                                            "result instantly — marked as saved.")
-        with opt[1]:
-            out["scoring"] = st.checkbox("Rate restrictiveness", value=scoring,
-                                         help="Adds the RDTII raw score (0 / 0.5 / 1) per "
-                                              "law. One extra AI call each. Never written to "
-                                              "the submission file.")
-        with opt[2]:
-            # Shown DISABLED rather than hidden when the country already legislates in the
-            # target language. A control that silently vanishes reads as a missing feature;
-            # one that is present and explains itself answers the question instead.
-            _needs = translate_needed(out.get("economy") or economy)
-            out["translate"] = st.checkbox(
-                "Translate results", value=(translate and _needs), disabled=not _needs,
-                help=("Adds an English translation of each law name and quote, beside the "
-                      "original. The original text is never replaced — it is the citation."
-                      if _needs else
-                      "This country's laws are already published in English, so there is "
-                      "nothing to translate."))
-
-        out["run"] = st.button("Run analysis", type="primary", width="stretch", key="run_home")
-        st.markdown(f'<p class="runsum">{out.get("economy") or economy} · pillar '
-                    f'{out["pillar"]} · {"samples" if out["use_samples"] else "live"}</p>',
-                    unsafe_allow_html=True)
-    return out
+def render(user) -> None:
+    if not auth.can_run(user):
+        return
+    job = runner.current(user.user_id)
+    if not job:
+        _setup(user)
+        return
+    theme.inject_style(runview.CSS)
+    if not job.done:
+        shell.heading(job.label)
+        shell.lead("You can open any other section; the analysis carries on.")
+        runner.progress(job)
+        return
+    if job.error:
+        runner.error_box(job)
+        if st.button("Set up the run again", type="primary", key="run_again"):
+            runner.clear(user.user_id)
+            st.rerun()
+        return
+    shell.heading(f"{job.label} is finished")
+    st.markdown(job.snapshot()[0], unsafe_allow_html=True)
+    st.markdown('<hr class="vt-rule" style="border:0">', unsafe_allow_html=True)
+    c = st.columns([1, 1, 3])
+    if c[0].button("Open the result", type="primary", key="run_open", width="stretch"):
+        st.session_state.update(run_id=job.run_id, economy=job.economy, pillar=job.pillars[0])
+        if job.served_from_cache:
+            st.session_state.setdefault("served_from_cache", {})[job.run_id] = job.served_from_cache
+        runner.clear(user.user_id)
+        nav.go("results")
+    if c[1].button("Run another", key="run_another", width="stretch"):
+        runner.clear(user.user_id)
+        st.rerun()
 
 
 def coverage_screen() -> None:

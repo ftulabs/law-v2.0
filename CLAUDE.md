@@ -165,10 +165,10 @@ Input: (economy, pillar)
 | **Corpus (precompute)** | `backend/corpus/` | L0 catalogue → L1 fetch → L2 extract → L3 split, stored per LAW VERSION. `store.py` `catalogue.py` `build.py` `version.py` `cli.py`. Stops at L3 — candidate selection (L4) and grading (L5) are not wired yet. See `docs/precompute-corpus.md` |
 | **Evaluation** | `backend/eval/` | Labels from the judges' Database (`ground_truth.py`), law linkage, stratified eval corpus, retrieval metrics (`harness.py`), sweepable ranker (`rank_lab.py`), grader/confidence experiment (`grader_eval.py`). See `docs/retrieval-redesign.md` |
 | **CLI** | `main.py`, `backend/cli.py` | Command-line interface |
-| **Frontend** | `frontend/app.py` | Streamlit dashboard — shell, sidebar, tabs, exports |
-| **Results surface** | `frontend/matrix.py` + `components/matrix/` | Coverage matrix: laws × 9 indicators; press a cell for the evidence |
-| **Run surface** | `frontend/runview.py` | The live run as five stages + counters, not a log |
-| **Engine surface** | `frontend/enginebench.py` | OCR/LLM chosen on the main screen, each card stating purpose, readiness, cost, where the document goes |
+| **Frontend** | `frontend/app.py`, `nav.py` | Sign-in and routing; one module per screen (table in §5) |
+| **Results surface** | `frontend/results.py`, `matrix.py` + `components/matrix/` | Coverage matrix: laws × 9 indicators; press a cell for the evidence |
+| **Run surface** | `frontend/home.py`, `runner.py`, `runview.py` | Set up a run; the worker thread; five stages + counters, not a log |
+| **Engine surface** | `frontend/enginebench.py` | Model and scan reader chosen as cards on "Engines and settings", each stating accuracy, cost and where the text goes |
 
 ### LLM Providers (vendor-agnostic)
 - **OpenRouter** (default, paid) — grader `deepseek/deepseek-v4-flash` with `OPENROUTER_REASONING=off`;
@@ -302,39 +302,55 @@ Light/dark: the visible toggle (`theme.theme_toggle()`) writes **Streamlit's own
 
 **Usability rules (why the redesign exists):**
 - **Plain language, no metaphor jargon.** "Run analysis" not "Commission a run"; "Needs review" not "Verdict queue"; "Text-extraction quality" not "OCR forensics"; "Results/Details/Download" tabs, "Country/Topic" controls. A first-time researcher should never have to decode a metaphor.
-- **Progressive disclosure.** The sidebar is a 3-step flow — Country → Topic → Run — on smart defaults. **All** engine/LLM/OCR/model/key/scoring controls live inside a collapsed **"Advanced settings"** expander.
+- **Progressive disclosure.** Smart defaults first; one primary button per screen. Model and scan
+  reader are three or four cards on one screen ("Engines and settings"); everything rarer sits
+  behind "Another provider or model" or an "Options" expander.
 - **Guided empty state** (3-step welcome) + a **plain-language confidence legend** (what green/amber/red mean) on every result page.
 - Minimal motion; one corner-radius scale; WCAG-AA contrast in both themes.
 
 **Avoid:** metaphor/editorial jargon, serif for the working surface, dumping technical controls on non-tech users, spectacle over clarity.
 
-### The three working surfaces (2026-08-19 rebuild)
-The dashboard was rebuilt around what a policy researcher actually asks, after feedback that
-block-by-block panels were clear but not usable enough. `docs/redesign.html` is the
-interactive demo these were agreed from — open it directly, or at
-`/app/static/redesign.html` while the app is running.
+### Two interfaces, one section per task (2026-12-22 redesign)
+Agreed from the clickable mock `docs/redesign-2026-12.html` (open it directly). The owner's
+reasons: the admin screens were hard to follow, changing a model took too many steps, and a
+researcher was hit by a full screen of results straight after signing in.
 
-1. **Results = coverage matrix** (`frontend/matrix.py`). Laws down the side, the nine
-   indicators across the top. A gap is an empty column with a red zero under it; a law
-   meeting several indicators is one row crossing several columns; an amber result is
-   found by eye. The evidence panel leads with the indicator's `legal_test`, then the
-   verbatim quote, and only then the confidence — so the mapping can be *judged*, not
-   taken on trust. It is a real bidirectional component because `st.markdown` is
-   write-only and a clicked cell must reach Python.
-   **Column widths are measured, not guessed** — the Results column runs ~1050px, so the
-   matrix is sized to clear 660px with all nine indicators visible; header labels may not
-   contain a word longer than nine characters or the ninth indicator scrolls off.
-2. **Run = five stages, not a log** (`frontend/runview.py`). It consumes the `log()`
-   strings the pipeline already emits, so the pipeline needs no change and the two cannot
-   drift. Add a new log prefix → add it to `STAGES` there. The raw log still runs, into a
-   collapsed expander.
-3. **Engines on the main screen** (`frontend/enginebench.py`). Provider-swappability is
-   scored, so it is no longer two dropdowns inside a collapsed expander. Every figure on a
-   card is measured in this repo or a plain fact; where nothing was measured the card says
-   *"not measured here"* rather than inventing a number. The sidebar only reads the choice
-   back — two widgets writing the same choice is how they drift apart.
+**Administrator: a dashboard with a left menu** (`frontend/nav.py`, Streamlit's own navigation, so
+every section has an address and Back works).
 
-**Current state:** `frontend/app.py` and `.streamlit/config.toml` implement this. When adding UI, preserve this clean, plain-language, progressive-disclosure system — do NOT reintroduce the parchment/serif dossier look.
+| Section | Module | It answers |
+|---|---|---|
+| Overview | `overview.py` | What is stored for each country, what needs a check, what failed, what was rejected; how far each country has been taken |
+| Run an analysis | `home.py`, `runner.py`, `runview.py` | Country, topic, run; then five stages, not a log |
+| Results | `results.py`, `matrix.py`, `evidence.py`, `sourcecheck.py` | The coverage matrix, the evidence, the guided check, downloads |
+| Compare two models | `compare.py` | Same documents, two models: where do they agree |
+| Reviewer decisions | `decisions.py` | What researchers accepted and rejected, and why |
+| Engines and settings | `enginebench.py` | Which model judges, what reads scans |
+| Accounts | `accounts.py` | Who can sign in and who may run analyses |
+
+**Researcher: no menu, two screens in order.** Arrive on the globe (`researcher.py`): country →
+topic → a summary in numbers → **Open the result**. Nothing is shown before it is asked for. The
+result screen has one primary button, **Start checking**, which walks the rows one at a time.
+
+Rules that hold across both:
+- **The Live test screen is gone; do not bring it back.** Its one lasting use is "Compare two
+  models". The note generator (`backend/export/live_note.py`) stays as a library.
+- `app.py` only signs in and routes. A new screen is a new module plus one line in `nav.py`.
+- Choices live in plain session keys, not only in widgets: Streamlit drops a widget's state when
+  its section is left.
+- A run belongs to `runner.py`, which refuses anyone who is not an administrator.
+- "Rows to check" is counted by `stored.py` and nowhere else.
+- **Matrix**: laws down the side, indicators across the top. The chip always carries the article
+  NUMBER in every language (`matrix.short_ref`): the word is shortened, the number never is. Column
+  widths are measured; a header word longer than nine characters pushes the ninth indicator out.
+- **Evidence**: the indicator's one-line question, the full legal test folded under it, the
+  verbatim quote, and only then the confidence, so a mapping can be judged and not taken on trust.
+- **Score tiles** follow the measures: "not imposed" only where an absence stands alone.
+- The five stages read the pipeline's own log lines. A new log prefix → add it to `STAGES` in
+  `runview.py`.
+- Every figure on an engine card is measured in this repo or says "Not measured here".
+
+**Current state:** `frontend/` and `.streamlit/config.toml` implement this. When adding UI, preserve this clean, plain-language, progressive-disclosure system — do NOT reintroduce the parchment/serif dossier look.
 
 ---
 
@@ -356,7 +372,7 @@ Discovers laws from live portals, fetches, extracts, maps.
 ```bash
 streamlit run frontend/app.py
 ```
-Pick economy, pillars, LLM, OCR engine in sidebar.
+Administrator: left menu. Researcher: globe, then the latest result (§5).
 
 ### Batch Run
 ```bash

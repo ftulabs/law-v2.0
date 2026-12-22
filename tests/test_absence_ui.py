@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 from frontend import findings, matrix
 
-APP = Path(__file__).resolve().parents[1] / "frontend" / "app.py"
+FRONT = Path(__file__).resolve().parents[1] / "frontend"
 
 
 def _m(article="s 26", conf=0.8, law="Act A", ind="P6-I1", finding=None, notes="", no_ev=False):
@@ -68,13 +68,41 @@ def test_the_component_draws_the_state_and_the_column_wording():
 
 
 def test_the_panel_and_legend_say_what_the_row_means():
-    src = APP.read_text(encoding="utf-8")
+    src = (FRONT / "evidence.py").read_text(encoding="utf-8")
     assert findings.ABSENCE_HEADING == "Cited to show this measure is NOT imposed"
     fn = next(n for n in ast.parse(src).body
               if isinstance(n, ast.FunctionDef) and n.name == "evidence_panel_html")
     body = ast.get_source_segment(src, fn)
     branch = body.split("if is_cited_absence(m):", 1)[1].split("cb = m.confidence", 1)[0]
-    order = [branch.index(k) for k in ("ABSENCE_HEADING", "the legal test", "<blockquote",
+    order = [branch.index(k) for k in ("ABSENCE_HEADING", "legal_test_html", "<blockquote",
                                        "m.notes")]
     assert order == sorted(order) and "vcolor" not in branch
-    assert "Dashed, “absent”" in src
+    assert "Dashed, “absent”" in (FRONT / "results.py").read_text(encoding="utf-8")
+
+
+# ── the score tiles follow the measures ──────────────────────────────────────────────
+def _scored(ind, score, finding="measure", n=0):
+    from backend.schemas import DiscoveryTag, EvidenceMapping, ReviewStatus
+    return EvidenceMapping(
+        mapping_id=f"{ind}-{finding}-{n}", run_id="r", economy="ID", pillar=6, indicator_id=ind,
+        provision_id=f"p{n}", law_name="UU 27/2022", article_section="Pasal 56",
+        verbatim_snippet="Dalam melakukan transfer", source_url="https://peraturan.bpk.go.id/x",
+        mapping_rationale="r", confidence_score=0.9, discovery_tag=DiscoveryTag.NEW,
+        review_status=ReviewStatus.AUTO_ACCEPTED, raw_score=score, finding=finding)
+
+
+def test_unscored_measures_beside_a_scored_absence_never_read_not_imposed():
+    from frontend import evidence
+    ms = [_scored("P6-I4", 0.0, "absence"), _scored("P6-I4", None, n=1), _scored("P6-I4", None, n=2)]
+    tile = evidence.score_tiles(ms)[0]
+    assert (tile["state"], tile["n"], tile["score"]) == ("unscored", 2, None)
+    html = evidence.scorecard_html(ms)
+    assert "2 measures, not scored yet" in html and "not imposed" not in html
+
+
+def test_an_absence_alone_reads_not_imposed_and_a_scored_measure_reads_its_score():
+    from frontend import evidence
+    assert "not imposed" in evidence.scorecard_html([_scored("P6-I1", 0.0, "absence")])
+    ms = [_scored("P6-I4", 1.0), _scored("P6-I4", 0.0, "absence", n=1)]
+    tile = evidence.score_tiles(ms)[0]
+    assert (tile["state"], tile["score"], tile["n"]) == ("scored", 1.0, 1)

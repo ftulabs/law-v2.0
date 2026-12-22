@@ -11,7 +11,8 @@ import io
 import pytest
 
 from backend.export import engine_compare as ec
-from frontend import livetest
+from backend.export import live_note
+from frontend import compare
 
 
 class _S:
@@ -204,21 +205,21 @@ class _Result:
 
 @pytest.fixture
 def state():
-    s = livetest.new_state()
+    s = compare.new_state()
     s["brief"] = {"economy": "Singapore", "code": "SG", "pillar": 6, "task": "SG p6"}
     return s
 
 
 def _capture(state, slot, rows, fetched):
-    livetest.capture(state, slot, _Result(_Meta(f"m/{slot}", fetched), rows),
+    compare.capture(state, slot, _Result(_Meta(f"m/{slot}", fetched), rows),
                      "2026-10-15T10:00:00", "2026-10-15T10:20:00")
 
 
 def test_the_screen_hands_in_a_provision_comparison_once_both_have_run(state):
     _capture(state, "A", [_M("6.4", PDPA, "s.26", "q"), _M("6.2", PDPA, "s.9", "y")], 3)
-    assert livetest.provision_comparison(state) is None          # B has not run
+    assert compare.provision_comparison(state) is None          # B has not run
     _capture(state, "B", [_M("6.1", PDPA, "s.26", "q")], 0)
-    raw = livetest.provision_comparison(state)
+    raw = compare.provision_comparison(state)
     parsed = list(csv.DictReader(io.StringIO(raw.decode("utf-8-sig"))))
     assert {r["Found by"] for r in parsed} == {ec.BOTH, ec.A_ONLY}
     # the old key counted the indicator swap on s.26 as a find for each engine
@@ -228,11 +229,11 @@ def test_the_screen_hands_in_a_provision_comparison_once_both_have_run(state):
 def test_the_summary_sheet_and_the_note_carry_the_same_totals(state):
     _capture(state, "A", [_M("6.4", PDPA, "s.26", "q")], 3)
     _capture(state, "B", [_M("6.1", PDPA, "s.26", "q")], 0)
-    summary_csv = livetest.engine_comparison(state)
+    summary_csv = compare.engine_comparison(state)
     assert '"  of which: indicator differs","1","1",""' in summary_csv
     # The note's template has no place for the provision totals (they belong to the
     # comparison file); it names the disagreement itself, as a row a reviewer can find.
-    note = livetest.short_note(state)
+    note = live_note.to_markdown(live_note.fields(state))
     assert "1 provision mapped to different indicators" in note
     assert "(A: 6.4 · B: 6.1)" in note
 
@@ -240,10 +241,10 @@ def test_the_summary_sheet_and_the_note_carry_the_same_totals(state):
 def test_rerunning_engine_a_alone_drops_a_stale_comparison(state):
     _capture(state, "A", [_M("6.4", PDPA, "s.26", "q")], 3)
     _capture(state, "B", [_M("6.4", PDPA, "s.26", "q")], 0)
-    assert livetest.provision_comparison(state) is not None
+    assert compare.provision_comparison(state) is not None
     del state["runs"]["B"]
     _capture(state, "A", [_M("6.4", PDPA, "s.26", "q")], 3)
-    assert livetest.provision_comparison(state) is None
+    assert compare.provision_comparison(state) is None
 
 
 # ── end to end: two real passes of the pipeline ──────────────────────────────────────
@@ -278,7 +279,7 @@ def _screen_script():
     import streamlit as st
 
     from backend.export import engine_compare as ec  # noqa: F401
-    from frontend import livetest
+    from frontend import compare
     from backend.schemas import (DiscoveryTag, Economy, EvidenceMapping, ReviewStatus,
                                  RunMeta, RunResult)
     from tests.test_engine_compare import PDPA
@@ -304,16 +305,15 @@ def _screen_script():
             review_status=ReviewStatus("auto_accepted"))
 
     if "lt" not in st.session_state:
-        s = livetest.new_state()
+        s = compare.new_state()
         s["brief"] = {"economy": "Singapore", "code": "SG", "pillar": 6, "task": "SG p6"}
         for slot, rows, fetched in (("A", [_M("6.4", PDPA, "s.26", "q"),
                                            _M("6.2", PDPA, "s.9", "y")], 3),
                                     ("B", [_M("6.1", PDPA, "s.26", "q")], 0)):
-            livetest.capture(s, slot, _Result(_Meta(f"m/{slot}", fetched), rows),
+            compare.capture(s, slot, _Result(_Meta(f"m/{slot}", fetched), rows),
                              "2026-10-15T10:00:00", "2026-10-15T10:20:00")
-        s["step"] = st.session_state.get("_want_step", 2)
         st.session_state["lt"] = s
-    livetest.render(st.session_state["lt"], {"SG": "Singapore"})
+    compare.result(st.session_state["lt"])
 
 
 @pytest.fixture
@@ -328,16 +328,13 @@ def _restore_main():
     sys.modules["__main__"] = saved
 
 
-@pytest.mark.parametrize("step", [2, 3])
-def test_compare_and_hand_in_steps_render(step, _restore_main):
+def test_the_comparison_screen_renders_with_its_downloads(_restore_main):
     from streamlit.testing.v1 import AppTest
     at = AppTest.from_function(_screen_script)
-    at.session_state["_want_step"] = step
     at.run(timeout=60)
     assert not at.exception, at.exception
-    if step == 2:
-        assert len(at.dataframe) == 1
-        assert any("distinct provisions" in c.value for c in at.caption)
-    else:
-        labels = [b.label for b in at.get("download_button")]
-        assert "Provision comparison (.csv)" in labels, labels
+    assert len(at.dataframe) == 1
+    text = " ".join(m.value for m in at.markdown)
+    assert "agree fully on" in text and "distinct provisions across both models" in text
+    labels = [b.label for b in at.get("download_button")]
+    assert "Every provision, both models (CSV)" in labels, labels

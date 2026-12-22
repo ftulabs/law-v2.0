@@ -59,17 +59,18 @@ def prepare_text(raw: str) -> tuple[str, list[tuple[int, int]]]:
     runs across a page break. Its page number is kept as an offset so the pane can still say
     which page the quote is on.
     """
+    raw = (raw or "").replace("\x1e", "")      # the extractor's heading mark, another control char
     out: list[str] = []
     pages: list[tuple[int, int]] = []
     pos = 0
     length = 0
-    for m in _PAGE_RE.finditer(raw or ""):
+    for m in _PAGE_RE.finditer(raw):
         chunk = raw[pos:m.start()]
         out.append(chunk)
         length += len(chunk)
         pages.append((length, int(m.group(1))))
         pos = m.end()
-    tail = (raw or "")[pos:].replace(PAGE_MARK, "")
+    tail = raw[pos:].replace(PAGE_MARK, "")
     out.append(tail)
     return "".join(out), pages
 

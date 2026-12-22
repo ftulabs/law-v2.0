@@ -142,3 +142,8 @@ def test_long_statute_is_fast_enough():
     m = ql.locate(snip, body)
     assert m.status == "approximate"
     assert time.perf_counter() - t < 10
+
+
+def test_the_heading_mark_never_reaches_the_screen():
+    text, pages = ql.prepare_text("\x0c4\x0c\n\x1e12 Outline\nText.")
+    assert text == "12 Outline\nText." and pages == [(0, 4)]

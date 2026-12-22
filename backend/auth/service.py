@@ -15,10 +15,10 @@ import re
 import secrets
 import uuid
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 import bcrypt
-from sqlalchemy import delete, insert, select, update
+from sqlalchemy import delete, func, insert, select, update
 
 from ..config import settings
 from ..storage.db import utcnow
@@ -46,6 +46,7 @@ class User:
     organisation: str | None = None
     auth_provider: str = "password"
     role: str = DEFAULT_ROLE
+    last_login_at: datetime | None = None
 
     @property
     def is_admin(self) -> bool:
@@ -107,7 +108,7 @@ def _row_to_user(row) -> User:
     m = row._mapping
     return User(user_id=m["user_id"], email=m["email"], name=m["name"] or "",
                 organisation=m["organisation"], auth_provider=m["auth_provider"] or "password",
-                role=normalise_role(m.get("role")))
+                role=normalise_role(m.get("role")), last_login_at=m.get("last_login_at"))
 
 
 def can_run(user) -> bool:
@@ -204,8 +205,35 @@ def change_password(user_id: str, current: str, new: str) -> None:
                   .values(password_hash=_hash_password(new)))
 
 
+def admin_count() -> int:
+    init_schema()
+    with get_engine().connect() as c:
+        return c.execute(select(func.count()).select_from(users)
+                         .where(users.c.role == ADMIN, users.c.is_active == 1)).scalar() or 0
+
+
+def claim_first_admin(user_id: str) -> User:
+    """Make this account the administrator, only while the installation has none.
+
+    A new installation otherwise needs a command line before anyone can run an analysis. The
+    check and the change are one statement, so two people pressing at once cannot both win.
+    Once an administrator exists this always refuses; from then on roles are given out on the
+    Accounts screen.
+    """
+    init_schema()
+    other = users.alias("other")
+    with get_engine().begin() as c:
+        done = c.execute(update(users).where(
+            users.c.user_id == user_id, users.c.is_active == 1,
+            ~select(other.c.user_id).where(other.c.role == ADMIN).exists()).values(role=ADMIN))
+    if not done.rowcount:
+        raise AuthError("This installation already has an administrator. Ask them for access.")
+    return get_user(user_id)
+
+
 def set_role(email: str, role: str) -> User:
-    """Change an account's role. Raises AuthError for an unknown email or role."""
+    """Change an account's role. Raises AuthError for an unknown email or role, and when the
+    change would leave the installation with nobody able to run an analysis."""
     init_schema()
     r = (role or "").strip().lower()
     if r not in ROLES:
@@ -213,6 +241,8 @@ def set_role(email: str, role: str) -> User:
     existing = get_user_by_email(email)
     if not existing:
         raise AuthError("No account with that email.")
+    if existing.is_admin and r != ADMIN and admin_count() <= 1:
+        raise AuthError("This is the only administrator. Give someone else the role first.")
     with get_engine().begin() as c:
         c.execute(update(users).where(users.c.user_id == existing.user_id).values(role=r))
     return get_user(existing.user_id)

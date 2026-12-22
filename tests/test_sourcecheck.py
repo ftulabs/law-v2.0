@@ -127,3 +127,53 @@ def test_translation_is_kept_apart_from_the_quote():
     q = html.index("<blockquote")
     x = html.index("machine-made, not the citation")
     assert q < x and "An individual" not in html[q:html.index("</blockquote>")]
+
+
+# ── a quote that runs over a page break ──────────────────────────────────────────────
+_RULE = "(1) A keeper of widgets must record every sale of a widget in the register"
+_REST = "and must keep the record for six years after the sale."
+
+
+def _two_pages(dirs, quote):
+    """An invented Australian Act whose section 2 runs over a page break, with the running
+    header and the footer of the printed page between its two halves."""
+    text = (f"\x0c1\x0c\nPart 1 Widgets\nSection 1\n\x1e1 Short title\nThis Act is the Widgets Act.\n"
+            f"\x1e2 Records\n{_RULE}\n1 Widgets Act 1999\n"
+            f"\x0c2\x0c\nWidgets Part 1\nSection 2\n{_REST}\n\x1e3 Offence\nA person who does not commits "
+            f"an offence.\n2 Widgets Act 1999\n"
+            f"\x0c3\x0c\nPart 1 Widgets\nSection 4\n\x1e4 Regulations\nThe Minister may make "
+            f"regulations.\n3 Widgets Act 1999\n")
+    path, key = _fetched(dirs, b"%PDF invented", ext="pdf")
+    (dirs.extracted / f"{key}_rapidocr_v6.json").write_text(json.dumps({"text": text}), "utf-8")
+    return sourcecheck.check_view(_m(quote, str(path), economy="AU", law_name="Widgets Act 1999",
+                                     article_section="Section 2")), text
+
+
+def test_a_quote_over_a_page_break_matches_word_for_word(dirs):
+    from frontend import quote_locator
+    quote = f"{_RULE}\n{_REST}"
+    v, raw = _two_pages(dirs, quote)
+    # the fault this fixes: the running header alone made the stored text differ
+    assert quote_locator.locate(quote, quote_locator.prepare_text(raw)[0]).status == "approximate"
+    assert v["match"].found and v["tone"] == "found" and v["title"] == "Matches the law"
+    assert v["cleaned"] and v["page"] == 1
+    shown = "".join(s["t"] for s in v["segments"])
+    assert "Widgets Part 1" not in shown and "1 Widgets Act 1999" not in shown
+    assert "\x0c" not in shown and "\x1e" not in shown
+
+
+def test_changed_words_stay_approximate_with_the_headers_hidden(dirs):
+    v, _ = _two_pages(dirs, f"{_RULE}\n{_REST}".replace("six years", "two months"))
+    assert v["match"].status == "approximate" and v["tone"] == "approx"
+
+
+def test_a_quote_only_the_raw_text_holds_is_still_found(dirs):
+    v, _ = _two_pages(dirs, "Widgets Part 1\nSection 2")
+    assert v["match"].found and not v["cleaned"] and v["page"] == 2
+
+
+def test_the_raw_text_is_used_when_cleaning_fails(dirs, monkeypatch):
+    from backend.pipeline import extraction
+    monkeypatch.setattr(extraction, "source_view", lambda d, t: 1 / 0)
+    v, _ = _two_pages(dirs, _RULE)
+    assert v["match"].status == "exact" and not v["cleaned"] and v["page"] == 1

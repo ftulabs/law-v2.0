@@ -91,7 +91,7 @@ LIGHT = """
 """
 DARK = """
   --paper:#020617; --paper-2:#0f172a; --paper-3:#1e293b;
-  --ink:#f1f5f9; --ink-soft:#94a3b8; --ink-faint:#64748b;
+  --ink:#f1f5f9; --ink-soft:#a3b1c6; --ink-faint:#8494aa;
   --rule:#1e293b; --rule-soft:#172033;
   --accent:#38bdf8; --accent-ink:#04202e; --accent-soft:#0c2d43;
   --good:#34d399; --warn:#fbbf24; --bad:#f87171;
@@ -147,6 +147,11 @@ def ftu_logo_html(height: int = 30) -> str:
     return ("" if not p else
             f'<img class="ftulogo" alt="Foreign Trade University" style="height:{height}px" '
             f'src="data:image/{p.suffix[1:]};base64,{_b64(p)}"/>')
+
+
+def logo_path() -> Path | None:
+    """The cropped wordmark, for `st.logo` above the left menu."""
+    return _asset("veritrade_wordmark.png", "veritrade_logo.png")
 
 
 def logo_data_uri() -> str | None:
@@ -209,17 +214,9 @@ def inject_css() -> None:
           @import url('{font_import_url()}');
           :root {{
             {tokens}
-            /* `--mono` is referenced in eight places across app.py, home.py and livetest.py —
-               every citation, indicator ID, run id and URL in the interface — and it was never
-               declared anywhere. All of them silently inherited Inter. CSS custom properties
-               fail by falling back, so nothing broke and nothing looked broken; the typographic
-               distinction the design calls for simply was not there. It is theme-independent,
-               so it belongs here rather than in LIGHT and DARK.
-               The three aliases below are the names frontend/livetest.py was written against.
-               Mapping them is a smaller change than renaming every rule in that file, and it
-               documents the two vocabularies rather than leaving one of them broken. */
+            /* A custom property that is never declared fails silently: every citation inherited
+               Inter until this line existed. Theme-independent, so not in LIGHT and DARK. */
             --mono:{MONO_STACK};
-            --line:var(--rule); --muted:var(--ink-faint); --surface-2:var(--paper-2);
           }}
 
           /* ── typography: one family everywhere ({BODY_FONT}), mono only for IDs/citations/URLs.
@@ -273,7 +270,7 @@ def inject_css() -> None:
           /* ── native widgets: keep labels/captions/inputs on-palette in BOTH themes ── */
           [data-testid="stWidgetLabel"], [data-testid="stWidgetLabel"] * {{ color:var(--ink) !important; }}
           [data-testid="stMarkdownContainer"] {{ color:var(--ink); }}
-          [data-testid="stCaptionContainer"], [data-testid="stCaptionContainer"] * {{ color:var(--ink-faint) !important; }}
+          [data-testid="stCaptionContainer"], [data-testid="stCaptionContainer"] * {{ color:var(--ink-soft) !important; opacity:1; }}
           [data-testid="stMetricValue"] {{ color:var(--ink) !important; }}
           [data-testid="stMetricLabel"], [data-testid="stMetricLabel"] * {{ color:var(--ink-soft) !important; }}
           [data-testid="stSidebar"] {{ background:var(--paper-2); border-right:1px solid var(--rule); }}
@@ -407,17 +404,29 @@ def page_config(title: str = "VeriTrade") -> None:
 # a JSON string: "Light" | "Dark" | "System". Writing that key and reloading is exactly
 # what its own Settings dialog does, so native widgets AND our CSS switch together —
 # the previous app-level toggle only ever repainted our own markup.
-_THEME_KEY_JS = "'stActiveTheme-' + w.location.pathname + '-v2'"
-
-
+#
+# The key carries the PATH, and every section has its own path (/run, /results …), so a choice
+# written for one page alone would be forgotten on the next full load of another. The switch
+# therefore writes the key of every section.
 def _apply_streamlit_theme(name: str) -> None:
     """Persist the choice the way Streamlit does, then reload so it takes effect."""
-    import streamlit.components.v1 as components
+    import json                                                     # noqa: PLC0415
+
+    import streamlit.components.v1 as components                    # noqa: PLC0415
+
+    from .nav import ADMIN_SECTIONS, RESEARCHER_SECTIONS            # noqa: PLC0415
+    paths = sorted({s[2] for s in (*ADMIN_SECTIONS.values(), *RESEARCHER_SECTIONS.values())})
     components.html(
         f"""<script>(function(){{
           var w = window.parent; if (!w) return;
           try {{
-            w.localStorage.setItem({_THEME_KEY_JS}, JSON.stringify("{name}"));
+            var paths = {json.dumps(paths)}, here = w.location.pathname, base = here;
+            paths.forEach(function(p){{
+              if (p && here.endsWith('/' + p)) base = here.slice(0, here.length - p.length);
+            }});
+            paths.map(function(p){{ return base + p; }}).concat([here]).forEach(function(p){{
+              w.localStorage.setItem('stActiveTheme-' + p + '-v2', JSON.stringify("{name}"));
+            }});
             w.location.reload();
           }} catch (e) {{}}
         }})();</script>""",

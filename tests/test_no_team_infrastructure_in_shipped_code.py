@@ -91,10 +91,9 @@ def test_the_self_hosted_card_says_what_to_do_when_nothing_is_configured(monkeyp
     from frontend import enginebench
 
     monkeypatch.setattr(settings, "local_llm_base_url", enginebench._UNCONFIGURED_LOCAL)
-    spec = enginebench._local_spec()
-    values = " ".join(v for _lab, v, _tone in spec["facts"]).lower()
+    values = enginebench.own_server_note().lower()
     assert "not set" in values
-    assert "base url" in values, "an empty state has to name the action that fills it"
+    assert "server address" in values, "an empty state has to name the action that fills it"
     assert "qwen" not in values and "100.64" not in values
 
 
@@ -104,8 +103,7 @@ def test_the_self_hosted_card_reports_what_is_actually_configured(monkeypatch):
 
     monkeypatch.setattr(settings, "local_llm_base_url", "http://gpu-lab.example:9999/v1")
     monkeypatch.setattr(settings, "local_llm_model", "some-model-7b")
-    spec = enginebench._local_spec()
-    facts = {lab: v for lab, v, _tone in spec["facts"]}
-    assert facts["Endpoint"] == "gpu-lab.example:9999", "the host, not the whole URL"
-    assert facts["Model"] == "some-model-7b"
-    assert facts["Cost"] == "$0 per call"
+    note = enginebench.own_server_note()
+    assert "gpu-lab.example:9999" in note and "/v1" not in note, "the host, not the whole URL"
+    assert "some-model-7b" in note
+    assert "no bill" in note.lower()

@@ -103,7 +103,7 @@ AUTH_ENABLED=false                # optional: skip the sign-in screen
 
 With **no key at all** the tool still runs: the grader falls back to an offline stand-in
 (`mock`) and the run log says so in an `[error]` line — enough to verify the install, not to
-produce evidence. The key can also be pasted on the **Engines** screen instead of `.env`.
+produce evidence. The key can also be pasted on the **Engines and settings** screen instead of `.env`.
 The two declared engines are described [below](#your-two-declared-engines).
 
 ### 4. Start the interface
@@ -137,7 +137,7 @@ Then switch to **Live portals** and run again with a key set: 3–7 minutes per 
 | `Cannot connect to the Docker daemon` | Docker Desktop is not running — start it and wait for *Engine running* |
 | Port 8501 is already in use | Stop the other app, or change `"8501:8501"` to `"8502:8501"` in `docker-compose.yml` and open port 8502 |
 | The first run after a start pauses about 30 s before grading | The embedding and reranking models are loading; the interface starts loading them in the background at launch |
-| An `[error]` line says the run "fell back to the OFFLINE STAND-IN grader" | No usable API key. Set `OPENROUTER_API_KEY` in `.env`, or paste one on the **Engines** screen |
+| An `[error]` line says the run "fell back to the OFFLINE STAND-IN grader" | No usable API key. Set `OPENROUTER_API_KEY` in `.env`, or paste one on the **Engines and settings** screen |
 | OpenRouter answers `402` or `403 Key limit exceeded` | The key has no credit, or has hit its daily cap. It is not a dead key |
 | Code changes do not appear after a `git pull` | Rebuild: `docker compose up -d --build` |
 | On Windows, code changes do not appear after a restart | An old Streamlit process still owns port 8501. Stop it with `Stop-Process` in PowerShell |
@@ -161,21 +161,26 @@ python batch_run.py --economies Singapore Australia Malaysia --pillar 6 7 --live
 
 ## Your Interface
 
-The start surface has four **screens** — **Run · Live test · Engines · Coverage** — chosen from
-the bar at the top. A completed run opens five **tabs** beneath it — **Results · Needs review ·
-Details · Download · Engines**.
+The app has two interfaces over the same stored results. An **administrator** gets a left menu:
+**Overview · Run an analysis · Results · Compare two models · Reviewer decisions · Engines and
+settings · Accounts**. A **researcher** signs in to a globe, picks a country, then a topic, and
+opens the latest stored result; a researcher cannot start a run. New accounts are researchers.
+With `AUTH_ENABLED=false` the app opens as an administrator.
 
 | What a reviewer needs to do | Where it is |
 | :--- | :--- |
-| Start a run and watch progress in plain words | Screen **Run** → pick a country on the globe (or by name), a topic chip, then **Run analysis**. Progress is shown as five named stages with counters, not a log; the raw log is in a collapsed expander |
-| Open the audit view: a result beside the source text it came from | Tab **Details** → **Pick a result to inspect**. Shows the law, article, exact quote, the source link and the confidence breakdown. Tab **Results** → press any matrix cell for the same evidence panel, led by the indicator's legal test |
-| Follow a row to its official source at the cited article | Tab **Results** → press a cell → the link at the foot of the evidence panel (or **Source ·** on the **Details** tab). It opens the document on the official portal; the cited article and PDF page are shown beside it (`Article / Section`, `Location Reference`) |
-| Accept, reject or correct a row | Tab **Needs review · N** → per row: **Approve**, **Reject**, or type a new indicator ID and press **Fix indicator**. An optional **Note** is saved with each decision to the audit log |
-| Switch the AI engine | Screen **Engines** (or tab **Engines** after a run) → **Use this** on a provider card → pick the **Model** and, if needed, paste the API key. For the live test: screen **Live test** → **Engine A / Engine B — provider** and **— model** |
-| Export to the RDTII schema | Tab **Download** → **Submission CSV** (14 columns), **Evidence JSON** (full trace), **Scored CSV** (optional). The **Submission set only** toggle (on by default) leaves out rejected and set-aside rows |
+| Start a run and watch progress in plain words | **Run an analysis** → a country on the globe (or by name) → a topic → **Run analysis**. Progress is shown as five named stages with counters; the raw log is folded away. You can leave the screen while it runs; the left menu keeps the current stage |
+| Open the audit view: a result beside the source text it came from | **Results** → press a cell of the matrix → **Check this quote in the law**. The quote is highlighted in the text it came from. Tab **Details** (administrator) adds the confidence breakdown |
+| Follow a row to its official source at the cited article | **Results** → press a cell → the link at the foot of the evidence panel. It opens the document on the official portal; the cited article and PDF page are shown beside it (`Article / Section`, `Location Reference`) |
+| Accept or reject a row | **Results** → **Start checking** walks through every row that needs a check: the quote, what it has to show, the law's text, then **Accept** or **Reject** with a reason. The administrator reads the decisions under **Reviewer decisions** |
+| Correct an indicator | **Results** → tab **Needs review** (administrator) → type a new indicator ID → **Fix indicator** |
+| Switch the AI model or the scan reader | **Engines and settings** → choose one card under **Which model judges the law** or **What reads a scanned page**. An API key can be pasted there and is held for the session only |
+| Compare two models | **Compare two models** → country, topic, two models → **Run both models**. Two stored results can also be compared without a new run |
+| Give someone the right to run analyses | **Accounts** → **Make administrator** |
+| Export to the RDTII schema | **Results** → tab **Download** → **Submission CSV** (14 columns), **Evidence JSON** (full trace), **Scored CSV** (optional) |
 
-The **Coverage** screen shows, for every economy, how far the tool has been taken
-(declared → reachable → extracted → measured) and the next blocker.
+How far each country has been taken (declared → reachable → extracted → measured), with the next
+blocker, is folded at the foot of **Overview**.
 
 **Walkthrough recording:** `VeriTrade_Walkthrough`, submitted with the Word document on
 30 September 2026.
@@ -217,14 +222,13 @@ Why these engines, on what evidence (a 28-row bench of real rows, LegalBench, th
 
 ### Switching between them
 
-In the interface: **Engines** screen → **OpenRouter** card (**Use this**, or already marked
-**In use**) → **Model** list below the cards → select `google/gemini-3.7-flash` (or
-`deepseek/deepseek-v4-flash`). No file is edited and no
-command typed; the next run uses the selected engine.
+In the interface: **Engines and settings** → **Which model judges the law** → the **Standard**
+card (engine A) or the **Second model** card (engine B); any other provider or model is under
+**Another provider or model**. No file is edited and no command typed; the next run uses the
+selected engine.
 
-On 15 October: **Live test** screen → step 1 lists **Engine A** and **Engine B** with their
-provider, model and an optional per-engine API key (held for the session only) → **Start the
-clock** → **Run engine A**, then **Run engine B**.
+To run both on the same documents: **Compare two models**. The two declared engines are already
+filled in as Model A and Model B.
 
 The abstraction lives in [`backend/providers/llm_factory.py`](backend/providers/llm_factory.py)
 (`get_llm_provider`). Adding a provider means one class implementing
@@ -233,26 +237,26 @@ The abstraction lives in [`backend/providers/llm_factory.py`](backend/providers/
 
 ### Re-running without fetching
 
-In the interface: **Live test** screen → after **Run engine A** has finished, press **Run engine
-B**. Engine B re-reads exactly the documents engine A downloaded — discovery and fetching are
-skipped, no portal is contacted, and the run log says *"second pass — reusing N documents from
-the first, no portal was contacted"*. Code path: `run_pipeline(reuse_documents=...)` in
-[`backend/pipeline/orchestrator.py`](backend/pipeline/orchestrator.py#L422).
+In the interface: **Compare two models** → **Run both models**. Model B re-reads exactly the
+documents model A downloaded — discovery and fetching are skipped, no portal is contacted, and
+the run log says *"second pass — reusing N documents from the first, no portal was contacted"*.
+Code path: `run_pipeline(reuse_documents=...)` in
+[`backend/pipeline/orchestrator.py`](backend/pipeline/orchestrator.py#L485).
 
 Where downloaded documents are cached: **`data/cache/`** — one file per document named by the
 SHA-256 of its content, indexed by URL in `data/cache/_index.json` (`CACHE_DIR` in `.env`).
 
-**The comparison is produced natively.** After both passes: **Compare** step → a table of every
-provision either engine exported (found by both / A only / B only, and for shared provisions
-whether the indicator, the article citation or the quoted words differ), with elapsed time and
-cost per engine above it. **Hand in** step → **Provision comparison (.csv)**, **Engine
-comparison (.csv)**, **Run record (.csv)**, both engines' evidence files and the short note.
+**The comparison is produced natively.** After both passes the screen shows how many provisions
+the two models agree on, then time and cost for each, then a table of every provision either model
+exported (found by both / A only / B only, and for shared provisions whether the indicator, the
+article citation or the quoted words differ). Downloads: every provision, the totals, each model's
+submission CSV and each full trace.
 Code: [`backend/export/engine_compare.py`](backend/export/engine_compare.py).
 
 <details>
-<summary>Not the same thing: the Run screen's "Search again" box</summary>
+<summary>Not the same thing: the Run screen's "Search the portals again" box</summary>
 
-The **Search again** checkbox on the Run screen is ticked by default, so **Run analysis** always
+The **Search the portals again** box (under **Options** on the Run screen) is ticked by default, so **Run analysis** always
 searches the portals and grades afresh. Unticking it returns a *stored result* when the same
 analysis ran within the last 30 days on the same code version — no model is called and nothing
 is re-read; the screen marks it as saved. That is a result cache (`data/cache/_results/`), not a
@@ -270,9 +274,9 @@ Built in and on by default — nothing to configure.
 
 | Setting | Value | Where it is set |
 | :--- | :--- | :--- |
-| Max requests per second per host | 1 (a 1-second gap per host; 2 s for `sso.agc.gov.sg`, which answers pressure with empty pages; a larger `Crawl-delay` from the host wins) | [`backend/config.py:284`](backend/config.py#L284) `crawl_delay_seconds`, applied in [`backend/pipeline/fetch.py:106`](backend/pipeline/fetch.py#L106) `_polite_wait` |
-| Parallel requests per host | 1 (documents are fetched one after another) | [`backend/pipeline/orchestrator.py:640`](backend/pipeline/orchestrator.py#L640) — sequential fetch loop |
-| robots.txt respected | yes | [`backend/config.py:292`](backend/config.py#L292) `crawl_respect_robots`; enforced at [`backend/pipeline/fetch.py:184`](backend/pipeline/fetch.py#L184) (downloads) and [`backend/pipeline/portal.py:93`](backend/pipeline/portal.py#L93) (portal listing pages) |
+| Max requests per second per host | 1 (a 1-second gap per host; 2 s for `sso.agc.gov.sg`, which answers pressure with empty pages; a larger `Crawl-delay` from the host wins) | [`backend/config.py:284`](backend/config.py#L284) `crawl_delay_seconds`, applied in [`backend/pipeline/fetch.py:111`](backend/pipeline/fetch.py#L111) `_polite_wait` |
+| Parallel requests per host | 1 (documents are fetched one after another) | [`backend/pipeline/orchestrator.py:689`](backend/pipeline/orchestrator.py#L689) — sequential fetch loop |
+| robots.txt respected | yes | [`backend/config.py:292`](backend/config.py#L292) `crawl_respect_robots`; enforced at [`backend/pipeline/fetch.py:189`](backend/pipeline/fetch.py#L189) (downloads) and [`backend/pipeline/portal.py:93`](backend/pipeline/portal.py#L93) (portal listing pages) |
 
 - A skipped URL is logged with its reason, never dropped silently.
 - A robots.txt that answers with a server error is treated as *disallowed*, except for hosts
@@ -339,7 +343,7 @@ so it fetches nothing. Full design, including how to add an economy or an engine
 | Document Processor | [`backend/pipeline/fetch.py`](backend/pipeline/fetch.py), [`ocr.py`](backend/pipeline/ocr.py), [`extraction.py`](backend/pipeline/extraction.py), `backend/providers/ocr_*.py` | Download to cache; text layer or OCR (CER measured); per-economy article splitting |
 | Retrieval | [`backend/pipeline/retrieval.py`](backend/pipeline/retrieval.py), [`ranking.py`](backend/pipeline/ranking.py), [`retrieval_budget.py`](backend/pipeline/retrieval_budget.py) | Script-aware BM25 + multilingual MiniLM + cross-encoder; per-economy shortlist depth |
 | Mapper | [`backend/pipeline/mapping.py`](backend/pipeline/mapping.py), [`confidence.py`](backend/pipeline/confidence.py), [`backend/rdtii/indicators.py`](backend/rdtii/indicators.py) | Grades a provision against an indicator's legal test and its siblings; quote check; 4-signal confidence |
-| Interface | [`frontend/app.py`](frontend/app.py), [`home.py`](frontend/home.py), [`livetest.py`](frontend/livetest.py), [`enginebench.py`](frontend/enginebench.py), [`matrix.py`](frontend/matrix.py), [`runview.py`](frontend/runview.py) | Run control, live test, engine switch, coverage matrix, review, export |
+| Interface | [`frontend/app.py`](frontend/app.py), [`nav.py`](frontend/nav.py), [`researcher.py`](frontend/researcher.py), [`overview.py`](frontend/overview.py), [`home.py`](frontend/home.py), [`results.py`](frontend/results.py), [`compare.py`](frontend/compare.py), [`enginebench.py`](frontend/enginebench.py), [`accounts.py`](frontend/accounts.py) | One module per screen; `app.py` only signs in and routes |
 | Output Writer | [`backend/export/csv_export.py`](backend/export/csv_export.py), [`json_export.py`](backend/export/json_export.py), [`backend/rdtii/codes.py`](backend/rdtii/codes.py) | 14-column CSV in the template's order, indicator IDs as text; JSON trace |
 | Orchestrator | [`backend/pipeline/orchestrator.py`](backend/pipeline/orchestrator.py) | End-to-end run, second pass, result cache, SQLite audit trail |
 | Review | [`backend/review/workflow.py`](backend/review/workflow.py) | Approve / reject / correct, each written to an immutable review log |
@@ -348,7 +352,7 @@ so it fetches nothing. Full design, including how to add an economy or an engine
 
 ## Swapping the OCR Engine
 
-Set `OCR_PROVIDER` in `.env`, or pick it on the **Engines** screen. No code change. The
+Set `OCR_PROVIDER` in `.env`, or pick it on the **Engines and settings** screen. No code change. The
 recognition model inside each engine is chosen per economy (script and language) by
 [`backend/providers/ocr_languages.py`](backend/providers/ocr_languages.py). Text-layer PDFs
 are read with pdfplumber first and never reach OCR.
@@ -359,7 +363,7 @@ are read with pdfplumber first and never reach OCR.
 | PaddleOCR | `OCR_PROVIDER=paddle` | Open source. PP-OCRv5 per-script models (Thai, East Slavic). Not in `requirements.txt`: `pip install paddlepaddle paddleocr` |
 | Tesseract | `OCR_PROVIDER=tesseract` | Open source. Needs the system binary (`TESSERACT_CMD`); the only offline option for Lao |
 | MarkItDown | `OCR_PROVIDER=markitdown` | Open source (Microsoft). Text layer only — not for scans |
-| Vision model | `OCR_PROVIDER=vlm` | Open-weights `qwen/qwen3-vl-8b-instruct` by default, **called through OpenRouter** (hosted) unless `VLM_OCR_BASE_URL` points at a local server. Fallback for Lao and Mongolian; not on the Engines screen |
+| Vision model | `OCR_PROVIDER=vlm` | Open-weights `qwen/qwen3-vl-8b-instruct` by default, **called through OpenRouter** (hosted) unless `VLM_OCR_BASE_URL` points at a local server. Fallback for Lao and Mongolian; not offered in the interface |
 | Azure Document Intelligence | `OCR_PROVIDER=azure` | **Proprietary** service. Needs `AZURE_VISION_ENDPOINT` + `AZURE_VISION_KEY`. Never a default |
 | Mock | `OCR_PROVIDER=mock` | Offline stand-in for tests |
 
@@ -402,7 +406,7 @@ are in [`data/sources.yaml`](data/sources.yaml).
 
 Fourteen columns in this exact order: the thirteen Round 1 columns unchanged, plus **Language of
 Source**. The source of truth is `SUBMISSION_COLUMNS` in
-[`backend/schemas.py`](backend/schemas.py#L384); the order below was checked by hand against the
+[`backend/schemas.py`](backend/schemas.py#L390); the order below was checked by hand against the
 *Output Data* sheet of `OUTPUT_TEMPLATE_FINAL_ROUND.xlsx` on 2026-09-29, and the exporter's
 header row is pinned by `tests/test_output.py` and `tests/test_final_round.py`.
 
@@ -564,7 +568,8 @@ under `tests/fixtures/`.
 | `tests/test_second_pass_check.py` | The quote check on accepted rows and how it moves confidence |
 | `tests/test_confidence.py` | Confidence caps for sectoral and off-topic rows |
 | `tests/test_metering.py` | Cost is counted per run and per engine as it is spent |
-| `tests/test_livetest.py` | The 15 October live-test hand-in is generated, not typed |
+| `tests/test_compare_two_models.py` | Two models on the same documents: what each found and what it cost |
+| `tests/test_roles_and_latest.py` | What each role can open, who can start a run, accounts, the checking queue |
 | `tests/test_cn_gazette.py` | China's State Council Gazette lane, on saved real pages |
 | `tests/test_input.py` | Misspelt or alternative economy names are accepted |
 

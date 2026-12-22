@@ -95,12 +95,12 @@ flowchart LR
 - **The second pass** is `run_pipeline(reuse_documents=<first run's document list>)`
   (`pipeline/orchestrator.py`). It skips discovery and fetching entirely and re-reads the first
   pass's bodies from the cache, so its fetched-document count is zero. The interface drives it
-  from the **Live test** screen: *Run engine B* re-reads what *Run engine A* downloaded. It never
+  from the **Compare two models** screen: model B re-reads what model A downloaded. It never
   consults the stored-result cache, because a stored answer would read nothing.
 - **Two other caches, not to be confused with it.** A body younger than `FETCH_TTL_HOURS`
   (default 24) is reused by a live run without a network request. And a *stored result*
   (`data/cache/_results/`, 30-day TTL, invalidated by any change to `backend/` or
-  `sources.yaml`) answers a repeat run when the Run screen's **Search again** box is unticked;
+  `sources.yaml`) answers a repeat run when the Run screen's **Search the portals again** box is unticked;
   the screen marks such a result as saved.
 - Files are named by the SHA-256 of their *content*, so two URLs serving the same Act share one
   file and a changed Act naturally gets a new one. `_index.json` maps URL to file.
@@ -250,7 +250,7 @@ The numbers are explained in **Part II section 9**, including why 0.40 and why 0
 | Indicator ID `P6-I4` to `6.4` | `backend/rdtii/codes.py` |
 | Draft / repealed / amending detection | `backend/rdtii/instrument.py` |
 | The CSV the secretariat validates | `backend/export/csv_export.py`, `backend/schemas.py` |
-| The interface | `frontend/app.py`, `home.py` (Run screen), `livetest.py`, `enginebench.py`, `matrix.py`, `runview.py` |
+| The interface | `frontend/app.py` (sign-in and routing), `nav.py` (sections per role), one module per screen: `researcher.py` (arrival), `overview.py`, `home.py` (Run), `results.py`, `compare.py`, `decisions.py`, `enginebench.py`, `accounts.py`; `runner.py` (the running analysis), `stored.py`, `evidence.py`, `matrix.py`, `runview.py` |
 | End-to-end run, second pass, result cache, audit trail | `backend/pipeline/orchestrator.py` |
 | Cost per run and per engine | `backend/metering.py`, `data/pricing.json` |
 | Review decisions (approve / reject / correct) | `backend/review/workflow.py` |
@@ -333,8 +333,8 @@ law-v2.0/
 │   ├── export/                   csv_export · json_export · scored_export
 │   ├── eval/  corpus/            evaluation against the panel's database (never used by a live run)
 │   └── auth/                     accounts and sessions
-├── frontend/                     Streamlit: app.py · home.py · livetest.py · enginebench.py
-│                                 matrix.py · runview.py · theme.py
+├── frontend/                     Streamlit: app.py · nav.py · one module per screen
+│                                 runner.py · matrix.py · runview.py · theme.py
 ├── data/
 │   ├── sources.yaml              portals (never laws), adapters, probe notes
 │   ├── samples/                  offline corpus for a keyless run
@@ -443,7 +443,7 @@ DiscoveredDoc.fmt ──► html         → lxml / BeautifulSoup strip → text
   Apache-2.0; the engine the bundled CER 1.11 % was measured with. Text-layer PDFs are read with
   pdfplumber first, so OCR only ever sees pages without a usable text layer.
 - **Interchangeable** via `OCR_PROVIDER` (`rapidocr|paddle|tesseract|markitdown|vlm|azure|mock`)
-  — selected by `ocr_factory.get_ocr_provider(economy=…)`, or chosen on the **Engines** screen.
+  — selected by `ocr_factory.get_ocr_provider(economy=…)`, or chosen on the **Engines and settings** screen.
   The recognition model is chosen per economy from `providers/ocr_languages.py`; if the
   installed engine cannot spell the script, the factory substitutes rather than running it.
   Heavy imports are deferred; unused providers need not be installed.
@@ -773,10 +773,11 @@ mapping run in tokens — which is why local OCR is the default (`tests/test_met
 
 ## III.4 Interface notes
 
-- The globe on the Run screen is a WebGL earth (three.js from a CDN) with each economy's border
+- The globe (Run screen, and where a researcher arrives) is a WebGL earth (three.js from a CDN) with each economy's border
   coloured by readiness. If the CDN is unreachable it falls back after six seconds to a
   dependency-free canvas globe drawing the same data, and says so. The world outline always
   ships locally (`frontend/components/geo/world.json`).
-- The Live test screen states, before the clock starts, what to expect from the chosen economy
-  and pillar: an empty run from a *declared* economy and an empty run from a *measured* one look
-  identical in the output and mean opposite things.
+- The globe carries a word beside each country, not only a colour: how far the country has been
+  taken on the Run screen, and whether a result is stored where a researcher arrives.
+- An analysis runs in a worker thread kept per account (`runner.py`), so it survives moving
+  between screens and closing the tab, but not a restart of the server.

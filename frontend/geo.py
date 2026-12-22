@@ -113,12 +113,21 @@ def economies() -> list[dict]:
 
 
 def country_picker(selected: str | None = None, key: str = "geo",
-                   height: int = 340) -> str | None:
+                   height: int = 340, ready: set[str] | None = None) -> str | None:
     """Render the picker. Returns the chosen ISO code, or `selected` if nothing new was
-    clicked this run."""
+    clicked this run.
+
+    `ready` switches what the colours mean. Without it they show how far each country has been
+    taken, which an administrator needs. A researcher needs one fact, whether there is a result
+    to read, so `ready` (the countries that have one) replaces the four levels with that."""
+    items, words = economies(), None
+    if ready is not None:
+        for e in items:
+            e["level"] = "measured" if e["iso"] in ready else "declared"
+        words = {"measured": "result ready", "declared": "no result yet"}
     try:
         chosen = _geo(
-            economies=economies(),
+            economies=items, words=words,
             selected=selected,
             height=height,
             theme="dark" if theme.is_dark() else "light",

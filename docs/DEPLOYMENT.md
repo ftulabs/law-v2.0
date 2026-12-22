@@ -215,6 +215,6 @@ Rotate a key without a full redeploy: `.github/workflows/rotate-key.yml`.
 | OpenRouter `402` / `403 Key limit exceeded` | No credit, or the key's daily cap is reached. `curl -H "Authorization: Bearer $OPENROUTER_API_KEY" https://openrouter.ai/api/v1/key` shows the cap |
 | `[fetch] SKIPPED by robots.txt …` | The portal disallows that path. Expected; not a bug |
 | `[fetch] SKIPPED, robots.txt UNREADABLE …` | The host did not answer. Usually the portal is down or unreachable from this network |
-| A result appears instantly, marked as saved | **Search again** was unticked on the Run screen. Tick it to run live |
+| A result appears instantly, marked as saved | **Search the portals again** was unticked on the Run screen. Tick it to run live |
 | `AttributeError` on a module after `git pull` | Restart Streamlit; it does not re-import changed modules |
 | Windows: old code still served on port 8501 | `pkill` does not stop it. Use PowerShell `Stop-Process` on the process that owns port 8501 |

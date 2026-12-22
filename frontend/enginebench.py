@@ -1,22 +1,16 @@
-"""The engine bench — choosing how documents are read and which model judges the law.
+"""Engines and settings: which model judges the law, and what reads a scanned page.
 
-Provider-swappability is one of the scored requirements, and it used to be two dropdowns
-inside a collapsed "Advanced settings" expander: the thing judges ask about, hidden behind
-the thing most users never open.
+Two questions, each answered by one choice. There used to be twelve cards on this screen,
+every one with four facts and a button, and an administrator had to know what a "route" was
+before changing a model. Now each question offers the two or three answers people use, says
+what each is good for in the figures we measured, and keeps the rest behind one more click.
 
-Two rules this file exists to enforce:
+**No unmeasured numbers.** Reader figures come from `data/benchmarks/ocr_bench.json`, written by
+`tools/bench_ocr.py`. Model figures are from the grader bench (docs/ARCHITECTURE.md) and the
+README's cost table. Where nothing was measured the screen says so.
 
-**No unmeasured numbers.** Every figure on an OCR card is read from
-`data/benchmarks/ocr_bench.json`, which `tools/bench_ocr.py` produces by running each
-installed engine over the bundled scanned sample. An engine with no row there says
-"not measured here" and shows nothing else. The first version of this screen carried
-per-document timings nobody had taken; they read as measurements and were guesses.
-
-**A provider is not a model.** OpenRouter is a gateway: one key reaches many models, and
-the thing a user actually chooses is the *model*. So the cards pick the route (where the
-key goes, where the text travels) and a setup panel underneath picks the model and takes
-the key — right there, rather than sending the user back to a sidebar to find a field.
-Selecting a route is never blocked for want of a key; only running is.
+The choice lives in plain session keys (`llm_provider`, `llm_model`, `ocr_provider`), not in the
+widgets: Streamlit forgets a widget's value as soon as its screen is left.
 """
 from __future__ import annotations
 
@@ -28,497 +22,294 @@ import streamlit as st
 from backend.config import settings
 from backend.providers import registry as reg
 
+from . import shell
+
 _BENCH = Path(__file__).resolve().parent.parent / "data" / "benchmarks" / "ocr_bench.json"
 
-# Bench order, which is not the registry's order: the everyday choice first, the specialist
-# engines next, and the offline stand-in last — it is a demo aid, not something to reach for
-# by accident.
-OCR_ORDER = ["rapidocr", "markitdown", "paddle", "azure", "tesseract", "mock"]
-LLM_ORDER = ["openrouter", "anthropic", "openai", "gemini", "local", "mock"]
+OCR_NAME = {"rapidocr": "RapidOCR", "markitdown": "MarkItDown", "paddle": "PaddleOCR",
+            "azure": "Azure Document Intelligence", "tesseract": "Tesseract",
+            "mock": "Practice reader"}
+#: What a reader is for, in words. Its figures are read from the bench file, never typed here.
+OCR_FOR = {
+    "rapidocr": "Reads scanned pages on this computer.",
+    "paddle": "Reads scanned pages on this computer. The most accurate, and very slow.",
+    "markitdown": "Copies the text a PDF already contains. It cannot read a scan at all.",
+    "azure": "A paid cloud service. Pages are sent to Microsoft.",
+    "tesseract": "A classic open-source reader that has to be installed separately.",
+    "mock": "Replays stored text. For practice only, never for a real result.",
+}
+OCR_MAIN = ("rapidocr", "paddle")
 
-# What each engine is FOR, and whether it ships with the app. Numbers never live here.
-OCR: dict[str, dict] = {
-    "rapidocr": {
-        "name": "RapidOCR",
-        "role": "Reads a scan. The default.",
-        "why": "Recognises the words in a scanned page as an image — the engine the "
-               "accuracy claim is based on.",
-        "bundled": "Ships with the app",
-    },
-    "markitdown": {
-        "name": "MarkItDown",
-        "role": "Reads a text layer. Exact, instant.",
-        "why": "Copies a PDF's own text layer. Not an OCR engine, so it cannot read "
-               "a scan at all.",
-        "bundled": "Ships with the app",
-    },
-    "paddle": {
-        "name": "PaddleOCR",
-        "role": "Non-Latin script.",
-        "why": "Built for Thai, Chinese and Mongolian text — the reader to switch to when the corpus stops being Latin.",
-        "bundled": "Optional · a ~1 GB extra",
-    },
-    "azure": {
-        "name": "Azure Document Intelligence",
-        "role": "Cloud. Best on damaged scans.",
-        "why": "Strongest on skewed, real-world gazette scans. Bring your own key — pages are sent to Microsoft.",
-        "bundled": "Optional · bring a key",
-    },
-    "tesseract": {
-        "name": "Tesseract",
-        "role": "Classic open-source reader.",
-        "why": "Needs a system binary, so it cannot be installed from Python alone.",
-        "bundled": "Optional · system install",
-    },
-    "mock": {
-        "name": "Offline stand-in",
-        "role": "Replays stored text. Demo only.",
-        "why": "Does not read anything. Never use it for a submission.",
-        "bundled": "Ships with the app",
-    },
+PROVIDER_NAME = {"openrouter": "OpenRouter", "anthropic": "Anthropic", "openai": "OpenAI",
+                 "gemini": "Google", "local": "Your own server", "mock": "Practice, no model"}
+_ENV = {"openrouter": "OPENROUTER_API_KEY", "anthropic": "ANTHROPIC_API_KEY",
+        "openai": "OPENAI_API_KEY", "gemini": "GEMINI_API_KEY"}
+_WHERE = {"openrouter": "openrouter.ai/keys", "anthropic": "console.anthropic.com",
+          "openai": "platform.openai.com/api-keys", "gemini": "aistudio.google.com/apikey"}
+
+#: A readable name for the models people here actually pick. Anything else shows its own id.
+_MODEL_NAME = {"deepseek/deepseek-v4-flash": "DeepSeek V4 Flash",
+               "google/gemini-3.7-flash": "Gemini 3.7 Flash"}
+#: Measured on the 28-row grader bench and on real runs. A model with no entry says
+#: "not measured here" instead of borrowing a figure.
+_MODEL_FACTS = {
+    "deepseek/deepseek-v4-flash": "Right on 28 of 28 test rows. About US$0.10 to 0.50 and 3 to 7 "
+                                  "minutes per topic. Open weights.",
+    "google/gemini-3.7-flash": "Right on 28 of 28 test rows. About US$0.50 to 1.40 per topic. "
+                               "Closed model, useful as a second opinion.",
 }
 
-# LLM cards choose a ROUTE: whose key, and where the text goes. The model comes after.
-LLM: dict[str, dict] = {
-    "openrouter": {
-        "name": "OpenRouter",
-        "kind": "gateway",
-        "role": "Gateway. One key, many models.",
-        "why": "Choose the model below. If one rate-limits, the run fails over to the next.",
-        "facts": [("Key", "one, for every model", ""), ("Cost", "pay per token", ""),
-                  ("Model", "you choose below", "good"), ("Text", "sent to the provider", "warn")],
-    },
-    "anthropic": {
-        "name": "Anthropic Claude",
-        "kind": "direct",
-        "role": "Direct to Anthropic.",
-        "why": "Strong on the indicator pairs that get confused — 6.1 against 6.4, 7.1 against 7.2.",
-        "facts": [("Key", "your Anthropic key", ""), ("Cost", "pay per token", ""),
-                  ("Model", "you name it below", "good"), ("Text", "sent to Anthropic", "warn")],
-    },
-    "openai": {
-        "name": "OpenAI",
-        "kind": "direct",
-        "role": "Direct to OpenAI.",
-        "why": "Useful for cross-checking a run made with a different provider.",
-        "facts": [("Key", "your OpenAI key", ""), ("Cost", "pay per token", ""),
-                  ("Model", "you name it below", "good"), ("Text", "sent to OpenAI", "warn")],
-    },
-    "gemini": {
-        "name": "Google Gemini",
-        "kind": "direct",
-        "role": "Direct to Google.",
-        "why": "Strong multilingual reading, which matters once the corpus stops being English.",
-        "facts": [("Key", "your Google key", ""), ("Cost", "pay per token", ""),
-                  ("Model", "you name it below", "good"), ("Text", "sent to Google", "warn")],
-    },
-    # NOTE: this entry is a placeholder — `_local_spec()` rebuilds it at render time from
-    # whatever is actually configured. It must not assert a model, a host or a key, because
-    # none of those are facts about anyone else's deployment. See `_local_spec`.
-    "local": {
-        "name": "Self-hosted endpoint",
-        "kind": "local",
-        "role": "Your own server.",
-        "why": "Any OpenAI-compatible endpoint you run yourself — Ollama, vLLM, llama.cpp, LM Studio.",
-        "facts": [],
-    },
-    "mock": {
-        "name": "Offline stand-in",
-        "kind": "offline",
-        "role": "Keyword rules, not a model.",
-        "why": "Reproducible with no network, but it confuses 6.1 with 6.4. Never use it for a submission.",
-        "facts": [("Key", "none", "good"), ("Cost", "free", "good"),
-                  ("Judgement", "keywords only", "warn"),
-                  ("Text", "never leaves your machine", "good")],
-    },
-}
-
-CSS = """
-  .eb{border:1px solid var(--rule);border-radius:13px;background:var(--panel);
-    padding:.85rem .95rem .6rem;box-shadow:var(--shadow);position:relative;
-    display:flex;flex-direction:column;min-height:168px;
-    transition:border-color .18s ease, box-shadow .18s ease;}
-  .eb:hover{border-color:color-mix(in srgb,var(--accent) 55%,transparent);}
-  .eb.on{border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-soft),var(--shadow);}
-  .eb .ebh{display:flex;align-items:center;gap:.45rem;}
-  .eb .ebh b{font-size:.92rem;font-weight:600;color:var(--ink);line-height:1.25;}
-  .eb .st{margin-left:auto;width:9px;height:9px;border-radius:50%;flex:none;}
-  .eb .st.up{background:var(--good);box-shadow:0 0 0 3px var(--good-soft);}
-  .eb .st.off{background:var(--ink-faint);opacity:.55;}
-  .eb .role{font-size:.75rem;color:var(--ink-soft);margin:.35rem 0 .45rem;
-    line-height:1.45;}
-  .eb .ship{font-size:.63rem;color:var(--ink-faint);text-transform:uppercase;
-    letter-spacing:.05em;margin-bottom:.4rem;}
-  .eb .ship.in{color:var(--good);}
-  .eb .facts{display:grid;grid-template-columns:1fr 1fr;gap:.35rem .7rem;margin-top:auto;
-    padding-top:.55rem;border-top:1px solid var(--rule-soft);}
-  .eb .fx{display:flex;flex-direction:column;min-width:0;}
-  .eb .fx b{font-family:var(--mono);font-size:.72rem;font-weight:600;color:var(--ink);
-    overflow-wrap:anywhere;}
-  .eb .fx b.good{color:var(--good);} .eb .fx b.warn{color:var(--warn);}
-  .eb .fx span{font-size:.6rem;color:var(--ink-faint);text-transform:uppercase;
-    letter-spacing:.06em;}
-  .eb .unmeasured{font-size:.7rem;color:var(--ink-faint);font-style:italic;margin-top:auto;
-    padding-top:.55rem;border-top:1px solid var(--rule-soft);}
-  .eb .tag{position:absolute;top:-.55rem;right:.8rem;font-size:.6rem;font-weight:600;
-    letter-spacing:.05em;text-transform:uppercase;padding:2px 8px;border-radius:99px;
-    background:var(--accent);color:var(--accent-ink);}
-  .ebnote{display:flex;gap:.7rem;align-items:flex-start;margin:.9rem 0 0;padding:.75rem .9rem;
-    border-radius:12px;background:var(--panel-2);border:1px solid var(--rule);
-    font-size:.75rem;color:var(--ink-soft);line-height:1.55;}
-  .ebnote b{color:var(--ink);}
-  /* :has() on the marker span, because Streamlit gives the container no class of ours */
-  [data-testid="stVerticalBlockBorderWrapper"]:has(.ebmark){
-    border-color:var(--accent) !important;
-    background:color-mix(in srgb,var(--accent-soft) 45%,var(--panel));}
-  .ttl{font-size:.82rem;font-weight:600;color:var(--ink);margin:.2rem 0 .1rem;}
-  .sub{font-size:.74rem;color:var(--ink-soft);margin-bottom:.3rem;line-height:1.5;}
-"""
+_UNCONFIGURED_LOCAL = "http://localhost:11434/v1"
 
 
-# ── measured numbers ────────────────────────────────────────────────────────
-def _bench() -> dict:
+# ── the current choice, read by the Run and Compare screens ──────────────────────────
+def standard() -> tuple[str, str]:
+    return settings.declared_engine_a_provider, settings.declared_engine_a_model
+
+
+def second() -> tuple[str, str]:
+    return settings.declared_engine_b_provider, settings.declared_engine_b_model
+
+
+def current_llm() -> tuple[str, str | None]:
+    """(provider, model) the next analysis will use."""
+    provider = st.session_state.get("llm_provider")
+    if provider in reg.LLM_PROVIDERS:
+        return provider, st.session_state.get("llm_model")
+    if settings.llm_provider not in reg.LLM_PROVIDERS:
+        return standard()
+    model = {"openrouter": settings.openrouter_model,
+             "local": settings.local_llm_model}.get(settings.llm_provider)
+    return settings.llm_provider, model
+
+
+def current_ocr() -> str:
+    name = st.session_state.get("ocr_provider", settings.ocr_provider)
+    return name if name in reg.OCR_PROVIDERS else settings.ocr_provider
+
+
+def choose_llm(provider: str, model: str | None) -> None:
+    st.session_state["llm_provider"], st.session_state["llm_model"] = provider, model
+
+
+def model_name(provider: str, model: str | None) -> str:
+    if provider == "mock":
+        return PROVIDER_NAME["mock"]
+    return _MODEL_NAME.get(model or "", model or PROVIDER_NAME.get(provider, provider))
+
+
+def model_choices() -> list[tuple[str, str | None]]:
+    """What the Compare screen offers: the declared pair, the current choice, your own server,
+    then the other models one OpenRouter key reaches."""
+    out = [standard(), second(), current_llm()]
+    if _local_ready():
+        out.append(("local", settings.local_llm_model))
+    out += [("openrouter", m) for m in reg.OPENROUTER_MODELS]
+    return list(dict.fromkeys(out)) + [("mock", None)]
+
+
+def key_for(provider: str) -> str | None:
+    """A key typed on this screen, for this session only. None means "use the configured one"."""
+    return (st.session_state.get("engine_keys") or {}).get(provider) or None
+
+
+def problem(provider: str) -> str | None:
+    """Why this provider cannot run now, in words, or None. Without this check a run with no key
+    falls back to the practice grader and looks like a result."""
+    av = reg.llm_availability(provider, api_key=key_for(provider))
+    if av.ready:
+        return None
+    if av.note.startswith("pip install"):
+        return f"{PROVIDER_NAME.get(provider, provider)} is not installed here ({av.note})."
+    return f"{PROVIDER_NAME.get(provider, provider)} has no API key."
+
+
+def _local_ready() -> bool:
+    url = (settings.local_llm_base_url or "").strip().rstrip("/")
+    return bool(url) and url != _UNCONFIGURED_LOCAL.rstrip("/")
+
+
+# ── the model ────────────────────────────────────────────────────────────────────────
+def _facts(provider: str, model: str | None) -> str:
+    return _MODEL_FACTS.get(model or "", "Not measured here.")
+
+
+def own_server_note() -> str:
+    """Built from what is CONFIGURED, never from what we happen to run: a model name or a host in
+    the code would be a false statement on anyone else's machine."""
+    if not _local_ready():
+        lead = "Not set yet: choose this, then fill in the server address."
+    else:
+        host = settings.local_llm_base_url.split("//", 1)[-1].split("/", 1)[0]
+        lead = f"{settings.local_llm_model or 'No model named yet'} at {host}."
+    return f"{lead} No bill, and text stays on your network. Not measured here."
+
+
+def _model_section() -> None:
+    shell.heading("Which model judges the law")
+    provider, model = current_llm()
+    kinds = {"standard": standard(), "second": second()}
+    now = next((k for k, v in kinds.items() if v == (provider, model)), None)
+    now = now or ("own" if provider == "local" else "other")
+    titles = {"standard": f"Standard: {model_name(*standard())}",
+              "second": f"Second model: {model_name(*second())}",
+              "own": "Your own server", "other": "Another provider or model"}
+    notes = [f"{_facts(*standard())} Text is sent to {PROVIDER_NAME[standard()[0]]}.",
+             f"{_facts(*second())} Text is sent to {PROVIDER_NAME[second()[0]]}.",
+             own_server_note(),
+             "Anthropic, OpenAI, Google, any other OpenRouter model, or practice without a model."]
+    with st.container(key="cards_model"):
+        kind = st.radio("Model", list(titles), index=list(titles).index(now), captions=notes,
+                        format_func=titles.get, key="eng_model", horizontal=True,
+                        label_visibility="collapsed")
+    if kind in kinds:
+        choose_llm(*kinds[kind])
+    elif kind == "own":
+        _own_server()
+    else:
+        _other_model(provider, model)
+    _key_field(current_llm()[0])
+
+
+def _own_server() -> None:
+    c1, c2 = st.columns(2)
+    url = c1.text_input("Server address", value=settings.local_llm_base_url, key="eng_local_url",
+                        help="Any OpenAI-compatible server: Ollama, vLLM, llama.cpp, LM Studio. "
+                             "For Ollama on this computer: http://localhost:11434/v1")
+    model = c2.text_input("Model name on that server", value=settings.local_llm_model,
+                          key="eng_local_model")
+    settings.local_llm_base_url = url.strip()
+    choose_llm("local", model.strip() or None)
+
+
+def _other_model(provider: str, model: str | None) -> None:
+    providers = [p for p in ("openrouter", "anthropic", "openai", "gemini", "mock")
+                 if p in reg.LLM_PROVIDERS]
+    providers += [p for p in reg.LLM_PROVIDERS if p not in providers and p != "local"]
+    c1, c2 = st.columns(2)
+    p = c1.selectbox("Provider", providers, key="eng_provider",
+                     index=providers.index(provider) if provider in providers else 0,
+                     format_func=lambda x: PROVIDER_NAME.get(x, x))
+    if p == "mock":
+        c2.caption("Keyword rules instead of a model. It mixes up similar indicators, so use it "
+                   "to practise, never for a real result.")
+        choose_llm("mock", None)
+        return
+    if p == "openrouter":
+        declared = {standard()[1], second()[1]}
+        models = [m for m in reg.OPENROUTER_MODELS if m not in declared] or list(reg.OPENROUTER_MODELS)
+        m = c2.selectbox("Model", models, key="eng_or_model",
+                         index=models.index(model) if model in models else 0)
+    else:
+        default = {"anthropic": settings.anthropic_model, "openai": settings.openai_model,
+                   "gemini": getattr(settings, "gemini_model", "gemini-2.5-flash")}.get(p, "")
+        m = c2.text_input("Model", key=f"eng_model_{p}",
+                          value=model if p == provider and model else default,
+                          help="Type the model id exactly as your account names it.").strip()
+    choose_llm(p, m or None)
+
+
+def _key_field(provider: str) -> None:
+    env = _ENV.get(provider)
+    if not env:
+        return
+    if getattr(settings, env.lower(), None):
+        st.caption(f"The {PROVIDER_NAME[provider]} key is set on this server. Nothing to add.")
+        return
+    keys = st.session_state.setdefault("engine_keys", {})
+    typed = st.text_input(f"{PROVIDER_NAME[provider]} API key", type="password",
+                          value=keys.get(provider, ""), key=f"eng_key_{provider}",
+                          help=f"Get one at {_WHERE[provider]}. It is kept for this session only and "
+                               f"never written to disk or to an exported file.")
+    keys[provider] = typed.strip()
+    if not keys[provider]:
+        st.warning(f"No key yet, so this model cannot run. Paste one above, or set {env} on the "
+                   f"server.")
+
+
+# ── the reader ───────────────────────────────────────────────────────────────────────
+def bench() -> dict:
     try:
-        return json.loads(_BENCH.read_text(encoding="utf-8"))
+        return json.loads(_BENCH.read_text(encoding="utf-8")).get("engines") or {}
     except (OSError, ValueError):
         return {}
 
 
-def _ocr_facts(name: str, bench: dict, installed: bool) -> tuple[str, str]:
-    """(facts html, unmeasured note). Only what tools/bench_ocr.py actually recorded."""
-    row = (bench.get("engines") or {}).get(name)
-    if name == "mock":
-        return "", "Not an engine — it replays stored text, so accuracy is not a question."
-    if not row:
-        # Two different silences, and conflating them misleads: one engine is absent, the
-        # other is present but nobody has run the benchmark for it yet.
-        return "", ("Installed, but not measured yet — run <code>python tools/bench_ocr.py"
-                    "</code> to fill this in." if installed else
-                    "Not installed here, so no figure is shown rather than one borrowed "
-                    "from another machine.")
-
-    facts: list[tuple[str, str, str]] = []
-    cer = row.get("cer")
-    if cer is None:
-        facts.append(("On a scan", "no text at all", "warn"))
-    elif cer > 0.5:
-        # MarkItDown scores ~96% error on an image-only PDF because it is not an OCR engine.
-        # Reporting that as an error rate invites the reader to compare it with RapidOCR's
-        # 1.11% as if they were the same kind of thing.
-        facts.append(("On a scan", "cannot read it", "warn"))
-    else:
-        facts.append(("Error rate", f"{cer:.2%}", "good" if cer < 0.05 else "warn"))
-
-    spp = row.get("seconds_per_page")
-    if spp is not None:
-        if spp < 0.1:
-            speed, tone = "instant", ""
-        elif spp < 90:
-            speed, tone = f"{spp:.0f} s / page", ""
-        else:
-            # Minutes, because "584.56 s / page" reads as a precision nobody needs and hides
-            # how big the number is. Flagged, because at this rate a 100-page act is a day.
-            speed, tone = f"{spp / 60:.0f} min / page", "warn"
-        facts.append(("Speed", speed, tone))
-    facts.append(("Cost", "free", "good"))
-    facts.append(("Documents", "stay on this machine", "good"))
-
-    # Loading (and, for Paddle, compiling) the model is a once-per-process cost. Folding it
-    # into the per-page figure would overstate every page after the first; hiding it would
-    # leave someone running a single document wondering why it took eight minutes.
-    cold = row.get("first_call_seconds")
-    if cold and spp and cold > 3 * spp:
-        facts.append(("First run", f"+{cold - spp:.0f} s to load", "warn"))
-
-    html = "".join(f'<div class="fx"><b class="{tone}">{v}</b><span>{lab}</span></div>'
-                   for lab, v, tone in facts)
-    return html, ""
+def ocr_facts(name: str, rows: dict | None = None) -> str:
+    """The measured figures of one reader, as a sentence."""
+    row = (bench() if rows is None else rows).get(name)
+    if name in ("mock", "markitdown"):
+        return ""
+    if not row or row.get("cer") is None:
+        return "Not measured here."
+    spp = row.get("seconds_per_page") or 0
+    speed = f"{spp:.0f} seconds" if spp < 90 else f"{spp / 60:.0f} minutes"
+    return f"{row['cer']:.1%} of characters wrong on our test scan, about {speed} a page."
 
 
-def _card(spec: dict, ready: bool, note: str, selected: bool,
-          facts_html: str, unmeasured: str, ship: str | None = None) -> str:
-    tag = '<span class="tag">In use</span>' if selected else ""
-    dot = "up" if ready else "off"
-    title = "ready on this machine" if ready else note
-    shipline = ""
-    if ship:
-        bundled = ship.lower().startswith("ships")
-        shipline = f'<div class="ship{" in" if bundled else ""}">{ship}</div>'
-    body = (f'<div class="facts">{facts_html}</div>' if facts_html
-            else f'<div class="unmeasured">{unmeasured}</div>')
-    # The long explanation moves to `title`, so it is one hover away instead of three lines
-    # of body copy on every one of twelve cards. What stays visible is the one thing that
-    # distinguishes this engine from its neighbours.
-    why = spec.get("why", "")
-    return (f'<div class="eb{" on" if selected else ""}"{f" title={why!r}" if why else ""}>{tag}'
-            f'<div class="ebh"><b>{spec["name"]}</b>'
-            f'<span class="st {dot}" title="{title}"></span></div>'
-            f'{shipline}<div class="role">{spec["role"]}</div>{body}</div>')
-
-
-def short_name(kind: str, name: str) -> str:
-    """The bench's own plain name, so a summary elsewhere cannot disagree with the card."""
-    spec = (OCR if kind == "ocr" else LLM).get(name)
-    return spec["name"] if spec else name
-
-
-def _order(preferred: list[str], available: list[str]) -> list[str]:
-    """Preferred order first, then anything the registry gained that this file has not been
-    told about — a new provider shows up rather than disappearing."""
-    return [n for n in preferred if n in available] + [n for n in available if n not in preferred]
-
-
-# ── the two benches ─────────────────────────────────────────────────────────
-def _ocr_bench(current: str, scope: str, note: str = "") -> None:
-    bench = _bench()
-    names = _order(OCR_ORDER, reg.OCR_PROVIDERS)
-    ready = [n for n in names if n in OCR and reg.ocr_availability(n).ready]
-    absent = [n for n in names if n in OCR and n not in ready]
-
-    def _draw(subset: list[str], tag: str) -> None:
-        cols = st.columns(3, gap="small")
-        for i, name in enumerate(subset):
-            spec, av = OCR[name], reg.ocr_availability(name)
-            selected = name == current
-            facts, unmeasured = _ocr_facts(name, bench, av.ready)
-            with cols[i % 3]:
-                st.markdown(_card(spec, av.ready, av.note, selected, facts, unmeasured,
-                                  spec.get("bundled")), unsafe_allow_html=True)
-                # An engine that is not installed stays SELECTABLE-LOOKING but disabled —
-                # hiding it entirely would make the app look like it has fewer options than
-                # it has. The install command goes in the tooltip; as a label it truncated
-                # to "pip install azure-".
-                label = "In use" if selected else ("Use this" if av.ready else "Not installed")
-                if st.button(label, key=f"{scope}_ocr_{tag}_{name}", width="stretch",
-                             help=None if av.ready else f"Not installed here — {av.note}",
-                             type="primary" if selected else "secondary",
-                             disabled=selected or not av.ready):
-                    st.session_state["ocr_provider"] = name
-                    st.rerun()
-
-    _draw(ready, "on")
-    if absent:
-        # Behind a fold rather than gone. Twelve cards on one screen was the complaint; the
-        # ones you cannot pick today are the ones that earn their place least.
-        with st.expander(f"{len(absent)} more readers, not installed on this machine"):
-            _draw(absent, "off")
-
+def _reader_section(note: str) -> None:
+    shell.heading("What reads a scanned page")
+    current, rows = current_ocr(), bench()
+    main = [n for n in OCR_MAIN if reg.ocr_availability(n).ready]
+    if current not in main:
+        main.append(current)
+    titles = {n: f"{'Standard: ' if n == 'rapidocr' else ''}{OCR_NAME.get(n, n)}" for n in main}
+    titles["other"] = "Another reader"
+    with st.container(key="cards_reader"):
+        pick = st.radio("Reader", [*main, "other"], index=main.index(current),
+                        format_func=titles.get, key="eng_reader", horizontal=True,
+                        captions=[f"{OCR_FOR.get(n, '')} {ocr_facts(n, rows)}".strip() for n in main]
+                        + ["Text-only PDFs, cloud services, practice."],
+                        label_visibility="collapsed")
+    if pick == "other":
+        rest = [n for n in reg.OCR_PROVIDERS if n not in main]
+        ready = [n for n in rest if reg.ocr_availability(n).ready]
+        for n in rest:
+            state = "" if n in ready else f" Not installed here ({reg.ocr_availability(n).note})."
+            st.markdown(f'<p class="vt-small"><b>{OCR_NAME.get(n, n)}</b>. {OCR_FOR.get(n, "")} '
+                        f'{ocr_facts(n, rows)}{state}</p>', unsafe_allow_html=True)
+        if ready:
+            chosen = st.selectbox("Use", ready, index=None, placeholder="Choose a reader",
+                                  format_func=lambda n: OCR_NAME.get(n, n), key="eng_reader_other")
+            if chosen:
+                st.session_state["ocr_provider"] = chosen
+                st.session_state.pop("eng_reader", None)
+                st.rerun()
+    elif pick != current:
+        st.session_state["ocr_provider"] = pick
+        st.rerun()
     if note:
-        st.markdown(f'<div class="ebnote"><div>{note}</div></div>', unsafe_allow_html=True)
-
-    b = _bench()
-    stamp = (f'measured {b.get("measured_on", "—")} on {b.get("machine", "this machine")} '
-             f'over <code>{b.get("sample", "the bundled scan")}</code>' if b else
-             'not measured yet — run <code>python tools/bench_ocr.py</code>')
-    st.caption(f"RapidOCR and MarkItDown ship with the app and cover a scan and a text PDF "
-               f"between them — nothing to install for a normal run · {stamp}",
-               unsafe_allow_html=True)
-    with st.expander("Why PaddleOCR is optional, not the default"):
-        st.markdown(
-            "It is a ~1 GB extra, and the measurement is the reason it stays optional: on the "
-            "bundled page it was **no more accurate than RapidOCR and about 140× slower on "
-            "CPU** — a day's work for a hundred-page Act. It is still the reader to switch to "
-            "for non-Latin script, but not at that speed.\n\n"
-            "Tesseract needs a system binary and Azure needs a key, so neither can be bundled.")
+        st.markdown(f'<p class="vt-small">{note}</p>', unsafe_allow_html=True)
 
 
-#: The shipped default, which means "nobody has pointed this anywhere yet".
-_UNCONFIGURED_LOCAL = "http://localhost:11434/v1"
+def language_note(economy: str) -> str:
+    """What the reader will actually load for this country. The engine alone does not decide the
+    result, the model for the script does."""
+    from backend.schemas import ECONOMY_UN_NAME                       # noqa: PLC0415
+    name = ECONOMY_UN_NAME.get(economy, economy)
+    try:
+        from backend.providers.ocr_languages import (                 # noqa: PLC0415
+            is_validated, ocr_code, profile_for)
+        prof, model = profile_for(economy), ocr_code(current_ocr(), economy)
+        if model:
+            tail = "" if is_validated(economy) else " Its accuracy on that script has not been tested."
+            return f"For {name} it reads {prof.script} script.{tail}"
+        best = OCR_NAME.get(prof.preferred[0], prof.preferred[0]) if prof.preferred else "another one"
+        return (f"This reader cannot read {prof.script} script, which {name} uses. "
+                f"Choose {best} for that country.")
+    except Exception:  # noqa: BLE001 - an advisory line must never break the screen
+        return ""
 
 
-def _local_spec() -> dict:
-    """The self-hosted card, built from what is CONFIGURED rather than from what we run.
-
-    This card used to state a model name, a host ("team V100") and "team key set" as though
-    they were properties of the software. They are properties of one deployment — ours — and
-    on a judge's machine every one of them is false. The addresses themselves were never in
-    the code (they live in `.env`, which is gitignored), but the card claimed them anyway, so
-    a judge running this would read a confident description of a cluster they cannot reach.
-
-    Two states, and the unconfigured one has to say what to DO rather than leave a blank or a
-    lie: if `LOCAL_LLM_BASE_URL` is still the shipped Ollama default, nothing has been pointed
-    anywhere and the card says so and names the field below. If it has been set, the card
-    reports the host and model actually configured, and nothing else.
-    """
-    url = (settings.local_llm_base_url or "").strip()
-    model = (settings.local_llm_model or "").strip()
-    configured = bool(url) and url.rstrip("/") != _UNCONFIGURED_LOCAL.rstrip("/")
-
-    spec = dict(LLM["local"])
-    if not configured:
-        spec["role"] = "Not pointed anywhere yet."
-        spec["facts"] = [("Endpoint", "not set", "warn"),
-                         ("Cost", "free — your hardware", "good"),
-                         ("Text", "never leaves your network", "good"),
-                         ("To use", "fill in Base URL below", "")]
-        return spec
-
-    host = url.split("//", 1)[-1].split("/", 1)[0]          # host:port, without the scheme
-    spec["role"] = "Your server — no vendor, no bill."
-    spec["facts"] = [("Endpoint", host, "good"),
-                     ("Cost", "$0 per call", "good"),
-                     ("Model", model or "set below", "good" if model else "warn"),
-                     ("Text", "never leaves your network", "good")]
-    return spec
-
-
-def _llm_bench(current: str, scope: str) -> None:
-    names = [n for n in _order(LLM_ORDER, reg.LLM_PROVIDERS) if n in LLM]
-
-    def _draw(subset: list[str], tag: str) -> None:
-        cols = st.columns(3, gap="small")
-        for i, name in enumerate(subset):
-            spec = _local_spec() if name == "local" else LLM[name]
-            av = reg.llm_availability(name, api_key=st.session_state.get("llm_key"))
-            selected = name == current
-            facts = "".join(f'<div class="fx"><b class="{tone}">{v}</b><span>{lab}</span></div>'
-                            for lab, v, tone in spec["facts"])
-            with cols[i % 3]:
-                st.markdown(_card(spec, av.ready, av.note, selected, facts, ""),
-                            unsafe_allow_html=True)
-                # Never blocked for want of a key. Choosing the route is how you GET to the
-                # field that takes the key — refusing the click was a dead end.
-                lib_missing = av.note.startswith("pip install")
-                if st.button("In use" if selected else "Use this",
-                             key=f"{scope}_llm_{tag}_{name}", width="stretch",
-                             help=av.note if lib_missing else None,
-                             type="primary" if selected else "secondary",
-                             disabled=selected or lib_missing):
-                    st.session_state["llm_provider"] = name
-                    st.rerun()
-
-    # The route in use, plus the two that need no account, stay on screen. The rest are a
-    # click away — they are all "your own key, direct to the vendor" and differ only in which
-    # vendor, which the fold's label already says.
-    front = [n for n in names if n == current or n in ("openrouter", "local", "mock")]
-    rest = [n for n in names if n not in front]
-    _draw(front, "on")
-    if rest:
-        with st.expander(f"{len(rest)} more routes — direct to a vendor, on your own key"):
-            _draw(rest, "off")
-
-    _llm_setup(current, scope)
-
-
-def _llm_setup(provider: str, scope: str) -> None:
-    """Key and model for the chosen route, in place.
-
-    The model belongs here rather than on the cards because for a gateway the two are
-    different questions: OpenRouter is where the key goes, DeepSeek V4 Flash is what reads
-    the law. Values land in plain session_state keys that the run reads.
-    """
-    # A model id is only meaningful for the route it came from — leaving OpenRouter's
-    # "deepseek/deepseek-v4-flash" sitting in the Anthropic box is a config that cannot work.
-    if st.session_state.get("llm_model_for") != provider:
-        st.session_state["llm_model"] = None
-        st.session_state["llm_model_for"] = provider
-
-    if provider == "mock":
-        st.markdown('<div class="ebnote">The offline stand-in needs no key and no model. '
-                    'It is here so a demo runs with the network unplugged — it is not good '
-                    'enough to submit.</div>', unsafe_allow_html=True)
-        st.session_state["llm_model"] = None
-        st.session_state["llm_key"] = None
-        return
-
-    box = st.container(border=True)
-    with box:
-        st.markdown('<span class="ebmark"></span>', unsafe_allow_html=True)
-        _llm_setup_body(provider, scope)
-
-
-def _llm_setup_body(provider: str, scope: str) -> None:
-    if provider == "openrouter":
-        st.markdown('<div class="ttl">Which model should judge the law?</div>'
-                    '<div class="sub">One OpenRouter key reaches all of these. If the one you '
-                    'pick is rate-limited, the run fails over to the next in this list.</div>',
-                    unsafe_allow_html=True)
-        models = list(reg.OPENROUTER_MODELS)
-        cur = st.session_state.get("llm_model")
-        idx = models.index(cur) if cur in models else (
-            models.index(settings.openrouter_model) if settings.openrouter_model in models else 0)
-        st.session_state["llm_model"] = st.selectbox(
-            "Model", models, index=idx, key=f"{scope}_or_model",
-            label_visibility="collapsed")
-        _key_field("OpenRouter API key", "OPENROUTER_API_KEY", settings.openrouter_api_key,
-                   "openrouter.ai/keys", scope)
-
-    elif provider == "local":
-        st.markdown('<div class="ttl">Point this at a server you run</div>'
-                    '<div class="sub">Any OpenAI-compatible endpoint: Ollama, vLLM, llama.cpp, '
-                    'LM Studio. Nothing leaves the machine you name here, and there is no bill. '
-                    'Set <code>LOCAL_LLM_BASE_URL</code>, <code>LOCAL_LLM_MODEL</code> and '
-                    '<code>LOCAL_LLM_API_KEY</code> in <code>.env</code> to have these filled in '
-                    'for you, or just type them below for this session.</div>',
-                    unsafe_allow_html=True)
-        c1, c2 = st.columns(2)
-        url = c1.text_input("Base URL", value=st.session_state.get("local_base_url")
-                            or settings.local_llm_base_url, key=f"{scope}_local_url",
-                            help="Ollama: http://localhost:11434/v1  ·  vLLM / llama.cpp: whatever your server exposes")
-        model = c2.text_input("Model name", value=st.session_state.get("llm_model")
-                              or settings.local_llm_model, key=f"{scope}_local_model",
-                              help="An id your own server serves — list them with "
-                                   "curl $BASE/models  (e.g. qwen2.5:14b)")
-        st.session_state["local_base_url"] = url.strip()
-        settings.local_llm_base_url = url.strip()
-        st.session_state["llm_model"] = model.strip() or None
-        st.session_state["llm_key"] = None
-
-    else:
-        vendor = {"anthropic": ("Anthropic", "ANTHROPIC_API_KEY", settings.anthropic_api_key,
-                                settings.anthropic_model, "console.anthropic.com"),
-                  "openai": ("OpenAI", "OPENAI_API_KEY", settings.openai_api_key,
-                             settings.openai_model, "platform.openai.com/api-keys"),
-                  "gemini": ("Google", "GEMINI_API_KEY", settings.gemini_api_key,
-                             getattr(settings, "gemini_model", "gemini-2.5-flash"),
-                             "aistudio.google.com/apikey")}[provider]
-        label, env, configured, default_model, where = vendor
-        st.markdown(f'<div class="ttl">Which {label} model should judge the law?</div>'
-                    '<div class="sub">Type the model id exactly as your account names it.</div>',
-                    unsafe_allow_html=True)
-        model = st.text_input("Model", value=st.session_state.get("llm_model") or default_model,
-                              key=f"{scope}_{provider}_model", label_visibility="collapsed")
-        st.session_state["llm_model"] = model.strip() or None
-        _key_field(f"{label} API key", env, configured, where, scope)
-
-
-def _key_field(label: str, env: str, configured: str | None, where: str, scope: str) -> None:
-    """One key field, saying plainly where a key comes from and whether one is already set."""
-    if configured:
-        st.session_state["llm_key"] = configured
-        st.markdown(f'<div class="sub" style="padding-bottom:.7rem">A key is already '
-                    f'configured in <code>{env}</code> — nothing to paste.</div>',
-                    unsafe_allow_html=True)
-        return
-    typed = st.text_input(label, type="password", key=f"{scope}_key_{env}",
-                          placeholder=f"paste a key, or set {env} in the environment",
-                          help=f"Get one at {where}. It is held for this session only and is "
-                               f"never written to disk or to the exported files.")
-    st.session_state["llm_key"] = typed.strip() or None
-    if not typed:
-        st.markdown(f'<div class="sub" style="padding-bottom:.7rem">No key yet — get one at '
-                    f'<b>{where}</b>, or set <code>{env}</code> in the environment. Without a '
-                    f'key the run falls back to the offline stand-in.</div>',
-                    unsafe_allow_html=True)
-
-
-def render(ocr_current: str, llm_current: str, scope: str = "eb",
-           ocr_note: str = "") -> None:
-    """Draw both benches.
-
-    `scope` keeps widget keys distinct when the bench appears twice (welcome screen and the
-    Engines tab) in one session. `ocr_note` is the caller's per-country advisory about which
-    recognition model will actually load — it belongs beside the OCR cards, not in a
-    settings drawer, because it can contradict the card the user just pressed.
-    """
-    from . import theme
-
-    theme.inject_style(CSS)
-
-    st.markdown('<div class="kicker" style="margin:.2rem 0 .1rem">Reading the documents'
-                '</div>', unsafe_allow_html=True)
-    _ocr_bench(ocr_current, scope, ocr_note)
-
-    st.markdown('<div class="kicker" style="margin:1.6rem 0 .1rem">Judging the law'
-                '</div>', unsafe_allow_html=True)
-    _llm_bench(llm_current, scope)
+def render(user) -> None:
+    shell.lead("These choices apply to the next analysis. Results already stored keep the model "
+               "they were made with.")
+    _model_section()
+    economy = st.session_state.get("economy")
+    _reader_section(language_note(economy) if economy else "")
+    shell.heading("Second check of every quote")
+    st.markdown('<p class="vt-small">'
+                + (f"On. Before a result is accepted, <b>{settings.verify_model}</b> checks each part "
+                   f"of the legal test against the quoted words." if settings.verify_enabled else
+                   "Off. Results are accepted on the first model's judgement alone.")
+                + " This is set on the server.</p>", unsafe_allow_html=True)

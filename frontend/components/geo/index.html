@@ -139,6 +139,7 @@ window.addEventListener("message", function(e){
   if (!e.data || e.data.type !== "streamlit:render") return;
   var a = e.data.args || {};
   ECON = a.economies || [];
+  for (var w in (a.words || {})) if (LEVELS[w]) LEVELS[w].label = a.words[w];
   height = a.height || 380;
   if (!booted) { selected = a.selected || null; booted = true; }
   themeName = a.theme || "light";
@@ -392,7 +393,7 @@ function startThree(THREE, OrbitControls){
   ctl.autoRotate = !reduce && !selected;
   ctl.autoRotateSpeed = 0.42;
 
-  const place = (lat, lon) => toVec(lat, lon, 3.05);
+  const place = (lat, lon) => toVec(lat, lon, 3.35);
   cam.position.copy(place(14, 100));       // opens on Asia-Pacific, where all twelve of them are
   if (selected){
     const c0 = ECON.find(x => x.iso === selected);

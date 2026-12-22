@@ -135,14 +135,11 @@ def test_latest_result_picks_newest_completed_run_with_rows_for_the_pillar(store
 
 
 # ───────────────────────────── researcher surface ─────────────────────────────
-def test_researcher_surface_has_no_run_or_engine_controls():
+def test_researcher_surface_has_no_run_controls():
     from frontend import researcher
     s = researcher.surface("researcher")
-    assert s["tabs"] == ("Results", "Download")
-    assert not any(s[k] for k in ("can_run", "home_screens", "engines", "run_log", "cost",
-                                  "past_runs", "ocr_panel"))
-    a = researcher.surface("admin")
-    assert "Engines" in a["tabs"] and a["can_run"]
+    assert s == {"tabs": ("Matrix", "Download"), "can_run": False}
+    assert researcher.surface("admin")["can_run"]
     assert "ask your administrator" in researcher.empty_state_html("MY", 6).lower()
 
 
@@ -196,7 +193,7 @@ def _restore_main():
     sys.modules["__main__"] = saved
 
 
-def _app(monkeypatch, role):
+def _app(monkeypatch, role, section=None):
     from backend import auth
     from backend.pipeline import orchestrator, retrieval
     from frontend import auth_ui
@@ -208,47 +205,191 @@ def _app(monkeypatch, role):
     monkeypatch.setattr(auth_ui, "require_user", lambda: user)
     monkeypatch.setattr(auth_ui, "account_control", lambda u: None)
     at = AppTest.from_file(str(ROOT / "frontend" / "app.py"), default_timeout=120)
+    if section:
+        from frontend import nav
+        from streamlit.util import calc_hash
+        at._page_hash = calc_hash(nav.ADMIN_SECTIONS[section][2])
     return at, calls
 
 
-def test_researcher_app_has_no_run_controls_and_cannot_start_a_run(store, monkeypatch, _restore_main):
+def _text(at):
+    return " ".join(m.value for m in at.markdown)
+
+
+def test_each_role_has_its_own_sections_and_lands_on_the_first():
+    from frontend import nav
+    admin, res = nav.sections("admin"), nav.sections("researcher")
+    assert [s[0] for s in admin.values()] == [
+        "Overview", "Run an analysis", "Results", "Compare two models", "Reviewer decisions",
+        "Engines and settings", "Accounts"]
+    assert list(res) == ["arrive", "results"]
+    assert next(iter(admin.values()))[2] == next(iter(res.values()))[2] == ""
+    assert nav.sections("anything else") is res
+
+
+@pytest.mark.parametrize("section", ["run", "compare", "engines", "accounts", "decisions"])
+def test_an_admin_address_typed_by_a_researcher_opens_nothing_of_the_admins(
+        section, store, monkeypatch, _restore_main):
+    at, calls = _app(monkeypatch, "researcher", section)
+    at.run()
+    assert not at.exception, at.exception
+    labels = [b.label for b in at.button]
+    assert "Run analysis" not in labels and "Run both models" not in labels, labels
+    assert not at.dataframe and calls == []
+
+
+def test_a_researcher_arrives_at_a_question_not_at_results(store, monkeypatch, _restore_main):
+    """Signing in used to fill the screen with a matrix nobody had asked for."""
     from backend.storage import db
     db.init_db()
     _run("run-sg", "SG", [6], "2026-12-10T10:00:00", "2026-12-10T10:30:00", [_mapping("run-sg")])
     at, calls = _app(monkeypatch, "researcher")
+    at.run()
+    assert not at.exception, at.exception
+    assert "Start with a country" in _text(at)
+    assert not at.tabs and not at.radio and "Personal Data Protection Act" not in _text(at)
+
+    # a country → its topics, still no result and still no button
+    at.session_state["economy"] = "SG"
+    at.run()
+    assert [r.label for r in at.radio] == ["Topic"] and at.radio[0].value is None
+    assert "Open the result" not in [b.label for b in at.button]
+
+    # a topic → what is stored, in numbers, and one button
+    at.radio[0].set_value(6).run()
+    assert not at.exception, at.exception
+    assert "Latest result" in _text(at) and "1 of 4" in _text(at)
+    assert [b.label for b in at.button if b.key == "r_open"] == ["Open the result"]
+    assert calls == []
+
+
+def test_a_topic_never_run_says_so_and_offers_no_result(store, monkeypatch, _restore_main):
+    at, _ = _app(monkeypatch, "researcher")
+    at.session_state["economy"], at.session_state["pillar"] = "MY", 6
+    at.run()
+    assert not at.exception, at.exception
+    assert "No analysis has been run" in _text(at)
+    assert not at.tabs and "Open the result" not in [b.label for b in at.button]
+
+
+def test_the_researcher_result_has_the_matrix_and_no_run_control(store, monkeypatch, _restore_main):
+    from backend.storage import db
+    db.init_db()
+    _run("run-sg", "SG", [6], "2026-12-10T10:00:00", "2026-12-10T10:30:00", [_mapping("run-sg")])
+    at, calls = _app(monkeypatch, "researcher", "results")
     at.session_state["economy"], at.session_state["pillar"] = "SG", 6
-    at.session_state["run_requested"] = True          # a crafted widget state
     at.run()
     assert not at.exception, at.exception
-    assert calls == []                                 # the pipeline was never started
+    assert [t.label for t in at.tabs] == ["Matrix", "Download"]
     labels = [b.label for b in at.button]
+    assert "Change country or topic" in labels
     assert not any("Run" in lab for lab in labels), labels
-    assert "New analysis" not in labels
-    assert [t.label for t in at.tabs] == ["Results", "Download"]
-    # no Run / Live test / Engines / Coverage screens (segmented controls are button groups)
-    assert not [g for g in at.get("button_group") if g.key in ("home_mode", "where_to_look")]
-    assert "Run analysis" not in " ".join(m.value for m in at.markdown)
-    assert [s.label for s in at.selectbox][:2] == ["Country", "Topic"]
-
-    # A pair never run → the plain empty state, nothing else.
-    at.session_state["economy"] = "MY"
-    at2, _ = _app(monkeypatch, "researcher")
-    at2.session_state["economy"], at2.session_state["pillar"] = "MY", 6
-    at2.run()
-    assert not at2.exception, at2.exception
-    assert any("No analysis has been run" in m.value for m in at2.markdown)
-    assert not at2.tabs
+    assert calls == []
 
 
-def test_admin_app_keeps_the_start_screens_and_adds_reviewer_decisions(store, monkeypatch, _restore_main):
-    at, _ = _app(monkeypatch, "admin")
+def test_the_run_service_refuses_a_researcher():
+    """The screens hide the button; this is what holds if someone gets past them."""
+    from backend import auth
+    from frontend import runner
+    who = auth.User(user_id="u-r", email="r@example.org", name="r", role=auth.RESEARCHER)
+    with pytest.raises(PermissionError):
+        runner.start(who, kind="run", economy="SG", pillars=[6],
+                     passes=[runner.Pass("A", "mock", None, None)], ocr_provider="mock")
+    assert runner.current(who) is None
+
+
+@pytest.mark.parametrize("section", ["overview", "run", "results", "compare", "decisions",
+                                     "engines", "accounts"])
+def test_every_admin_section_opens_on_an_empty_database(section, store, monkeypatch, _restore_main):
+    at, calls = _app(monkeypatch, "admin", section)
     at.run()
     assert not at.exception, at.exception
-    modes = [g for g in at.get("button_group") if g.key == "home_mode"]
-    assert modes and modes[0].options == ["Run", "Live test", "Engines", "Coverage",
-                                          "Reviewer decisions"]
-    # the admin's Run screen still has its run control
-    assert any(b.label == "Run analysis" for b in at.button), [b.label for b in at.button]
+    assert calls == []
+    assert "Live test" not in _text(at) + " ".join(b.label for b in at.button)
+
+
+def test_the_run_screen_has_one_run_button_and_names_its_engines(store, monkeypatch, _restore_main):
+    at, _ = _app(monkeypatch, "admin", "run")
+    at.run()
+    labels = [b.label for b in at.button]
+    assert labels.count("Run analysis") == 1 and "Change" in labels
+    assert "Reads scans with" in _text(at)
+
+
+def test_a_practice_run_over_a_stored_country_is_announced(store, monkeypatch, _restore_main):
+    from backend.storage import db
+    db.init_db()
+    _run("run-sg", "SG", [6], "2026-12-10T10:00:00", "2026-12-10T10:30:00", [_mapping("run-sg")])
+    at, _ = _app(monkeypatch, "admin", "run")
+    at.session_state["economy"], at.session_state["use_samples"] = "SG", True
+    at.run()
+    assert any("practice run" in w.value for w in at.warning)
+
+
+# ───────────────────────────── accounts ─────────────────────────────
+def test_the_accounts_screen_changes_a_role_and_guards_the_last_admin(store):
+    from backend import auth
+    from frontend import accounts
+    boss = auth.sign_up("boss@example.org", "a-long-password", "Boss")
+    ann = auth.sign_up("ann@example.org", "a-long-password", "Ann")
+    boss = auth.set_role("boss@example.org", auth.ADMIN)
+
+    ok, why = accounts.change(boss.user_id, boss.email, auth.ADMIN, ann)
+    assert not ok and "Only an administrator" in why
+    ok, why = accounts.change(boss.user_id, boss.email, auth.RESEARCHER, boss)
+    assert not ok and "your own role" in why
+    with pytest.raises(auth.AuthError, match="only administrator"):
+        auth.set_role("boss@example.org", auth.RESEARCHER)
+
+    assert accounts.change(ann.user_id, ann.email, auth.ADMIN, boss)[0]
+    assert auth.admin_count() == 2
+    assert accounts.change(ann.user_id, ann.email, auth.RESEARCHER, boss)[0]
+    assert auth.get_user(ann.user_id).role == auth.RESEARCHER
+
+
+def test_the_first_admin_can_be_claimed_once(store):
+    from backend import auth
+    a = auth.sign_up("a@example.org", "a-long-password", "A")
+    b = auth.sign_up("b@example.org", "a-long-password", "B")
+    assert auth.admin_count() == 0
+    assert auth.claim_first_admin(a.user_id).is_admin
+    with pytest.raises(auth.AuthError):
+        auth.claim_first_admin(b.user_id)
+    assert not auth.get_user(b.user_id).is_admin
+
+
+# ───────────────────────────── the checking queue ─────────────────────────────
+def test_rows_to_check_are_counted_and_walked_once_each(store):
+    from backend.schemas import ReviewStatus
+    from backend.storage import db
+    from frontend import results, stored
+    db.init_db()
+    rows = [_mapping("run-q", n=i) for i in range(4)]
+    for m in rows[:3]:
+        m.review_status = ReviewStatus.PENDING_REVIEW
+        m.verbatim_snippet = f"quote {m.mapping_id}"
+    _run("run-q", "SG", [6], "2026-12-10T10:00:00", "2026-12-10T10:30:00", rows)
+    waiting = stored.queue(rows)
+    assert len(waiting) == 3
+    verdicts.record(waiting[1], "accept", reviewer_id="u1", reviewer_name="Ann")
+    done = stored.decided(rows)
+    assert done == {waiting[1].mapping_id}
+    s = stored.status("SG", 6)
+    assert (s.to_check, s.checked) == (2, 1)
+    assert results.next_row(waiting, done) is waiting[0]
+    assert results.next_row(waiting, done, after=waiting[0]) is waiting[2]   # skips the decided
+    assert results.next_row(waiting, done, after=waiting[2]) is waiting[0]   # wraps round
+    assert results.next_row(waiting, {m.mapping_id for m in waiting}) is None
+
+
+def test_a_model_without_a_key_is_named_as_the_problem(monkeypatch):
+    import streamlit as st
+    from backend.config import settings
+    from frontend import enginebench
+    monkeypatch.setattr(st, "session_state", {})
+    monkeypatch.setattr(settings, "openrouter_api_key", None)
+    assert enginebench.problem("openrouter") == "OpenRouter has no API key."
+    assert enginebench.problem("mock") is None
 
 
 def test_admin_reviewer_decisions_screen_renders(store, monkeypatch, _restore_main):
@@ -256,10 +397,8 @@ def test_admin_reviewer_decisions_screen_renders(store, monkeypatch, _restore_ma
     verdicts.record(_row(), "reject", reason="quote is from the 2018 version",
                     reviewer_id="u2", reviewer_name="Bao",
                     when=datetime(2026, 12, 18, tzinfo=timezone.utc))
-    at, _ = _app(monkeypatch, "admin")
-    at.session_state["home_mode"] = "decisions"
+    at, _ = _app(monkeypatch, "admin", "decisions")
     at.run()
     assert not at.exception, at.exception
-    text_ = " ".join(m.value for m in at.markdown)
-    assert "Rejected, with reasons" in text_ and "2018 version" in text_
+    assert "2018 version" in _text(at)
     assert [b.label for b in at.get("download_button")] == ["Download these decisions (CSV)"]

@@ -1,8 +1,8 @@
 """"Check the quote" — the law's own text beside a result, with the quote highlighted.
 
 A result row claims that a provision says something. The researcher should be able to see that
-claim against the law rather than take it on trust, so pressing "Check the quote" under the
-evidence panel opens a section below the matrix with two halves side by side:
+claim against the law rather than take it on trust, so checking a row replaces the matrix with two
+halves side by side:
 
     left   the result being judged (law, provision, the quote, its working translation kept
            visibly separate) and the decision: Accept / Reject, an optional reason, Save
@@ -30,7 +30,7 @@ import streamlit.components.v1 as components
 from backend.export import source_text
 from backend.storage import verdicts
 
-from . import matrix, quote_locator, theme
+from . import evidence, matrix, quote_locator, theme
 from .findings import ABSENCE_HEADING, is_absence
 
 _DIR = Path(__file__).resolve().parent / "components" / "sourcecheck"
@@ -54,27 +54,27 @@ _TOKEN_KEYS = ("--paper", "--paper-2", "--ink", "--ink-soft", "--ink-faint", "--
                "--panel-2", "--shadow", "--ring")
 
 CSS = """
-  .qc-kicker{font-size:.7rem;font-weight:600;letter-spacing:.08em;text-transform:uppercase;
-    color:var(--ink-faint);margin:1.1rem 0 .35rem;}
   .qc-card{border:1px solid var(--rule);border-radius:14px;background:var(--panel);
     padding:1rem 1.1rem;box-shadow:var(--shadow);}
   .qc-card h4{font-size:1rem;line-height:1.35;margin:0 0 .15rem;font-weight:600;}
-  .qc-card .qc-cite{font-family:var(--mono);font-size:.74rem;color:var(--ink-faint);}
+  .qc-card .qc-cite{font-family:var(--mono);font-size:.8rem;color:var(--ink-soft);}
   .qc-card .qc-xname{font-size:.8rem;color:var(--ink-soft);margin:.1rem 0 .1rem;}
   .qc-card blockquote{margin:.75rem 0 0;padding:.8rem .9rem;border-radius:10px;
     background:var(--panel-2);border:1px solid var(--rule);font-size:.87rem;line-height:1.62;
     color:var(--ink);white-space:pre-wrap;overflow-wrap:anywhere;opacity:1;
-    max-height:22rem;overflow-y:auto;}
+    max-height:16rem;overflow-y:auto;}
   /* An inherited blockquote rule renders at 0.6 opacity (measured in the browser); this one IS the quote being judged, so it
      keeps full contrast. A long quote scrolls inside its box instead of pushing the decision
      controls below the fold. */
-  .qc-card .qc-lab{display:block;font-size:.66rem;text-transform:uppercase;letter-spacing:.08em;
-    color:var(--ink-faint);font-weight:600;margin:.8rem 0 .25rem;}
+  .qc-card .qc-lab{display:block;font-size:.82rem;
+    color:var(--ink-soft);font-weight:600;margin:.8rem 0 .25rem;}
   /* Working translation: dashed and recessed, the same treatment as the evidence panel's,
      so it never reads as a second copy of the citation. */
   .qc-card .qc-xlat{padding:.65rem .9rem;border-radius:10px;background:var(--paper-2);
     border:1px dashed var(--rule);font-size:.83rem;line-height:1.6;color:var(--ink-soft);
     overflow-wrap:anywhere;}
+  .qc-card .test b{display:block;}
+  .qc-card .test{font-size:.92rem;line-height:1.6;color:var(--ink);}
   .qc-prior{margin:.7rem 0 0;padding:.55rem .8rem;border-radius:10px;font-size:.8rem;
     line-height:1.5;border:1px solid var(--rule);background:var(--paper-2);color:var(--ink-soft);}
   .qc-prior b{color:var(--ink);}
@@ -148,16 +148,61 @@ def describe(match: quote_locator.QuoteMatch, page: int | None, heading: str | N
             "taken from a different version of the law. Treat this result with care.")
 
 
+def _clean_text(m, meta, raw: str) -> str:
+    """The stored text as the splitter reads it: page headers and footers, the table of contents
+    and the annexed amendment history taken out. "" when it cannot be made."""
+    from backend.pipeline.extraction import source_view           # noqa: PLC0415 — heavy import
+    from backend.schemas import DiscoveredDoc, DocFormat          # noqa: PLC0415
+    doc = next((d for d in getattr(meta, "documents", None) or []
+                if d.source_url == m.source_url), None)
+    try:
+        doc = doc or DiscoveredDoc(doc_id="check", economy=m.economy, title=m.law_name,
+                                   source_url=m.source_url, portal="", fmt=DocFormat.TEXT)
+        return source_view(doc, raw)
+    except Exception:  # noqa: BLE001 — the raw text is always there to check against
+        return ""
+
+
+def _page_in_raw(passage: str, raw: str, pages) -> int | None:
+    """The page a passage of the cleaned text starts on. The cleaned text has no page marks, so
+    its opening words are looked up in the raw text. Said only when they occur there once."""
+    for n in (len(passage), 120, 60, 30):
+        hit = quote_locator.locate(passage[:n], raw)
+        if hit.found and hit.occurrences == 1:
+            return quote_locator.page_at(pages, hit.start)
+    return None
+
+
+def _find(m, meta, src) -> tuple[str, quote_locator.QuoteMatch, int | None, bool]:
+    """(text to show, where the quote is in it, page, was the text cleaned).
+
+    A quote that runs over a page break is unbroken in the cleaned text and interrupted by the
+    running header in the raw one, so the cleaned text is searched first. The raw text is used
+    when it holds the quote and the cleaned one does not, or when cleaning is not possible.
+    Neither changes a word of the law, so a quote whose words differ stays "not word for word".
+    """
+    raw, pages = quote_locator.prepare_text(src.text or "")
+    clean = _clean_text(m, meta, src.text) if src.text and src.origin != "passage" else ""
+    if clean.strip():
+        match = quote_locator.locate(m.verbatim_snippet, clean)
+        if match.found:
+            at = clean[match.start:match.end]
+            return clean, match, _page_in_raw(at, raw, pages), clean.strip() != raw.strip()
+    in_raw = quote_locator.locate(m.verbatim_snippet, raw)
+    if clean.strip() and not in_raw.found and match.start is not None and match.score >= in_raw.score:
+        at = clean[match.start:match.end]
+        return clean, match, _page_in_raw(at, raw, pages), clean.strip() != raw.strip()
+    return raw, in_raw, quote_locator.page_at(pages, in_raw.start), False
+
+
 def check_view(m, meta=None, whole: bool = False) -> dict:
     """Everything the pane draws for row `m`: located quote, segments, words, notes."""
     src = source_text.load_for_row(m, meta)
-    text, pages = quote_locator.prepare_text(src.text or "")
-    match = quote_locator.locate(m.verbatim_snippet, text)
+    text, match, page, cleaned = _find(m, meta, src)
     # The heading is looked up only when the quote itself was found. For a closest-passage
     # match it would be the row's OWN label found somewhere above an unrelated passage — the
     # demo showed "under 第十五条" over article 40.
     head = quote_locator.heading_before(text, match.start, m.article_section) if match.found else None
-    page = quote_locator.page_at(pages, match.start)
     seg = quote_locator.segments(text, match, head, window=None if whole else 25000)
     tone, title, detail = describe(match, page, m.article_section if head else None)
 
@@ -173,7 +218,7 @@ def check_view(m, meta=None, whole: bool = False) -> dict:
                               "recognition errors, so a small difference from the quote may come "
                               "from the scan rather than the law."})
     return {
-        "match": match, "source": src, "page": page, "has_heading": head is not None,
+        "match": match, "source": src, "page": page, "cleaned": cleaned, "has_heading": head is not None,
         "tone": tone, "title": title, "detail": detail, "notes": notes,
         "segments": seg["segments"], "cut_before": seg["cut_before"],
         "cut_after": seg["cut_after"], "length": seg["length"],
@@ -229,14 +274,18 @@ def quote_card_html(m) -> str:
             f'{matrix.num(m.indicator_id)}</div>'
             + (f'<div class="qc-cite"><b>{ABSENCE_HEADING}</b></div>' if is_absence(m) else "") +
             f'<span class="qc-lab">The quote in this result</span>'
-            f'<blockquote{lang_attr} tabindex="0">{_esc(m.verbatim_snippet)}</blockquote>{xlat}</div>')
+            f'<blockquote{lang_attr} tabindex="0">{_esc(m.verbatim_snippet)}</blockquote>{xlat}'
+            + f'<span class="qc-lab">What the quote has to show</span>'
+            + evidence.legal_test_html(m.indicator_id) + '</div>')
 
 
-def section(m, meta, user, run_id: str) -> None:
-    """Draw the check for row `m`: the result and the decision on the left, the law on the right."""
+def section(m, meta, user, run_id: str, *, after_save=None,
+            save_label: str = "Save decision") -> None:
+    """Draw the check for row `m`: the result and the decision on the left, the law on the right.
+
+    `after_save` is called once a decision is stored; the results screen uses it to open the
+    next row. Nothing is called when the decision could not be saved."""
     theme.inject_style(CSS)
-    st.markdown('<div class="qc-kicker" id="check-the-quote">Check the quote against the law</div>',
-                unsafe_allow_html=True)
     left, right = st.columns([1, 1.55], gap="medium")
 
     whole_key = f"qc_whole_{run_id}_{m.mapping_id}"
@@ -276,6 +325,10 @@ def section(m, meta, user, run_id: str) -> None:
                 ("Text shown", _esc(_ORIGIN_WORDS.get(src["origin"], src["origin"]))),
                 ("Length", f'{view["length"]:,} characters'),
             ]
+            if view["cleaned"]:
+                rows.append(("Hidden here", "page headers and footers, and any table of contents "
+                                            "or amendment history. The law's own words are "
+                                            "unchanged"))
             if view["page"]:
                 rows.append(("Page", str(view["page"])))
             if match["status"] == "approximate":
@@ -311,10 +364,10 @@ def section(m, meta, user, run_id: str) -> None:
             reason = st.text_input("Reason (optional)", max_chars=verdicts.REASON_MAX,
                                    placeholder="For example: the quote is from the 2018 version",
                                    key=f"qc_reason_{run_id}_{m.mapping_id}")
-            saved = st.form_submit_button("Save decision", type="primary")
+            saved = st.form_submit_button(save_label, type="primary", width="stretch")
         if saved:
             if choice is None:
-                st.error("Choose Accept or Reject, then press Save decision.")
+                st.error("Choose Accept or Reject, then press the button again.")
             else:
                 try:
                     verdicts.record(m, choice, reason=reason,
@@ -322,11 +375,10 @@ def section(m, meta, user, run_id: str) -> None:
                                     reviewer_name=getattr(user, "display_name", "") or
                                     getattr(user, "name", "") or "",
                                     match_status=match["status"])
-                    st.success(f"Saved: {VERDICT_WORDS[choice].lower()}. Anyone who opens this "
-                               f"result later — in this analysis or a new one — will see it.")
                 except Exception as e:  # noqa: BLE001
                     st.error(f"The decision could not be saved ({type(e).__name__}). "
                              f"Nothing was changed; please try again.")
-        if st.button("Close the law text", key=f"qc_close_{run_id}"):
-            st.session_state[f"qc_on_{run_id}"] = False
-            st.rerun()
+                else:
+                    st.toast(f"Saved: {VERDICT_WORDS[choice].lower()}.")
+                    if after_save:
+                        after_save()
