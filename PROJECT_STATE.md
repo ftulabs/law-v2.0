@@ -271,6 +271,15 @@ Priority order. `[ ]` not started · `[~]` in progress · `[x]` done (move to §
   official portal … found no active provision", all auto-accepted. *Consequence:* a portal
   outage reads as "this country has no such law". *Proposed:* with 0 documents read, write "Not
   assessed" and hold for review (`orchestrator._no_evidence_placeholders`).
+- **Quotes are checked on the ORIGINAL document (2026-12-22, `frontend/original*.py`,
+  `backend/export/source_file.py`).** The check pane opens on the published PDF page or web page
+  with the quote marked; the extracted text is one switch away. Cited originals are copied to
+  `outputs/source_files/` at export (248 MB for the eleven demo runs; the demo runs themselves
+  have no copy yet, so do not clear `data/cache`). September rows: 1,286 have a published page,
+  779 exact / 296 normalised / 205 approximate / 6 not found. MN (55) and most TH (127) rows are
+  stored as text only, so they fall back: the adapters would have to keep the file. OPEN: 104 of
+  152 September AU quotes have lost lines of law (the old repeated-line filter); re-run AU.
+  Scans: at most 6 pages by OCR per quote; Thai/Lao/Cyrillic scans are shown unmarked.
 - **Discovery leftovers fixed 2026-12-22 (commits 0134a9a..74b4e90).** Per-lane quotas
   (`DISCOVERY_LANE_QUOTAS`; an `adds_docs` lane fills only its own slots): CN P7 ON 10→11 at
   default, 2→4 at 22, 3→9 at 40 (still 1 vs OFF 3 at budget 10). India slowness was the fetch
