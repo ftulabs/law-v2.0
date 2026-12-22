@@ -245,6 +245,68 @@ def search_sections(client, query: str, size: int = 60) -> list[dict]:
 
 # ── stage 1: which Acts does this phrase point at? ────────────────────────────────────────
 
+#: Restricts a query to the items stage 1 counts. Without it the engine searches every
+#: collection (Rules, Regulations, notifications, State sections, whole-Act records), and those
+#: fill the 100 results one page returns: measured 2026-12-22, `"retain" AND "period" AND
+#: "records"` matched 2,829 items of which 33 are Central sections, and page 1 held 17 of them.
+SECTION_SCOPE = ("dc.identifier.collection:SECTION AND dc.identifier.state_name:CENTRAL"
+                 if CENTRAL_ONLY else "dc.identifier.collection:SECTION")
+
+#: Words that may lie between the first and last phrase of a conjunction: about one statutory
+#: sentence. An obligation is stated in one sentence, not spread over a section.
+SENTENCE_SLOP = 30
+
+_QUOTED = re.compile(r'"([^"]+)"')
+
+
+def query_forms(phrase: str) -> list[str]:
+    """How to ask India Code for one configured phrase: the forms to try, tightest first.
+
+    What its engine does with a query, probed 2026-12-22 (it is Lucene's classic syntax):
+      * quotes are an exact word sequence, with stemming and small words counted, so
+        `"kept in India"` finds no Central section although 10 have the two words within a
+        few words of each other;
+      * `AND` asks only that both phrases occur somewhere in the item. `"stored" AND "in India"`
+        matches 72 Central sections of 61 Acts, led by the Customs Act;
+      * `"... ..."~N` lets the words lie up to N words apart, which is what "in one sentence"
+        means here;
+      * a `field:VALUE` clause filters.
+
+    So a conjunction is asked as one sentence first and as the bare `AND` only if no sentence
+    has it. The one-sentence form keeps the `AND` beside it: `~` loosens every word it covers,
+    so alone it would accept "personal" and "data" apart from each other.
+
+    An exact phrase no Central section uses stays unanswered. Loosening it was tried: ten words
+    of room turned "kept in India" into 1,415 sections of the Delhi municipal Acts, the
+    Insurance Act and the Companies Act, and the changed Act ranking cost the Rules lane (which
+    follows the best Acts) the IT Rules. The phrase still earns its place in that lane and in
+    the regulator lanes, whose documents do use it.
+
+    A query with `OR`, a field or its own `~` is sent as written. Every form is scoped to
+    `SECTION_SCOPE`. The vocabulary in sources.yaml stays in plain phrases, because the
+    regulator lanes match the same phrases against text they read themselves."""
+    p = (phrase or "").strip()
+    if not p:
+        return []
+    forms = [p]
+    if not re.search(r"\bOR\b|[:~()]", p):
+        parts = _QUOTED.findall(p)
+        rest = _QUOTED.sub(" ", p).replace("AND", " ").strip()
+        if len(parts) > 1 and not rest:
+            forms = ['%s AND "%s"~%d' % (p, " ".join(parts), SENTENCE_SLOP), p]
+    return [f"{SECTION_SCOPE} AND ({f})" for f in forms]
+
+
+def scoped_phrase_acts(client, phrase: str) -> tuple[int, collections.Counter]:
+    """`phrase_acts` over `query_forms`: the first form that names an Act answers."""
+    total, acts = 0, collections.Counter()
+    for form in query_forms(phrase):
+        total, acts = phrase_acts(client, form)
+        if acts:
+            break
+    return total, acts
+
+
 def phrase_acts(client, query: str) -> tuple[int, collections.Counter]:
     """Acts named by the Central SECTION hits for `query`, and the query's total match count.
 
@@ -473,7 +535,10 @@ def _search_in_dspace(client, src: dict, query: str, economy: Economy, indicator
     state = _run_state(client)
     phrase = as_phrase(query)
     try:
-        total, acts = phrase_acts(client, phrase)
+        from ..config import settings
+        from .per_indicator import active_for
+        scoped = settings.discovery_in_query_forms and active_for(src)
+        total, acts = (scoped_phrase_acts if scoped else phrase_acts)(client, phrase)
     except Exception as exc:                     # noqa: BLE001 — one dead query is not fatal
         log(f"[discovery] India Code API failed for {phrase!r}: {type(exc).__name__}: {exc}")
         return []
@@ -501,6 +566,7 @@ def _search_in_dspace(client, src: dict, query: str, economy: Economy, indicator
                     continue
                 seeds.append((item, doc))
                 cached.append(doc)
+            _seed(seeds, log)
             state["docs"][act] = cached
             log(f"[discovery] India Code: {phrase!r} -> {act!r} "
                 f"({hits} phrase hits, {len(cached)} sections)")
@@ -510,4 +576,3 @@ def _search_in_dspace(client, src: dict, query: str, economy: Economy, indicator
         log(f"[discovery] India Code: {phrase!r} named {len(acts)} Acts, kept the top "
             f"{MAX_ACTS_PER_QUERY}")
     return out
-            _seed(seeds, log)

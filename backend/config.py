@@ -428,6 +428,12 @@ class Settings(BaseSettings):
     # instrument it issues (X) instead of being dropped as a report ABOUT X. False = dropped,
     # as before. Acts only with per-indicator discovery active for the source.
     discovery_cn_issuance_notices: bool = True
+    # India Code: ask for Central sections only, and for a conjunction within one sentence
+    # before anywhere in the section (`adapter_india.query_forms`). OFF: measured 2026-12-22 it
+    # found as many reference laws as the phrases sent as written (one gained, one lost on
+    # pillar 6) for 12 more requests, and the Acts kept were no more relevant.
+    # Acts only with per-indicator discovery active.
+    discovery_in_query_forms: bool = False
 
     # ── working translation of the evidence (backend/pipeline/translate.py) ──
     # On by default because the run it exists for — a non-English economy — is otherwise

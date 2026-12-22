@@ -244,3 +244,64 @@ def test_a_section_repealed_in_its_text_is_dropped(monkeypatch):
     monkeypatch.setattr(A, "_get", lambda *a, **k: _wrap([live, dead]))
     assert [A._md(i, "dc.identifier.section_number")
             for i in A.act_sections(None, "The Information Technology Act, 2000")] == ["43A"]
+
+
+# ── the portal's own query syntax (2026-12-22) ─────────────────────────────────────────────
+
+@pytest.mark.parametrize("phrase, inner", [
+    # a conjunction: one sentence first, then anywhere in the section
+    ('"stored" AND "in India"', ['"stored" AND "in India" AND "stored in India"~30', '"stored" AND "in India"']),
+    # an exact phrase, or syntax a person wrote: sent as it is
+    ('"held in Exampleland"', ['"held in Exampleland"']),
+    ('"server"', ['"server"']),
+    ('"a" OR "b" AND "c"', ['"a" OR "b" AND "c"']),
+    ('"a b"~5', ['"a b"~5']),
+])
+def test_query_forms_are_scoped_and_ordered_tightest_first(phrase, inner):
+    assert A.query_forms(phrase) == [f"{A.SECTION_SCOPE} AND ({q})" for q in inner]
+    assert A.query_forms("") == []
+
+
+def test_the_loose_form_is_asked_only_when_the_tight_one_names_no_act(monkeypatch):
+    asked = []
+
+    def fake_get(_client, _path, **params):
+        asked.append(params["query"])
+        return _wrap([] if "~" in params["query"] else [_item("Example Act", "1", "h")])
+
+    monkeypatch.setattr(A, "_get", fake_get)
+    total, acts = A.scoped_phrase_acts(None, '"x" AND "y"')
+    assert total == 1 and list(acts) == ["Example Act"] and len(asked) == 2
+    asked.clear()
+    A.scoped_phrase_acts(None, '"only one"')
+    assert len(asked) == 1
+
+
+@pytest.mark.parametrize("per_indicator, forms, scoped", [
+    (True, True, True), (True, False, False), (False, True, False)])
+def test_query_forms_are_off_with_either_switch(monkeypatch, per_indicator, forms, scoped):
+    asked = []
+    monkeypatch.setattr(D.settings, "discovery_per_indicator", per_indicator)
+    monkeypatch.setattr(D.settings, "discovery_in_query_forms", forms)
+    monkeypatch.setattr(A, "_get", lambda _c, _p, **k: asked.append(k["query"]) or _wrap([]))
+    A._search_in_dspace(None, {"queries_by_indicator": {"P6-I1": ["x"]}}, '"x y"', Economy.IN, [],
+                        log=lambda _m: None)
+    assert asked[0].startswith(A.SECTION_SCOPE) is scoped
+    if not scoped:
+        assert asked == ['"x y"']
+
+
+def test_an_act_is_seeded_in_one_index_write(monkeypatch, tmp_path):
+    from backend.pipeline import fetch
+    monkeypatch.setattr(type(D.settings), "cache_path", property(lambda self: tmp_path))
+    writes = []
+    real = fetch._save_index
+    monkeypatch.setattr(fetch, "_save_index", lambda idx: writes.append(len(idx)) or real(idx))
+    act = [_item("Example Act", str(n), f"s{n}", body=f"Text {n}.") for n in range(1, 21)]
+    monkeypatch.setattr(A, "_get", lambda *a, **k: _wrap(act))
+    docs = A._search_in_dspace(None, {}, '"x"', Economy.IN, [], log=lambda _m: None)
+    assert len(docs) == 20 and writes == [20]
+    idx = fetch._load_index()
+    assert {d.source_url for d in docs} == set(idx)
+    e = idx[docs[4].source_url]
+    assert b"5. Text 5." in (tmp_path / e["file"]).read_bytes() and e["engine"] == "api"
