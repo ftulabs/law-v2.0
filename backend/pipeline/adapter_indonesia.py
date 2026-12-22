@@ -432,6 +432,10 @@ _PHRASE_MIN_ROWS = 3
 
 def _fetch_rows(url: str, label: str, log: Log) -> list[tuple[str, str]] | None:
     res = scrapling_fetch.fetch(url, timeout=settings.crawl_timeout_seconds, log=log)
+    if res is not None and portal.looks_like_a_challenge(res.body.decode("utf-8", "ignore")):
+        log(f"[id_bpk] {label} -> BOT CHALLENGE instead of the result page")
+        res = None
+    portal.count(url, res is None)
     if res is None:
         log(f"[id_bpk] {label} -> no response from the browser lane")
         return None
@@ -458,6 +462,7 @@ def _search_rows(base: str, term: str, i: int, n: int, log: Log,
         ok, why = robots.allowed(url, settings.crawl_user_agent)
         if not ok:
             log(f"[id_bpk] robots refused {label} ({url[:80]}) -- {why}")
+            portal.robots_refused(url, why)
             return None
         got = _fetch_rows(url, label, log)
         if got is None:
@@ -474,6 +479,7 @@ def _search_rows(base: str, term: str, i: int, n: int, log: Log,
         ok, why = robots.allowed(url, settings.crawl_user_agent)
         if not ok:
             log(f"[id_bpk] robots refused {label} page {page} -- {why}")
+            portal.robots_refused(url, why)
             break
         got = _fetch_rows(url, f"{label} page {page}", log) or []
         new = [(u, t) for u, t in got if u not in seen]
@@ -507,6 +513,7 @@ def search_id_bpk(client, src: dict, query: str, economy: Economy, indicators: l
         log("[id_bpk] browser lane unavailable -- scrapling is not installed, and this host "
             "refuses plain httpx on every path (403 at root/Search/sitemap.xml, measured "
             "2026-09-07), so no request can be made")
+        portal.list_lost(base)
         return []
 
     terms = _search_terms(query, src, indicators)

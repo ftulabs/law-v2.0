@@ -195,9 +195,13 @@ def _get(client, path: str, **params) -> dict:
     hit = _GET_MEMO.get(url)
     if ttl > 0 and hit is not None and time.monotonic() - hit[0] <= ttl:
         return copy.deepcopy(hit[1])
-    r = client.get(url, headers={"Accept": "application/json"})
-    r.raise_for_status()
-    data = r.json()
+    from . import portal
+
+    def read():
+        r = client.get(url, headers={"Accept": "application/json"})
+        r.raise_for_status()
+        return r.json()
+    data = portal.counted(url, read)
     if ttl > 0:
         _GET_MEMO[url] = (time.monotonic(), copy.deepcopy(data))
     return data
@@ -532,6 +536,7 @@ def _search_in_dspace(client, src: dict, query: str, economy: Economy, indicator
     score rather than re-fetched — `discovery` keeps the higher-scoring copy of a URL, so the
     score that survives is the one from the last query to name the Act, which is the total.
     """
+    from . import portal
     state = _run_state(client)
     phrase = as_phrase(query)
     try:
@@ -553,9 +558,12 @@ def _search_in_dspace(client, src: dict, query: str, economy: Economy, indicator
         score = state["score"][act]
         cached = state["docs"].get(act)
         if cached is None:
+            asked = f"{API}/act/{urllib.parse.quote(act)}"
             try:
                 items = act_sections(client, act, log=log)
+                portal.law_asked(asked, lost=False)
             except Exception as exc:             # noqa: BLE001 — one dead Act is not fatal
+                portal.law_asked(asked, lost=True)
                 log(f"[discovery] India Code: could not harvest {act!r}: "
                     f"{type(exc).__name__}: {exc}")
                 continue

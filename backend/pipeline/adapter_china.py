@@ -457,10 +457,12 @@ def _search_pass(terms: list, portal_name: str, economy: Economy, seen: dict,
         return []
     if not scrapling_fetch.available():
         log("[cn_portal] search pass skipped -- Scrapling not installed")
+        portal.list_lost(_SEARCH_ENDPOINT)
         return []
     ok, why = robots.allowed(_SEARCH_ENDPOINT)
     if not ok:
         log(f"[cn_portal] search pass skipped -- robots: {why}")
+        portal.robots_refused(_SEARCH_ENDPOINT, why, whole_list=True)
         return []
 
     out: list[DiscoveredDoc] = []
@@ -469,6 +471,10 @@ def _search_pass(terms: list, portal_name: str, economy: Economy, seen: dict,
             term = per_indicator.Term(str(term))
         url = _search_url(term.text)
         res = scrapling_fetch.fetch(url, timeout=45, browser=True, log=log)
+        if res is not None and portal.looks_like_a_challenge(res.body.decode("utf-8", "ignore")):
+            log("[cn_portal] search pass: BOT CHALLENGE instead of the result page")
+            res = None
+        portal.count(url, res is None)
         if res is None:
             log(f"[cn_portal] search pass: term {i + 1}/{len(terms)} -> no response")
             continue

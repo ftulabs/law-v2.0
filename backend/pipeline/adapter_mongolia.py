@@ -219,16 +219,23 @@ def sitemap_law_ids(client, log=print) -> list[str]:
 
 
 def export_law(client, law_id: str) -> tuple[str, bytes]:
+    return _export(client, law_id)[:2]
+
+
+def _export(client, law_id: str) -> tuple[str, bytes, bool]:
     """(title, body) for one instrument, via the portal's Word-export route.
 
-    Returns ("", b"") when the id does not resolve. The Referer is sent because the export is
+    Returns ("", b"") when the id does not resolve, or when the portal did not answer
+    (`_export` tells the two apart). The Referer is sent because the export is
     reached from the detail page in a browser; omitting it has not been observed to fail, but
     sending it keeps the request shaped like the one the site expects.
     """
     r = client.post(EXPORT.format(id=law_id),
                     headers={"Referer": DETAIL.format(id=law_id)})
     if r.status_code != 200:
-        return "", b""
+        return "", b"", r.status_code in (404, 410)
+    if _challenge(r.content):
+        return "", b"", False          # a bot check with status 200 would be stored as the law
     m = _FILENAME.search(r.headers.get("content-disposition", ""))
     # Unescaped for the same reason `load_catalogue` does it: the portal writes a quoted short
     # title as `&quot;…&quot;` and it is carried straight into the Law Name column. This is the
@@ -236,8 +243,13 @@ def export_law(client, law_id: str) -> tuple[str, bytes]:
     title = html.unescape(urllib.parse.unquote(m.group(1))) if m else ""
     title = re.sub(r"\.docx?$", "", title.strip(), flags=re.I).strip()
     if not title and len(r.content) < _EMPTY_EXPORT:
-        return "", b""
-    return title, r.content
+        return "", b"", True
+    return title, r.content, True
+
+
+def _challenge(body: bytes) -> bool:
+    from .portal import looks_like_a_challenge                    # noqa: PLC0415
+    return looks_like_a_challenge(body.decode("utf-8", "ignore"))
 
 
 def export_text(body: bytes) -> str:
@@ -469,6 +481,7 @@ def _search_mn_legalinfo(client, src: dict, query: str, economy: Economy, indica
     so extraction, hashing and the audit trail see a normal document and cannot tell the
     difference — the same arrangement India Code uses.
     """
+    from . import portal as P
     portal = src.get("name", "Unified Legal Information System")
     catalogue = load_catalogue()
     hits: list[tuple[str, str, int]] = []
@@ -515,13 +528,27 @@ def _search_mn_legalinfo(client, src: dict, query: str, economy: Economy, indica
     else:
         log(f"[discovery] MN catalogue missing — probing the sitemap live, capped at "
             f"{MN_MAX_PROBE} instruments. Build it with tools/build_mn_catalogue.py.")
+
+        def read():
+            got = sitemap_law_ids(client, log)
+            if not got:                             # a bot check, or a page that is no sitemap
+                raise P.Unanswered("no laws in the sitemap")
+            return got
         try:
-            ids = sitemap_law_ids(client, log)
+            ids = P.counted(SITEMAP, read, whole_list=True)
         except Exception as exc:                    # noqa: BLE001 — one dead portal is not fatal
             log(f"[discovery] legalinfo.mn sitemap failed: {type(exc).__name__}: {exc}")
             return []
         for law_id in ids[:MN_MAX_PROBE]:
-            title, _ = export_law(client, law_id)
+            def probe(law_id=law_id):
+                got, _, answered = _export(client, law_id)
+                if not answered:
+                    raise P.Unanswered(law_id)
+                return got
+            try:
+                title = P.counted(EXPORT.format(id=law_id), probe)
+            except P.Unanswered:
+                continue
             if title and _matches(title, query):
                 hits.append((law_id, title, 0))
 
@@ -533,11 +560,16 @@ def _search_mn_legalinfo(client, src: dict, query: str, economy: Economy, indica
         # already dropped.
         if _REPEALED_TITLE.search(title):
             continue
+        asked = EXPORT.format(id=law_id)
         try:
-            _, body = export_law(client, law_id)
+            _, body, answered = _export(client, law_id)
         except Exception as exc:                    # noqa: BLE001
             log(f"[discovery] MN export failed for lawId={law_id}: {type(exc).__name__}")
+            P.law_asked(asked, lost=True)
             continue
+        P.law_asked(asked, lost=not answered)
+        if not answered:
+            log(f"[discovery] MN export not received for lawId={law_id}")
         if not body:
             continue
         if _is_repealed(client, law_id, title, body, log):

@@ -456,23 +456,28 @@ def _fetch_detail(client, api_base: str, headers: dict, tid, prefer_law_id,
                   log: Log) -> tuple[str, int, bool]:
     """(text, articles, whether the network was used). A failed request is not cached, so
     the next run retries it; an answered one is, articles or not."""
+    asked = f"{api_base}/dga-user-service-phase2/law/detail/{tid}"
     cached = _cached_articles(tid)
     if cached is not None:
+        portal.law_asked(asked, lost=False)
         return (*cached, False)
     try:
-        resp = client.get(f"{api_base}/dga-user-service-phase2/law/detail/{tid}",
-                          headers=headers, timeout=120)
+        resp = client.get(asked, headers=headers, timeout=120)
     except Exception as exc:                          # noqa: BLE001 — one law is not the run
         log(f"[th_law_api] detail {tid}: {type(exc).__name__}: {exc}")
+        portal.law_asked(asked, lost=True)
         return "", 0, True
     if resp.status_code != 200:
         log(f"[th_law_api] detail {tid} -> HTTP {resp.status_code}")
+        portal.law_asked(asked, lost=resp.status_code not in (404, 410))
         return "", 0, True
     try:
         text, n = _articles_text(resp.json(), prefer_law_id)
     except Exception as exc:                          # noqa: BLE001
         log(f"[th_law_api] detail {tid}: unparsable ({type(exc).__name__})")
+        portal.law_asked(asked, lost=True)
         return "", 0, True
+    portal.law_asked(asked, lost=False)
     _store_articles(tid, text, n)
     return text, n, True
 
@@ -481,8 +486,15 @@ def _fetch_detail(client, api_base: str, headers: dict, tid, prefer_law_id,
 
 def _search(client, api_base: str, headers: dict, term: str, search_type: int,
             log: Log) -> list[dict] | None:
-    """One `searchResult` call. None on a transport/HTTP failure (so the caller can tell "the
-    endpoint is down" from "no law matches")."""
+    """One `searchResult` call, counted. None on a transport/HTTP failure (so the caller can tell
+    "the endpoint is down" from "no law matches")."""
+    got = _search_once(client, api_base, headers, term, search_type, log)
+    portal.count(api_base, got is None)
+    return got
+
+
+def _search_once(client, api_base: str, headers: dict, term: str, search_type: int,
+                 log: Log) -> list[dict] | None:
     body = {"type": None, "agency": None, "hirachy": None, "searchType": search_type,
             "searchText": term, "size": _SEARCH_SIZE, "page": 1}
     try:
@@ -505,18 +517,25 @@ def _search(client, api_base: str, headers: dict, term: str, search_type: int,
 def _fetch_tier(client, url: str, headers: dict, hirachy: int, log: Log) -> list[dict]:
     """Every row in one `hirachy` tier of the browse feed, in one atomic request (probe
     `total` at size=1, then fetch size=total). FALLBACK ONLY — see `search_th_law`."""
+    got = _tier_rows(client, url, headers, hirachy, log)
+    portal.count(url, got is None)
+    return got or []
+
+
+def _tier_rows(client, url: str, headers: dict, hirachy: int, log: Log) -> list[dict] | None:
+    """None when either request was not answered."""
     try:
         probe = client.post(url, headers=headers,
                             json={"page": 1, "size": 1, "hirachy": hirachy}, timeout=60)
         if probe.status_code != 200:
             log(f"[th_law_api] hirachy={hirachy} probe -> HTTP {probe.status_code}")
-            return []
+            return None
         # `total` comes back as a STRING ("1113") — cast, or a str/int compare crashes.
         raw_total = probe.json().get("total")
         total = int(raw_total) if raw_total not in (None, "") else 0
     except Exception as exc:                          # noqa: BLE001
         log(f"[th_law_api] hirachy={hirachy} probe failed: {type(exc).__name__}: {exc}")
-        return []
+        return None
     if not total:
         return []
     try:
@@ -525,11 +544,11 @@ def _fetch_tier(client, url: str, headers: dict, hirachy: int, log: Log) -> list
                                  "hirachy": hirachy}, timeout=120)
         if resp.status_code != 200:
             log(f"[th_law_api] hirachy={hirachy} fetch -> HTTP {resp.status_code}")
-            return []
+            return None
         return [r for r in resp.json().get("rows") or [] if isinstance(r, dict)]
     except Exception as exc:                          # noqa: BLE001
         log(f"[th_law_api] hirachy={hirachy} fetch failed: {type(exc).__name__}: {exc}")
-        return []
+        return None
 
 
 def _pillars(indicators) -> list[int]:
@@ -589,6 +608,7 @@ def search_th_law(client, src: dict, query: str, economy: Economy, indicators: l
     ok, why = robots.allowed(feed, settings.crawl_user_agent)
     if not ok:
         log(f"[th_law_api] robots refuses {feed} — {why}")
+        portal.robots_refused(feed, why, whole_list=True)
         return []
     headers = {
         "User-Agent": settings.crawl_user_agent,
@@ -655,6 +675,15 @@ def search_th_law(client, src: dict, query: str, economy: Economy, indicators: l
             if n:
                 pick = (head, fam)
                 break
+        details = [f"{feed}/detail/{h.get('table_of_law_id') or h.get('law_id')}"
+                   for h in (_principal(f) for _s, f in group)]
+
+        def read_another_way():                       # so a lost detail page cost no law
+            for u in details:
+                if portal.ledger().laws.get(u):
+                    portal.law_asked(u, lost=False)
+        if pick is not None:
+            read_another_way()
         if pick is None:
             # No article items under any id: the longest content_all any of them carries,
             # unchanged (the pre-2026-09-26 behaviour).
@@ -676,9 +705,11 @@ def search_th_law(client, src: dict, query: str, economy: Economy, indicators: l
                     continue
                 out.append(portal.make_doc(economy, pdf, _title(head), portal_name,
                                            score=score, amendment_date=_iso_date(head)))
+                read_another_way()
                 log(f"[th_law_api] {score:.3f} {_title(head)[:70]} — Royal Gazette PDF")
                 continue
             pick = (_principal(fam), fam)
+            read_another_way()
         head = pick[0]
         title = _title(head)
         doc = portal.make_doc(economy, _detail_url(head), title, portal_name,

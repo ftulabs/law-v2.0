@@ -990,20 +990,24 @@ def _sub_query(acts: Sequence[str], phrase: str, collections: Sequence[str]) -> 
 def _bitstream_pdf(client, item: dict) -> str | None:
     """The ORIGINAL bundle's PDF of a DSpace item (two API calls)."""
     from .adapter_india import API
+    api_calls = f"{API}/core/items/{item.get('uuid') or item.get('id')}"
     href = (((item.get("_links") or {}).get("bundles") or {}).get("href")
             or f"{API}/core/items/{item.get('uuid') or item.get('id')}/bundles")
     try:
-        b = client.get(href, headers={"Accept": "application/json"}).json()
+        b = portal.json_of(client.get(href, headers={"Accept": "application/json"}))
         for bu in (b.get("_embedded") or {}).get("bundles") or []:
             if bu.get("name") != "ORIGINAL":
                 continue
-            bs = client.get(bu["_links"]["bitstreams"]["href"],
-                            headers={"Accept": "application/json"}).json()
+            bs = portal.json_of(client.get(bu["_links"]["bitstreams"]["href"],
+                                           headers={"Accept": "application/json"}))
             for x in (bs.get("_embedded") or {}).get("bitstreams") or []:
                 if str(x.get("name", "")).lower().endswith(".pdf"):
+                    portal.law_asked(api_calls, lost=False)
                     return x["_links"]["content"]["href"]
     except Exception:                          # noqa: BLE001
+        portal.law_asked(api_calls, lost=True)
         return None
+    portal.law_asked(api_calls, lost=False)    # answered: the item has no PDF
     return None
 
 

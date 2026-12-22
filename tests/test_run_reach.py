@@ -52,7 +52,7 @@ def live(store, tmp_path, monkeypatch):
         def discover(econ, pillar, **_k):
             for host, (asked, lost) in (listing or {}).items():
                 for i in range(asked):
-                    portal._count(f"https://{host}/{i}", i < lost)
+                    portal.count(f"https://{host}/{i}", i < lost)
             return [DiscoveredDoc(doc_id=f"d{i}", economy=econ, title=f"Ledger Act {i}",
                                   source_url=f"https://portal.test/{i}", portal="portal.test",
                                   fmt=DocFormat.HTML) for i in range(n)]
@@ -146,7 +146,7 @@ def test_two_runs_at_the_same_moment_do_not_count_each_other_s_failures(live, mo
     def discover(econ, pillar, **k):
         together.wait()
         for i in range(8):
-            portal._count(f"https://down.test/{i}" if econ == Economy.RU else
+            portal.count(f"https://down.test/{i}" if econ == Economy.RU else
                           f"https://up.test/{i}", econ == Economy.RU)
         together.wait()
         return asked(econ, pillar, **k)

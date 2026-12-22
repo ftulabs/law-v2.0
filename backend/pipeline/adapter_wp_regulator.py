@@ -115,15 +115,34 @@ def enumerate_site(client, base: str, log, max_pages: int = 10) -> list[tuple[st
     attachment keeps the attachment's title, which is usually its filename.
     """
     root = base.rstrip("/")
+    index = root + "/wp-json/wp/v2/types"
     if root in _site_cache:
+        for key in [k for k in list(portal._KEPT_FAILURES) if k.startswith(root + "/wp-json/")]:
+            portal.still_missing(key)
         return _site_cache[root]
     host = urlparse(root).netloc.lower()
-    if not portal._allowed(root + "/wp-json/wp/v2/types", log):
+    if not portal.list_allowed(index, log):
         _site_cache[root] = []
         return []
+
+    def read_types():
+        r = client.get(index)
+        if r.status_code != 200 or not isinstance(r.json(), dict):
+            raise portal.Unanswered(f"HTTP {r.status_code}")
+        return r.json()
+
+    def read_page(rest: str, page: int):
+        r = client.get(f"{root}/wp-json/wp/v2/{rest}",
+                       params={"per_page": "100", "page": str(page)})
+        if r.status_code == 429 or r.status_code >= 500:
+            raise portal.Unanswered(f"HTTP {r.status_code}")
+        # WordPress says "no such page" and "not public" in JSON with a 4xx: an answer. A 4xx
+        # that is not JSON is the host's refusal, and `json()` raises on it.
+        body = r.json()
+        return r, (body if r.status_code == 200 else [])
     try:
-        r = client.get(f"{root}/wp-json/wp/v2/types")
-        types = r.json() if r.status_code == 200 else {}
+        # Everything this site publishes is found through this one request.
+        types = portal.counted(index, read_types, whole_list=True, keep=True)
     except Exception as e:  # noqa: BLE001 — not a WordPress site, or not today
         log(f"[regulator] {host}: no WordPress REST index ({type(e).__name__})")
         types = {}
@@ -138,9 +157,8 @@ def enumerate_site(client, base: str, log, max_pages: int = 10) -> list[tuple[st
     for rest in bases:
         for page in range(1, max_pages + 1):
             try:
-                resp = client.get(f"{root}/wp-json/wp/v2/{rest}",
-                                  params={"per_page": "100", "page": str(page)})
-                items = resp.json() if resp.status_code == 200 else []
+                resp, items = portal.counted(f"{root}/wp-json/wp/v2/{rest}?page={page}",
+                                             lambda: read_page(rest, page), keep=True)
             except Exception:  # noqa: BLE001
                 break
             if not isinstance(items, list) or not items:

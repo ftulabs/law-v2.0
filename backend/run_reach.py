@@ -17,6 +17,8 @@ Everything that states or shows an absence asks here and nowhere else: the absen
 """
 from __future__ import annotations
 
+from urllib.parse import urlsplit
+
 from .schemas import (FINDING_ABSENCE, FINDING_NOT_ASSESSED, EvidenceMapping, ReviewStatus,
                       RunMeta, RunReach)
 
@@ -31,13 +33,41 @@ MAX_MISSING_SHARE = 0.20
 MAX_LISTING_SHARE, MIN_LISTING_LOST = 0.50, 3
 
 
+def _search_gaps(search) -> dict[str, str]:
+    """host -> what the search lost there, for every loss that puts the list of laws in doubt.
+    `search` is the run's `portal.Ledger`.
+
+      * a list that hangs on one request (Malaysia's catalogue of Acts) did not arrive;
+      * the economy's own statute portal left half of its pages unanswered, however many pages
+        the regulators' extra listings answered beside it;
+      * a fifth of the laws whose text the search itself asks for did not arrive. Those laws are
+        dropped before the fetch stage, so they are in no other count."""
+    gaps = {h: "its list of laws was not received in full" for h in search.lists_lost}
+    for h in search.main - set(gaps):
+        asked, lost = search.pages.get(h, (0, 0))
+        if _half_lost(asked, lost):
+            gaps[h] = f"{lost} of {asked} searches were not answered"
+    laws: dict[str, list[bool]] = {}
+    for url, lost in search.laws.items():
+        laws.setdefault((urlsplit(url).hostname or "").lower(), []).append(lost)
+    for h, ls in laws.items():
+        if sum(ls) and sum(ls) >= MAX_MISSING_SHARE * len(ls):
+            gaps.setdefault(h, f"{sum(ls)} of the {len(ls)} laws it was asked for were not received")
+    return gaps
+
+
+def _half_lost(asked: int, lost: int) -> bool:
+    return lost >= MIN_LISTING_LOST and lost >= MAX_LISTING_SHARE * asked
+
+
 def assess(listed: int, read: int, provisions: int, missed=(), listing: dict | None = None,
-           prior: RunReach | None = None) -> RunReach:
-    """`missed`: (kind, host) of every chosen document that did not arrive. `listing`: host ->
-    (pages asked, pages never answered). `prior`: the first pass's reach, when this one re-reads
-    its documents; what that pass could not get, this one cannot have seen either."""
+           prior: RunReach | None = None, search=None) -> RunReach:
+    """`missed`: (kind, host) of every chosen document that did not arrive. `search`: the run's
+    `portal.Ledger`, what it asked for while looking for laws; `listing` is its page counts alone,
+    host -> (pages asked, pages never answered). `prior`: the first pass's reach, when this one
+    re-reads its documents; what that pass could not get, this one cannot have seen either."""
     kinds = [k for k, _ in missed]
-    listing = listing or {}
+    listing = (search.pages if search else listing) or {}
     r = RunReach(documents_listed=listed, documents_read=read,
                  documents_refused=kinds.count("refused"),
                  documents_unreachable=kinds.count("unreachable"),
@@ -46,22 +76,30 @@ def assess(listed: int, read: int, provisions: int, missed=(), listing: dict | N
                  listing_unanswered=sum(m for _, m in listing.values()),
                  hosts=sorted({h for k, h in missed if k != "unavailable" and h}
                               | {h for h, (_, m) in listing.items() if m}))
+    if search:
+        r.search_laws_asked, r.search_laws_lost = len(search.laws), sum(search.laws.values())
+        r.search_gaps = _search_gaps(search)
     if prior:                      # it was handed what the first pass got, not what that lost
         r.documents_listed = max(listed, prior.documents_listed)
         r.documents_refused += prior.documents_refused
         r.documents_unreachable += prior.documents_unreachable
         r.listing_requests, r.listing_unanswered = prior.listing_requests, prior.listing_unanswered
+        r.search_laws_asked, r.search_laws_lost = prior.search_laws_asked, prior.search_laws_lost
+        r.search_gaps = dict(prior.search_gaps)
         r.hosts = sorted({*r.hosts, *prior.hosts})
+    r.hosts = sorted({*r.hosts, *r.search_gaps})
     # Whatever else gave no provision: a dead link, a file robots.txt keeps closed, an empty page.
     r.documents_unreadable = max(0, r.documents_listed - read - r.documents_refused
                                  - r.documents_unreachable)
     at = f" ({', '.join(r.hosts[:3])})" if r.hosts else ""
     lost = r.documents_refused + r.documents_unreachable + r.documents_unreadable
-    list_lost = (r.listing_unanswered >= MIN_LISTING_LOST
-                 and r.listing_unanswered >= MAX_LISTING_SHARE * r.listing_requests)
+    list_lost = _half_lost(r.listing_requests, r.listing_unanswered)
+    # A page or two lost among many answered ones is not why a run found nothing.
+    silent = (r.search_gaps or list_lost or (r.hosts and (
+        listed or r.listing_unanswered == r.listing_requests)))
     if not provisions:
         r.state = NOT_RUN
-        r.reason = (f"Not run: portal unreachable{at}. No legal text was read." if r.hosts else
+        r.reason = (f"Not run: portal unreachable{at}. No legal text was read." if silent else
                     "Not run: the search returned no document. No legal text was read."
                     if not listed else
                     "Not run: no text could be read from the documents found.")
@@ -73,6 +111,11 @@ def assess(listed: int, read: int, provisions: int, missed=(), listing: dict | N
             (r.documents_unreadable, "without any text we could read")) if n)
         r.reason = (f"Incomplete: {lost} of {r.documents_listed} laws were not read "
                     f"({why}){at}.")
+    elif r.search_gaps:
+        r.state = INCOMPLETE
+        r.reason = ("Incomplete: " + "; ".join(f"{h}: {w}" for h, w in
+                                               sorted(r.search_gaps.items())[:3])
+                    + ". Laws may be missing.")
     elif list_lost:
         r.state = INCOMPLETE
         r.reason = (f"Incomplete: {r.listing_unanswered} of {r.listing_requests} pages of the "
@@ -126,7 +169,8 @@ def _not_assessed(m: EvidenceMapping, reach: RunReach) -> EvidenceMapping:
         mapping_id=m.mapping_id, run_id=m.run_id, economy=m.economy, pillar=m.pillar,
         indicator_id=m.indicator_id, provision_id=f"not-assessed-{m.indicator_id.lower()}",
         law_name="Not assessed", article_section="N/A",
-        verbatim_snippet=("Not assessed — portal unreachable" if reach.hosts else
+        verbatim_snippet=("Not assessed — portal unreachable"
+                          if reach.hosts and "returned no document" not in reach.reason else
                           "Not assessed — the law was not read"),
         mapping_rationale=(f"{reach.reason} This is NOT a finding that no such provision exists; "
                            f"run the economy again."),

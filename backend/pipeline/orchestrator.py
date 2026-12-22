@@ -758,10 +758,10 @@ def run_pipeline(
     _retrieval.flush_prewarm()
 
     # What this run may say about absence, decided before anything is graded.
-    listing = portal.answers() if live_discovery and not use_samples else {}
     reach = run_reach.assess(
         listed=len(docs) + len(missed), read=len({p.doc_id for p in provisions}),
-        provisions=len(provisions), missed=missed, listing=listing, prior=first_reach)
+        provisions=len(provisions), missed=missed, prior=first_reach,
+        search=portal.ledger() if live_discovery and not use_samples else None)
     if not run_reach.can_say_absent(reach):
         log(f"[error] {reach.reason} What was not found is reported as Not assessed, never as "
             f"absent, and the exported files carry {run_reach.file_tag(reach)[1:]} in their name.")

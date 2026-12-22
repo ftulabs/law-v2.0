@@ -91,6 +91,7 @@ from typing import Callable
 
 from ..config import settings
 from ..console import safe_log
+from ..run_reach import MAX_MISSING_SHARE
 from ..schemas import DiscoveredDoc, Economy
 from . import portal
 
@@ -254,6 +255,8 @@ def enumerate_sso(client, log: Log = safe_log, kinds=("Act",), page_size: int = 
             log(f"[sg_sso] {kind}: {sort_by}/{order} -> {len(seen)} unique so far")
             if client is not None and not from_memo:
                 time.sleep(_sso_gap())
+        if not seen or (total and len(seen) < (1 - MAX_MISSING_SHARE) * total):
+            portal.list_lost(url)         # an index with (almost) no Acts in it was refused
         if total and len(seen) < total:
             log(f"[sg_sso] {kind}: INCOMPLETE — {len(seen)}/{total} enumerated "
                 f"(SSO ignores CurrentPage; raise PageSize or add sort windows)")

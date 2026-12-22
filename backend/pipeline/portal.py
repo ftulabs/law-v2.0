@@ -98,7 +98,19 @@ def _allowed(url: str, log: Log) -> bool:
     if not ok:
         log(f"[portal] robots refuses {url[:90]} — {why}")
         if "unreadable" in why:            # the host did not answer; not a rule it gave us
-            _count(url, True)
+            count(url, True)
+    return ok
+
+
+def list_allowed(url: str, log: Log) -> bool:
+    """`_allowed` for a lane that keeps what it lists for the life of the process and starts with
+    `url`: a host whose robots.txt could not be read lost this lane its whole list."""
+    before = ledger().pages.get(_host(url), [0, 0])[1]
+    ok = _allowed(url, log)
+    if not ok and ledger().pages.get(_host(url), [0, 0])[1] > before:
+        ledger().lists_lost.add(_host(url))
+        ledger().heard.add(url)
+        _KEPT_FAILURES[url] = True
     return ok
 
 
@@ -189,6 +201,15 @@ def looks_like_a_challenge(body: str) -> bool:
 class Ledger:
     pages: dict[str, list[int]] = field(default_factory=dict)  # host -> [asked, never answered]
     missed_docs: dict[str, tuple[str, str]] = field(default_factory=dict)  # see fetch.why_missing
+    #: Hosts whose list of laws hangs on ONE request (Malaysia's catalogue) that did not arrive.
+    lists_lost: set[str] = field(default_factory=set)
+    #: Laws whose text the SEARCH itself asks for (India, Mongolia, Thailand): url -> not received.
+    #: They never reach the fetch stage, so nobody else can say they are missing.
+    laws: dict[str, bool] = field(default_factory=dict)
+    #: Hosts of the economy's own statute portals, as opposed to a regulator's extra listing.
+    main: set[str] = field(default_factory=set)
+    in_main_lane: bool = False                                 # set by discovery per source
+    heard: set[str] = field(default_factory=set)               # see `still_missing`
 
 
 #: What is asked outside any run (tools, the precompute path) is counted here, for nobody.
@@ -216,10 +237,86 @@ def _host(url: str) -> str:
     return (urlsplit(url).hostname or "").lower()
 
 
-def _count(url: str, missed: bool) -> None:
-    n = ledger().pages.setdefault(_host(url), [0, 0])
+def count(url: str, missed: bool) -> None:
+    """One question put to a portal while searching (however often it was retried), and whether
+    the answer never came. Every adapter's requests come through here, by `portal_get`, by
+    `counted`, or directly."""
+    led = ledger()
+    n = led.pages.setdefault(_host(url), [0, 0])
     n[0] += 1
     n[1] += bool(missed)
+    if led.in_main_lane:
+        led.main.add(_host(url))
+
+
+def list_lost(url: str) -> None:
+    """A whole list of laws did not arrive: the one request that carries it failed, or the lane
+    could not be opened at all."""
+    count(url, True)
+    ledger().lists_lost.add(_host(url))
+
+
+def law_asked(url: str, lost: bool) -> None:
+    """The search asked for the text of this law. A later success clears an earlier failure."""
+    ledger().laws[url] = bool(lost)
+
+
+def robots_refused(url: str, why: str, whole_list: bool = False) -> None:
+    """For an adapter that asks robots.txt itself. A rule the host gave us is an answer; a host
+    that could not even say its rules did not answer."""
+    if "unreadable" in why:
+        (list_lost if whole_list else lambda u: count(u, True))(url)
+
+
+class Unanswered(RuntimeError):
+    """The portal sent something, and it is not the answer."""
+
+
+def not_a_challenge(resp):
+    """`resp`, unless its body is a bot check served in place of the page."""
+    if looks_like_a_challenge(resp.text):
+        raise Unanswered(f"bot check (HTTP {resp.status_code})")
+    return resp
+
+
+def json_of(resp):
+    """The JSON of an API answer. An error status is not one, though its body may parse."""
+    if getattr(resp, "status_code", 200) >= 400:
+        raise Unanswered(f"HTTP {resp.status_code}")
+    return resp.json()
+
+
+#: Failed answers an adapter keeps for the life of the process, as it keeps the good ones: key ->
+#: whether a whole list was lost. A later run is served the gap without a request, so it has to
+#: be told (`still_missing`).
+_KEPT_FAILURES: dict[str, bool] = {}
+
+
+def counted(url: str, read: Callable[[], object], *, whole_list: bool = False,
+            keep: bool = False):
+    """`read()`, counted: for an adapter that makes its own request. `read` returns what was
+    asked for and raises when it did not get it; the exception goes on to the caller."""
+    try:
+        out = read()
+    except Exception:
+        (list_lost if whole_list else lambda u: count(u, True))(url)
+        if keep:
+            _KEPT_FAILURES[url] = whole_list
+            ledger().heard.add(url)
+        raise
+    count(url, False)
+    _KEPT_FAILURES.pop(url, None)
+    return out
+
+
+def still_missing(url: str) -> None:
+    """Call when serving something kept from an earlier request made under `counted(url,
+    keep=True)`: if that request failed, this run lacks the answer too. Said once per run."""
+    whole, led = _KEPT_FAILURES.get(url), ledger()
+    if whole is None or url in led.heard:
+        return
+    led.heard.add(url)
+    (list_lost if whole else lambda u: count(u, True))(url)
 
 
 def portal_get(client, url: str, log: Log, tries: int = 4, memo: bool = False, **kw):
@@ -262,7 +359,7 @@ def portal_get(client, url: str, log: Log, tries: int = 4, memo: bool = False, *
                 else:
                     if use_memo and r.status_code == 200:
                         _MEMO[url] = (time.monotonic(), r)
-                    _count(url, False)
+                    count(url, False)
                     return r
             else:
                 log(f"[portal] {r.status_code} len={len(r.content)} "
@@ -273,7 +370,8 @@ def portal_get(client, url: str, log: Log, tries: int = 4, memo: bool = False, *
         if attempt + 1 < tries:
             time.sleep(delay)
             delay *= 2.5
-    _count(url, status not in (404, 410))         # a dead link is an answer
+    # A dead link is an answer, and so is 204: pravo.gov.ru says "no title matches" with it.
+    count(url, status not in (204, 404, 410))
     # Say it once, in the words the run's own error surface uses. A portal that refused us is
     # not an economy without law, and the difference has to survive into the log.
     log(f"[error] portal did not answer after {tries} attempts: {url[:90]} — this lane's "

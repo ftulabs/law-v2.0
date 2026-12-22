@@ -834,12 +834,16 @@ def _search_one(client, src: dict, query: str, economy: Economy, indicators, log
     """Fire one query at one portal, parse result links into candidate docs."""
     import httpx
     from bs4 import BeautifulSoup
+    from . import portal
 
     url = src["search_url_template"].replace("{query}", httpx.QueryParams({"q": query})["q"])
     out: list[DiscoveredDoc] = []
+    def read():
+        r = client.get(url)
+        r.raise_for_status()
+        return portal.not_a_challenge(r)
     try:
-        resp = client.get(url)
-        resp.raise_for_status()
+        resp = portal.counted(url, read)
     except Exception as e:  # noqa: BLE001 — bot blocks / network; report and move on
         log(f"[discover] {src.get('name','?')} query='{query}' failed ({type(e).__name__})")
         return out
@@ -890,16 +894,20 @@ def _search_au_api(client, src: dict, query: str, economy: Economy, indicators, 
         {"$filter": _base, "$top": "40"},  # fallback: item-level isInForce check still filters
     ]
     items: list = []
+    answered = False
     for params in variants:
         try:
             r = client.get(src["api_base"], params=params, headers={"Accept": "application/json"})
             r.raise_for_status()
             items = r.json().get("value", [])
+            answered = True
             break  # success — don't try fallback
         except Exception as e:  # noqa: BLE001
             label = "retrying without isInForce" if "isInForce" in params.get("$filter", "") else "skipping"
             log(f"[discover] AU API query='{query}' filter='{params.get('$filter','')}' "
                 f"failed ({type(e).__name__}) — {label}")
+    from . import portal
+    portal.count(src["api_base"], not answered)      # one question, however many variants it took
     for it in items:
         tid, name = it.get("id"), (it.get("name") or "")
         if not tid or tid in seen:
@@ -955,16 +963,22 @@ def _au_compilation_pdf_urls(title_id: str) -> list[str]:
     page, and the Act contributed ONE junk provision instead of its ~800. It hit exactly the
     biggest Acts, which is where the retention and government-access provisions live.
     """
+    from . import portal
+    api = "https://api.prod.legislation.gov.au/v1/documents"
+    asked = f"{api}#{title_id}"
     if title_id in _au_volumes_cache:
+        portal.still_missing(asked)
         return _au_volumes_cache[title_id]
     urls: list[str] = []
-    try:
+
+    def read():
         import httpx
-        r = httpx.get("https://api.prod.legislation.gov.au/v1/documents",
-                      params={"$filter": f"titleId eq '{title_id}' and format eq 'Pdf'",
-                              "$orderby": "start desc", "$top": "20"},
+        r = httpx.get(api, params={"$filter": f"titleId eq '{title_id}' and format eq 'Pdf'",
+                                   "$orderby": "start desc", "$top": "20"},
                       headers={"Accept": "application/json"}, timeout=30)
-        items = r.json().get("value", [])
+        return portal.json_of(r).get("value", [])
+    try:
+        items = portal.counted(asked, read, keep=True)
         items = [it for it in items if it.get("isAuthorised")] or items
         if items:
             latest_start = (items[0].get("start") or "")[:10]
@@ -1055,15 +1069,21 @@ def _au_verify_in_force(d: DiscoveredDoc) -> bool:
     tid = _au_title_id(d.source_url)
     if not tid:
         return False
+    from . import portal
+    api = "https://api.prod.legislation.gov.au/v1/titles"
+    asked = f"{api}#{tid}"
     if tid in _au_inforce_cache:
+        portal.still_missing(asked)
         return _au_inforce_cache[tid]
     ok = False
-    try:
+
+    def read():
         import httpx
-        r = httpx.get("https://api.prod.legislation.gov.au/v1/titles",
-                      params={"$filter": f"id eq '{tid}'"},
+        r = httpx.get(api, params={"$filter": f"id eq '{tid}'"},
                       headers={"Accept": "application/json"}, timeout=15)
-        items = r.json().get("value", [])
+        return portal.json_of(r).get("value", [])
+    try:
+        items = portal.counted(asked, read, keep=True)
         if items:
             it = items[0]
             ok = (it.get("isInForce") is not False
@@ -1284,16 +1304,25 @@ def _load_my_catalogue(client, src: dict, log) -> list[tuple[str, str, str]]:
     Cached per catalogue_url so several MY sources (the consolidated principal-acts catalogue
     AND the amendment-acts catalogue) coexist without overwriting each other's records."""
     url = src.get("catalogue_url", _MY_PORTAL + "json-updated-2024.php")
+    from . import portal
     cached = _my_catalogue_cache.get(url)
     if cached is not None:
+        portal.still_missing(url)
         return cached
     out: list[tuple[str, str, str, str]] = []
     referer = src.get("referer", _MY_PORTAL + "principal.php?type=updated&lang=BI")
-    try:
+
+    def read():
         # The portal now AES-GCM-wraps this response (key published in its own page); the
         # helper handles both the encrypted and the legacy plain form.
         from .portal_crypto import fetch_catalogue
-        records = fetch_catalogue(client, url, referer, length=3000, log=log)
+        got = fetch_catalogue(client, url, referer, length=3000, log=log)
+        if not got:                 # no key for the wrapped form, or a shape we do not know
+            raise portal.Unanswered("no records")
+        return got
+    try:
+        # This ONE request is the whole list of Acts, and its result is kept for the process.
+        records = portal.counted(url, read, whole_list=True, keep=True)
     except Exception as e:  # noqa: BLE001
         log(f"[discover] MY catalogue fetch failed ({type(e).__name__})")
         records = []
@@ -1805,6 +1834,7 @@ def discover_live(economy: Economy, pillar: int | None = None,
             for src in api_sources:
                 lane_id = next((k for k in adds if sources[int(k.split(":", 1)[0])] is src),
                                PI.BASE_LANE)
+                portal.ledger().in_main_lane = lane_id == PI.BASE_LANE
                 log(f"[discovery] portal lane: {src.get('name', '?')} "
                     f"(adapter {src.get('adapter')})")
                 searcher = (_ADAPTERS.get(src.get("adapter"))
@@ -1935,6 +1965,8 @@ def discover_live(economy: Economy, pillar: int | None = None,
                     for d in PI.floor_rescue(pool, ind_order):
                         if d.source_url not in by_url:
                             _admit(d)
+
+            portal.ledger().in_main_lane = False
 
     _run_websearch_lanes()
 

@@ -346,6 +346,10 @@ class RunReach(BaseModel):
     documents_unreadable: int = 0            # dead link, closed by robots.txt, or no law text in it
     listing_requests: int = 0
     listing_unanswered: int = 0
+    search_laws_asked: int = 0               # laws whose text the search itself asks for
+    search_laws_lost: int = 0
+    # Hosts that left a gap in the search big enough to doubt the list of laws, and how big.
+    search_gaps: dict[str, str] = Field(default_factory=dict)
     hosts: list[str] = Field(default_factory=list)      # the hosts that refused or were down
 
 

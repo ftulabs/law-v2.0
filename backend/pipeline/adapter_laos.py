@@ -306,6 +306,8 @@ def search_la_gazette(client, src: dict, query: str, economy: Economy, indicator
         resp = portal.portal_get(client, url, log, memo=True)
         if resp is None:
             log(f"[la_gazette] pagination stopped at page {page}: no response")
+            for later in range(page + 1, _MAX_PAGES + 1):     # not asked, and not read either
+                portal.count(_LIST_URL.format(page=later), True)
             break
         try:
             rows = _rows(resp.text, url)

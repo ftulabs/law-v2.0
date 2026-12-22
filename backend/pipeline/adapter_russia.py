@@ -414,7 +414,9 @@ def _seed_body(client, url: str, log: Log) -> bool:
     """
     from .fetch import seed_cache                                   # noqa: PLC0415
     resp = portal.portal_get(client, url, log)
-    if resp is None or not resp.content:
+    got = resp is not None and bool(resp.content)
+    portal.law_asked(url, lost=not got)            # not returned below, so nobody else counts it
+    if not got:
         return False
     text = normalise_superscripts(resp.content.decode(ENCODING, "replace"))
     seed_cache(url, text.encode("utf-8"), "text/html; charset=utf-8", log=lambda _m: None)
