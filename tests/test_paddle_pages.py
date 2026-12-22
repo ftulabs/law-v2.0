@@ -61,3 +61,12 @@ def test_ocr_text_of_a_mixed_pdf_stays_on_its_own_page(monkeypatch):
     pages = ocr.PAGE_MARK_RE.split(text)
     assert [x.strip() for x in pages[2::2]] == ["first layer", "two\n\nstill two", "a third", "four"]
     assert metrics.used
+
+
+def test_a_slanted_watermark_is_not_read_as_text():
+    from backend.pipeline import ocr
+    chars = [dict(text=t, matrix=m) for t, m in (
+        ("a", (12, 0, 0, 12, 0, 0)), ("I", (.71, .71, -.71, .71, 0, 0)), ("b", (0, 9, -9, 0, 0, 0)),
+        ("c", (12, 0, 2.5, 12, 0, 0)))]                    # upright, watermark, sideways table, italic
+    ocr._drop_watermark(chars)
+    assert "".join(c["text"] for c in chars) == "abc"

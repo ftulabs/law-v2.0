@@ -262,6 +262,16 @@ def _strip_running_chrome(pages: list[str]) -> list[str]:
     return ["\n".join(l for l in pg.split("\n") if _norm(l) not in chrome) for pg in pages]
 
 
+def _drop_watermark(chars: list[dict]) -> None:
+    """Remove slanted letters, in place. No law is printed on a slant (a table on its side is at a
+    right angle); India Code stamps "India Code" across every page of its rules, and reading by
+    position dropped its letters one by one between the lines: "retained or d backed up"."""
+    def slanted(c):
+        a, b = map(abs, (c.get("matrix") or (1, 0))[:2])
+        return min(a, b) > 0.2 * max(a, b)              # 11 degrees or more off the axes
+    chars[:] = [c for c in chars if not slanted(c)]
+
+
 def _pdf_page_texts(path: str, pages: list[int] | None = None) -> dict[int, str]:
     """{1-indexed page: text-layer text} for the requested pages (all pages when None).
 
@@ -277,6 +287,7 @@ def _pdf_page_texts(path: str, pages: list[int] | None = None) -> dict[int, str]
             for idx, pg in enumerate(pdf.pages, start=1):
                 if want is not None and idx not in want:
                     continue
+                _drop_watermark(pg.chars)
                 thai_text.anchor_marks(pg.chars)
                 try:
                     # x_tolerance=2 infers spaces from glyph gaps — without it legal PDFs come
@@ -358,7 +369,8 @@ EXTRACT_FORMAT_VERSION = "v6"
 # Thai has its own number, so that a repair of Thai text does not make ten other economies read
 # every document again. v7 (2026-12-23): `thai_text` (the vowel am, private code points, marks on
 # their own letter, the Royal Gazette's page heading).
-_FORMAT_BY_ECONOMY = {"TH": "v7"}
+# India v7: `_drop_watermark`; other economies' files carry no slanted text in the texts checked.
+_FORMAT_BY_ECONOMY = {"TH": "v7", "IN": "v7"}
 
 
 def _extract_cache_path(key: str, provider_name: str, economy: str = "") -> Path:

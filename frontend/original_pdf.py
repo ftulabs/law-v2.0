@@ -40,7 +40,7 @@ else:                                           # run as the worker script
 from backend.pipeline.thai_text import gazette_heading          # noqa: E402
 
 VERSION = 1                    # raise when drawing changes: pictures kept on disk are ignored
-LOCATE_VERSION = 5             # the same for locating: answers about a quote are worked out again
+LOCATE_VERSION = 6             # the same for locating: answers about a quote are worked out again
 VIEW_WIDTH = 1100              # pixels: readable at twice the pane's text size, ~100-200 KB
 OCR_DPI = 300                  # the resolution the pipeline's own reader uses
 SEED = 16                      # letters that must agree before the quote is taken up again
@@ -71,6 +71,18 @@ def _letters(text: str) -> tuple[str, list[int]]:
     place ("หนา ๗ ้ ่" for หน้า ๗); the letters are in order all the same."""
     kept, idx = ql.normalise(text)
     at = [k for k, c in enumerate(kept) if unicodedata.category(c)[0] != "M"]
+    return "".join(kept[k] for k in at), [idx[k] for k in at]
+
+
+_NOTE_REF = re.compile(r"\d{1,2}(?=\s?(?:\[|\*\s?\*))")
+
+
+def _no_refs(text: str) -> tuple[str, list[int]]:
+    """`ql.normalise` without the numbers that point to editor's notes ("2[or a child]"). India's
+    section pages count the notes per section, its PDFs per page; the law's words are the same."""
+    drop = {i for m in _NOTE_REF.finditer(text) for i in range(*m.span())}
+    kept, idx = ql.normalise(text)
+    at = [k for k, i in enumerate(idx) if i not in drop]
     return "".join(kept[k] for k in at), [idx[k] for k in at]
 
 
@@ -207,7 +219,13 @@ def locate_pages(quote: str, n: int, text: Callable[[int], str], hint: int | Non
     letters in the same order with the same marks are the same words; a file that lost or changed
     a mark is said to differ, but the place is then still the right one."""
     got = _locate(quote, n, text, hint)
-    if got["status"] in ("exact", "normalised") or got["left_out"] or not _HAS_MARKS.search(quote or ""):
+    if got["status"] in ("exact", "normalised") or got["left_out"]:
+        return got
+    if _NOTE_REF.search(quote or ""):
+        no_refs = _locate(quote, n, text, hint, _no_refs)
+        if no_refs["pieces"]:
+            return no_refs
+    if not _HAS_MARKS.search(quote or ""):
         return got
     by_letters = _locate(quote, n, text, hint, _letters)
     if by_letters["status"] != "normalised" or by_letters["left_out"]:

@@ -490,3 +490,11 @@ def test_an_editors_note_under_the_page_is_not_a_missing_line():
     # the same words in the middle of a page are not an editor's note under it
     pages[0] = pages[0].replace("\n16", "\nand keep each record for five years after the transaction ends\n")
     assert original_pdf._law_lines("1. Subs. by Act 2 of 2013, s. 9, for section 12.\n", 0, 2, pages.__getitem__)
+
+
+def test_note_numbers_that_differ_are_not_other_words():
+    page = ["8. Authentication. (a) obtain the consent of an individual, 2[or in the case of a child, of "
+            "the parent] before collecting his identity information 3*** for authentication"]
+    quote = page[0].replace("2[", "1[").replace("3***", "2***")
+    got = original_pdf.locate_pages(quote, 1, page.__getitem__)
+    assert got["status"] == "normalised" and got["left_out"] == []
