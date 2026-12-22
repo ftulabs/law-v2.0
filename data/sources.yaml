@@ -1138,6 +1138,17 @@ sources:
     #   position 0.10 + issuer 5/0.01 (shipped) 14/16/18 | 20/21/22.
     # The agreement bonus is OFF (0): it lifted multi-term central-bank circulars over the
     # panel's own POJK/PBI answers at budget 40.
+    # THAT SWEEP CHOSE AND SCORED ON THE SAME PAIRS. Checked out of sample 2026-12-22
+    # (`tools/check_id_rerank.py`, no network): constants chosen without the held-out part,
+    # scored on it, against all-zero constants. Pairs found, of 53:
+    #   held out            budget 22 (shipped)   budget 40
+    #   one indicator       34 vs 24              37 vs 36
+    #   one law             32 vs 24              35 vs 36
+    #   P7 (chosen on P6)   13 vs 15              22 vs 22
+    #   P6 (chosen on P7)   14 vs  9              14 vs 14
+    # So the re-rank is worth having at the shipped budget and is worth NOTHING from 40 up, and
+    # constants chosen on pillar 6 alone did not carry over to pillar 7. Quote those figures, not
+    # the sweep's. The exact values are not critical: the folds chose several different ones.
     ranking:
       position_bonus: 0.10
       position_span: 10
