@@ -190,6 +190,46 @@ def install(meter: Meter) -> None:
     portal.portal_get = portal_get
     scrapling_fetch.fetch = fetch
     adapter_india._get = india_get
+
+    # India Code's file lookup (two API calls per Rule/Regulation kept) goes through the raw
+    # client, so it bypassed both the count and the cache until 2026-12-22.
+    from backend.pipeline import adapter_regulator_listing
+    real_pdf = adapter_regulator_listing._bitstream_pdf
+
+    def bitstream_pdf(client, item):
+        meter.logical += 2
+        meter.logical_by_host["indiacode.gov.in"] += 2
+        key = ("india_pdf", item.get("uuid") or item.get("id") or item.get("handle"))
+        hit, val = meter.lookup(key)
+        if hit:
+            return val
+        meter.network["indiacode.gov.in"] += 2
+        val = real_pdf(client, item)
+        if val:
+            meter.store(key, val)
+        return val
+
+    adapter_regulator_listing._bitstream_pdf = bitstream_pdf
+
+    # Thailand POSTs its searches on the raw client (its article fetches have their own disk
+    # cache and are not counted here).
+    from backend.pipeline import adapter_thailand
+    real_th = adapter_thailand._search
+
+    def th_search(client, api_base, headers, term, search_type, log):
+        meter.logical += 1
+        meter.logical_by_host[meter.host(api_base)] += 1
+        key = ("th_search", term, search_type)
+        hit, val = meter.lookup(key)
+        if hit:
+            return val
+        meter.network[meter.host(api_base)] += 1
+        val = real_th(client, api_base, headers, term, search_type, log)
+        if val is not None:
+            meter.store(key, val)
+        return val
+
+    adapter_thailand._search = th_search
     # Russia ranks every candidate row with `_relevance` and fetches only the top of the list,
     # so the adapter never RETURNS its pre-cut candidates; record them as they are ranked.
     real_rel = adapter_russia._relevance
@@ -298,7 +338,12 @@ def run_one(economy: str, pillar: int, switch: bool, budget: int | None, lanes: 
     from backend.pipeline import discovery, portal
     real_load = discovery.load_sources
     settings.discovery_per_indicator = switch
-    settings.discovery_max_docs = budget if budget else DEFAULT_MAX_DOCS
+    # Russia's and Thailand's statute adapters read the setting itself (they fetch bodies up to
+    # it), so for them an explicit budget sets it. Everywhere else it stays at the shipped
+    # value: it is the BASE share an explicit total is divided by
+    # (`per_indicator.split_budget`), so overriding it would measure a split nobody deploys.
+    settings.discovery_max_docs = (
+        budget if budget and lanes & {"ru_ips", "th_law_api"} else DEFAULT_MAX_DOCS)
     discovery.load_sources = lambda: [s for s in real_load() if s.get("adapter") in lanes]
     wrapped = {}
 
