@@ -23,6 +23,26 @@ pipeline order, and checks them top-down from the output end:
   fetch_failed      the law is catalogued, its body never arrived
   not_catalogued    no catalogue law matches it — a discovery failure
 
+The key holds two KINDS of item (`gold_items.finding_kind`), scored in the one table:
+
+  measure   the cited law imposes the measure → the stages above. A row of ours that cites the
+            law as evidence of ABSENCE is never a hit for it. An item we graded under its own
+            indicator and set aside is `graded_away` even when the same article was accepted
+            under another indicator: the grader saw it and refused it, it was not misfiled.
+  absence   the law is cited to show the measure is NOT there → what our output must do is
+            state the absence, so it has its own stages:
+    absence_hit                    we state it, citing the same law (+ article)
+    absence_stated_other_evidence  we state it, citing other provisions
+    absence_stated_bare            we state it with a "No provision found" row and no citation
+    absence_missed                 we do not state it: we filed a measure there, could not grade
+                                   it, or have no row at all (`evidence` says which)
+            Until 2026-12-22 these were scored as measures, so filing the cited article under
+            the indicator — the wrong answer — counted as a hit.
+
+Counter-check, printed under the table: how often our output states an absence for an (economy,
+indicator) where the key records only measures. Without it a run that always said "absent" would
+score every absence item.
+
 When the corpus store holds nothing for an economy, every item the output side cannot place is
 `unknown_no_corpus` — never guessed. Its `run_side` column still records the one fact the run
 trace does hold: whether the cited law is among the documents that run fetched
@@ -86,6 +106,7 @@ from backend.eval.gold_items import (GoldItem, GoldSourceUnavailable,  # noqa: E
                                      load_gold_items, norm_indicator)
 from backend.eval import law_identity as li                             # noqa: E402
 from backend.eval.harness import label_section_key, section_key        # noqa: E402
+from backend.schemas import is_absence_note                            # noqa: E402
 from tools.provision_scorecard import _same_provision                  # noqa: E402
 
 STAGES = ("not_catalogued", "fetch_failed", "not_split", "not_shortlisted",
@@ -96,7 +117,9 @@ UNRANKED = "unknown_no_shortlist"
 #: catalogued, but the store holds no version row for any matching law — a build that has not
 #: reached it yet. Not a fetch failure: nothing was attempted, so nothing failed.
 UNFETCHED = "unknown_not_fetched"
-ALL_STAGES = STAGES + (UNRANKED, UNFETCHED, UNKNOWN)
+ABSENCE_STAGES = ("absence_hit", "absence_stated_other_evidence", "absence_stated_bare",
+                  "absence_missed")
+ALL_STAGES = STAGES + ABSENCE_STAGES + (UNRANKED, UNFETCHED, UNKNOWN)
 NINE = ("SG", "AU", "MY", "CN", "IN", "MN", "TH", "RU", "ID")
 
 # ─────────────────────────── identity keys ───────────────────────────
@@ -149,7 +172,7 @@ def gold_key(it: GoldItem) -> dict:
     # A law-scoped URL whose last segment is the portal's own title for the law is one more
     # name for it (only names: its numbers are not read).
     slugs = [s for s in (li.url_slug_name(u) for u in it.urls) if s]
-    return {"indicator": it.indicator_id, "level": it.level,
+    return {"indicator": it.indicator_id, "level": it.level, "kind": it.kind,
             "names": li.name_keys(names + slugs),
             "nums": _own_numbers([n for n in it.law_numbers if n], names),
             "plain": _plain_numbers(it.law_numbers),
@@ -252,18 +275,21 @@ def _econ_of(path: str) -> str:
 
 
 def rows_from_csv(path: str) -> list[dict]:
-    """Exported (accepted) rows. 'No evidence' placeholders are not citations."""
+    """Exported rows, each with what it states (`finding`): "measure", "absence" (a citation
+    showing there is none), "bare_absence" ("No provision found": a statement, no citation)."""
     out = []
     with open(path, encoding="utf-8-sig", newline="") as f:
         for r in csv.DictReader(f):
             law = (r.get("Law Name") or "").strip()
-            if not law or "no evidence" in law.lower():
+            if not law or law == "Not assessed" or "no evidence" in law.lower():
                 continue
+            finding = ("bare_absence" if law == "No provision found" else
+                       "absence" if is_absence_note(r.get("Notes")) else "measure")
             out.append(_row(r.get("Indicator ID") or "", law, r.get("Law Number / Ref") or "",
                             r.get("Article / Section") or r.get("Article/Section") or "",
                             r.get("Source URL") or "", econ=_econ_of(path),
                             confidence=r.get("Confidence") or "",
-                            status="exported"))
+                            finding=finding, status="exported"))
     return out
 
 
@@ -483,23 +509,57 @@ def _covers(k: dict, sec: str | None) -> bool:
     return k["level"] == "law" or _same_provision(sec, k["section"])
 
 
+def _states(r: dict) -> str:
+    return r.get("finding") or "measure"
+
+
+def classify_absence(k: dict, accepted: list[dict]):
+    """The same four values as `classify_output`, for an item that records an ABSENCE."""
+    here = [r for r in accepted if r["indicator"] == k["indicator"]]
+    cited = [r for r in here if _states(r) == "absence"]
+    right = [r for r in cited if _covers(k, r["section"]) and same_law(k, r)]
+    if right:
+        r = right[0]
+        return "absence_hit", "absence_hit", f"via {same_law(k, r)}; conf {r.get('confidence')}", r
+    if cited:
+        n_law = sum(1 for r in cited if same_law(k, r))
+        ev = f"{len(cited)} absence row(s), " + (f"{n_law} from this law at other articles"
+                                                 if n_law else "none from this law")
+        return "absence_stated_other_evidence", "absence_stated_other_evidence", ev, cited[0]
+    bare = [r for r in here if _states(r) == "bare_absence"]
+    if bare:
+        return ("absence_stated_bare", "absence_stated_bare",
+                "a 'No provision found' row, without a citation", bare[0])
+    if here:
+        this = [r for r in here if _covers(k, r["section"]) and same_law(k, r)]
+        return ("absence_missed", "absence_missed", f"{len(here)} measure row(s) filed under it"
+                + ("; one is this very provision" if this else ""), (this or here)[0])
+    return "absence_missed", "absence_missed", "no row for this indicator", None
+
+
 def classify_output(k: dict, accepted: list[dict], quarantined: list[dict]):
     """(output_stage, decided_stage | None, evidence, matched row) from the run's own files."""
-    same = [r for r in accepted if _covers(k, r["section"]) and same_law(k, r)]
+    if k.get("kind") == "absence":
+        return classify_absence(k, accepted)
+    cites = [r for r in accepted if _covers(k, r["section"]) and same_law(k, r)]
+    same = [r for r in cites if _states(r) == "measure"]
     right = [r for r in same if r["indicator"] == k["indicator"]]
     if right:
         r = right[0]
         return "hit", "hit", f"via {same_law(k, r)}; conf {r.get('confidence')}", r
-    if same:
-        r = same[0]
-        others = sorted({x["indicator"] for x in same})
-        return "wrong_indicator", "wrong_indicator", f"filed as {','.join(others)}", r
+    others = sorted({x["indicator"] for x in same})
+    also = f"; also accepted under {','.join(others)}" if others else ""
     q = [r for r in quarantined if r["indicator"] == k["indicator"]
          and _covers(k, r["section"]) and same_law(k, r)]
     if q:
         r = q[0]
         return "missing", "graded_away", (f"quarantined in the run (conf {r.get('confidence')}, "
-                                          f"shortlist rank {r.get('rank')})"), r
+                                          f"shortlist rank {r.get('rank')}){also}"), r
+    denied = [r for r in cites if _states(r) == "absence" and r["indicator"] == k["indicator"]]
+    if denied:
+        return "missing", "graded_away", f"cited as evidence of ABSENCE{also}", denied[0]
+    if same:
+        return "wrong_indicator", "wrong_indicator", f"filed as {','.join(others)}", same[0]
     return "missing", None, "", None
 
 
@@ -567,6 +627,33 @@ def corpus_reach(k: dict, view: CorpusView, gold_names=()) -> dict:
     return out
 
 
+def load_run_data(runs: dict, economies) -> dict[str, tuple]:
+    """{economy: (exported rows, quarantined rows, documents | None)}"""
+    out = {}
+    for e in economies:
+        csv_p, json_p = runs.get(e, (None, None))
+        quar, docs = load_run_json(json_p) if json_p else ([], None)
+        out[e] = (rows_from_csv(csv_p) if csv_p else [], quar, docs)
+    return out
+
+
+def absence_guard(items: list[GoldItem], run_data: dict[str, tuple]) -> dict:
+    """Do we state an absence where the key does, and only there? Over (economy, indicator)
+    pairs of the economies that have a run: `both` pairs carry measures AND absences in the key,
+    so neither answer is wrong there."""
+    kinds: dict[tuple[str, str], set[str]] = defaultdict(set)
+    for it in items:
+        if run_data.get(it.economy, ([],))[0]:
+            kinds[(it.economy, it.indicator_id)].add(it.kind)
+    said = {(e, r["indicator"]) for e, d in run_data.items() for r in d[0]
+            if _states(r) in ("absence", "bare_absence")}
+    groups = {"measure": [], "absence": [], "both": []}
+    for pair, ks in sorted(kinds.items()):
+        groups["both" if len(ks) == 2 else next(iter(ks))].append(pair)
+    return {g: {"pairs": len(ps), "stated": [p for p in ps if p in said]}
+            for g, ps in groups.items()}
+
+
 def ledger_rows(items: list[GoldItem], runs: dict, corpus: dict[str, CorpusView | None],
                 run_data: dict | None = None) -> list[dict]:
     """One row per gold item. `run_data` = {econ: (accepted, quarantined, docs)} — passed in
@@ -577,15 +664,15 @@ def ledger_rows(items: list[GoldItem], runs: dict, corpus: dict[str, CorpusView 
     for it in items:
         e = it.economy
         if e not in run_data:
-            csv_p, json_p = runs.get(e, (None, None))
-            acc = rows_from_csv(csv_p) if csv_p else []
-            quar, docs = load_run_json(json_p) if json_p else ([], None)
-            run_data[e] = (acc, quar, docs)
+            run_data.update(load_run_data(runs, [e]))
         acc, quar, docs = run_data[e]
         k = gold_key(it)
         has_run = bool(runs.get(e)) or e in given
         out_stage, stage, ev, row = classify_output(k, acc, quar)
-        basis = "output" if stage in ("hit", "wrong_indicator") else ("run_json" if stage else "")
+        if it.kind == "absence" and not has_run:
+            out_stage, stage, ev, row = "missing", UNKNOWN, "no run for this economy", None
+        basis = ("output" if stage in ("hit", "wrong_indicator") + ABSENCE_STAGES
+                 else ("run_json" if stage else ""))
         run_side, law_ids = "", []
         if docs is not None:
             run_side = "law_in_run_docs" if any(same_law(k, d) for d in docs) \
@@ -606,7 +693,7 @@ def ledger_rows(items: list[GoldItem], runs: dict, corpus: dict[str, CorpusView 
             "source": it.source, "split": it.split, "item_id": it.item_id, "economy": e,
             "pillar": it.pillar, "indicator": it.indicator_id, "level": it.level,
             "law": (it.law_names or [""])[0], "article": it.article,
-            "section_key": k["section"] or "", "finding": it.finding,
+            "section_key": k["section"] or "", "finding": it.finding, "kind": it.kind,
             "contested": int(it.contested), "stage": stage,
             "output_stage": out_stage if has_run else "no_run", "basis": basis,
             "evidence": ev, "run_side": run_side,
@@ -651,7 +738,8 @@ def reach_table(rows: list[dict], views: dict[str, CorpusView | None]) -> str:
 # ─────────────────────────── summary ───────────────────────────
 _SHORT = {"not_catalogued": "not_cat", "fetch_failed": "fetch", "not_split": "not_split",
           "not_shortlisted": "not_sl", "graded_away": "graded", "wrong_indicator": "wrong",
-          "hit": "hit", UNRANKED: "unranked", UNFETCHED: "unfetched", UNKNOWN: "unknown"}
+          "hit": "hit", "absence_hit": "abs_hit", "absence_stated_other_evidence": "abs_other",
+          "absence_stated_bare": "abs_bare", "absence_missed": "abs_missed", UNRANKED: "unranked", UNFETCHED: "unfetched", UNKNOWN: "unknown"}
 
 
 def summarise(rows: list[dict]) -> list[dict]:
@@ -681,6 +769,40 @@ def render_markdown(summary: list[dict], cols=ALL_STAGES) -> str:
         bold = s["indicator"] == "ALL"
         lines.append("| " + " | ".join(f"**{c}**" if bold else c for c in cells) + " |")
     return "\n".join(lines)
+
+
+def kind_table(rows: list[dict]) -> str:
+    """The headline: per economy and in total, the two kinds side by side and combined. "lost
+    later" = in the store or the run's documents and lost after discovery; "not discovered" =
+    no document of the run is this law."""
+    head = ["economy", "measure items", "hit", "wrong indicator", "graded away", "lost later",
+            "not discovered", "absence items", "hit", "stated, other evidence",
+            "stated, no citation", "missed", "ALL items", "ALL hit"]
+    lines = ["| " + " | ".join(head) + " |", "|" + "---|" * len(head)]
+    for e in sorted({r["economy"] for r in rows}) + ["ALL"]:
+        rs = [r for r in rows if e in ("ALL", r["economy"])]
+        me = [r for r in rs if r.get("kind") != "absence"]
+        ab = [r for r in rs if r.get("kind") == "absence"]
+        c, a = Counter(r["stage"] for r in me), Counter(r["stage"] for r in ab)
+        rest = [r for r in me if r["stage"] not in ("hit", "wrong_indicator", "graded_away")]
+        nd = sum(1 for r in rest if r["run_side"] == "law_not_in_run_docs")
+        cells = [e, len(me), c["hit"], c["wrong_indicator"], c["graded_away"], len(rest) - nd, nd,
+                 len(ab), a["absence_hit"], a["absence_stated_other_evidence"],
+                 a["absence_stated_bare"], a["absence_missed"] + a[UNKNOWN], len(rs),
+                 c["hit"] + a["absence_hit"]]
+        lines.append("| " + " | ".join(f"**{x}**" if e == "ALL" else str(x) for x in cells) + " |")
+    return "\n".join(lines)
+
+
+def guard_lines(g: dict) -> str:
+    name = lambda ps: ", ".join(f"{e} {i}" for e, i in ps) or "none"  # noqa: E731
+    return "\n".join([
+        f"- key records ONLY measures: absence stated in {len(g['measure']['stated'])} of "
+        f"{g['measure']['pairs']} (each one is an error): {name(g['measure']['stated'])}",
+        f"- key records ONLY absences: absence stated in {len(g['absence']['stated'])} of "
+        f"{g['absence']['pairs']}",
+        f"- key records both: absence stated in {len(g['both']['stated'])} of "
+        f"{g['both']['pairs']}"])
 
 
 # ─────────────────────────── CLI ───────────────────────────
@@ -734,7 +856,8 @@ def main() -> int:
                 add_subset_shortlist(view, e, "rundocs", run_doc_law_ids(view, docs), inds)
         corpus[e] = view
 
-    rows = ledger_rows(items, runs, corpus)
+    run_data = load_run_data(runs, econs)
+    rows = ledger_rows(items, runs, corpus, {e: d for e, d in run_data.items() if e in runs})
     summary = summarise(rows)
 
     ts = time.strftime("%Y%m%d-%H%M%S")
@@ -760,6 +883,10 @@ def main() -> int:
         f"# Stage ledger - source={a.source} splits={splits or '-'} pillars={a.pillars}",
         f"\nGenerated {ts} by `tools/stage_ledger.py`. {len(items)} gold items.\n",
         "Runs used:", *run_lines, "\nCorpus store:", *corpus_lines, "",
+        kind_table(rows), "",
+        "Absence statements against the key, per (economy, indicator):", "",
+        guard_lines(absence_guard(items, run_data)), "",
+        "## Every stage, per indicator", "",
         render_markdown(summary), "",
         "## Reach (corpus side, every item - whatever the run exported)", "",
         reach_table(rows, corpus), "",
@@ -777,7 +904,7 @@ def main() -> int:
     print(md)
     if a.detail:
         for r in rows:
-            if r["stage"] != "hit":
+            if r["stage"] not in ("hit", "absence_hit"):
                 print(f"  {r['economy']} {r['indicator']} {r['stage']:<16} "
                       f"{r['law'][:50]} s.{r['article']}  [{r['evidence']}]")
     print(f"ledger: {csv_path}\nsummary: {md_path}")

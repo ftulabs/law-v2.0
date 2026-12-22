@@ -13,7 +13,9 @@ Panel source
     `kind == "provision"` row, NOT de-duplicated, every law of the row attached to every section
     of the row (the workbook gives no law↔section correspondence). That is deliberate: the
     ledger's output-side numbers must reproduce the scorecard's on the same run, or one of the two
-    is wrong. Provision rows that name no section add one LAW-level item per cited law.
+    is wrong. Rows that name no section add one LAW-level item per cited law — including the
+    rows that only state an absence ("no infrastructure requirement"), which were dropped here
+    until 2026-12-22 although stating them is part of the analysts' work.
     `ground_truth` restricts itself to pillars 6–7; the panel source cannot serve other pillars.
 
 Benchmark source
@@ -59,6 +61,33 @@ def norm_indicator(raw: str) -> str | None:
     return f"P{int(m.group(1))}-I{int(m.group(2))}" if m else None
 
 
+def _is_inverted(indicator_id: str) -> bool:
+    from ..rdtii import get_rubric
+    rb = get_rubric(indicator_id)
+    return bool(rb and rb.inverted)
+
+
+def finding_kind(score: float | None, indicator_id: str, inverted: bool | None = None,
+                 says_absent: bool = False) -> str:
+    """"measure" or "absence": which of the two an answer-key row records.
+
+    THE SCORE DECIDES. RDTII scores 0 where nothing restrictive was found, so on an ordinary
+    indicator a 0 row is an absence whatever law and article it cites. Indicators worded as a
+    LACK ("Lack of a dedicated framework …") are inverted: there 0 means the framework EXISTS
+    (a measure to be found) and 1 means it does not. Any middle score is a measure.
+
+    The wording of the comment is NOT a reliable rule and is only a fallback for a row without a
+    score: read over the pillar 6-7 key, about half of the 0-scored rows never say "no" or
+    "does not" (they describe the permissive rule and leave the conclusion to the score), and a
+    few scored rows do say it, about something else.
+
+    `inverted` — the source's own flag; None asks the scoring rubric."""
+    if score is None:
+        return "absence" if says_absent else "measure"
+    inv = _is_inverted(indicator_id) if inverted is None else inverted
+    return "absence" if score == (1.0 if inv else 0.0) else "measure"
+
+
 @dataclass
 class GoldItem:
     item_id: str
@@ -72,7 +101,10 @@ class GoldItem:
     law_numbers: list[str] = field(default_factory=list)  # official numbers / short refs
     urls: list[str] = field(default_factory=list)         # URLs that identify THIS law
     article: str = ""            # the citation as the source writes it ("21(1)", "199")
-    finding: str = ""            # benchmark: restriction | no_restriction; panel: ""
+    finding: str = ""            # the source's own word (benchmark: restriction | no_restriction)
+    # What the analysts RECORDED, whichever source it came from: "measure" — this law imposes it;
+    # "absence" — this law is cited to show it is not there. See `finding_kind`.
+    kind: str = "measure"
     gold_score: float | None = None
     # The panel justification records an absence ("does not mandate …") while still citing
     # articles — see provision_scorecard.key_provisions. Benchmark: finding == no_restriction.
@@ -86,8 +118,10 @@ def _panel_items(economies: set[str] | None, pillars: set[int] | None) -> list[G
 
     out: list[GoldItem] = []
     for n, r in enumerate(load_labels()):
-        if r.kind != "provision":
-            continue
+        says_absent = r.kind == "absence"
+        kind = finding_kind(r.raw_score, r.indicator_id, says_absent=says_absent)
+        if says_absent and kind != "absence":
+            continue             # negative wording under a scored measure, and no article: no target
         if economies and r.economy not in economies:
             continue
         if pillars and r.pillar not in pillars:
@@ -96,7 +130,7 @@ def _panel_items(economies: set[str] | None, pillars: set[int] | None) -> list[G
         common = dict(source="panel", split="panel", economy=r.economy, pillar=r.pillar,
                       indicator_id=r.indicator_id, law_names=list(r.laws),
                       urls=list(r.portal_urls + r.other_urls), gold_score=r.raw_score,
-                      contested=contested)
+                      contested=contested, kind=kind)
         secs = [s for s in r.sections if label_section_key(s)]
         if secs:
             for j, sec in enumerate(secs):
@@ -195,11 +229,14 @@ def _benchmark_items(splits: set[str] | None, economies: set[str] | None,
         except ValueError:
             score = None
         finding = (r.get("finding") or "").strip()
+        inv = (r.get("inverted") or "").strip().lower()
+        kind = finding_kind(score, ind, {"true": True, "false": False}.get(inv),
+                            says_absent=finding == "no_restriction" and not _is_inverted(ind))
         out.append(GoldItem(
             item_id=r.get("item_id") or "", source="benchmark", split=r.get("split") or "",
             economy=econ, pillar=pillar, indicator_id=ind, level=level, law_names=names,
             law_numbers=nums, urls=urls, article=article if level == "article" else "",
-            finding=finding, gold_score=score, contested=(finding == "no_restriction")))
+            finding=finding, gold_score=score, contested=(finding == "no_restriction"), kind=kind))
     # The same law is cited in many cells, and only some of them carry a law-scoped URL or a
     # number. Identity is a property of the LAW, not of the cell, so pool it per (economy,
     # cited name): otherwise one citation of an Act matches by URL and its sibling — same Act,

@@ -349,3 +349,105 @@ def test_panel_items_mirror_the_scorecard_key():
         items = [i for i in load_gold_items("panel", economies=[econ]) if i.level == "article"]
         assert [(k["indicator"], k["section"]) for k in keys] == \
                [(i.indicator_id, sl.gold_key(i)["section"]) for i in items]
+
+
+# ─────────────────────────── absence items ───────────────────────────
+def _abs(**kw):
+    return _item(ind="P6-I1", kind="absence", **kw)
+
+
+def test_an_absence_item_is_met_only_by_an_absence_statement():
+    k = sl.gold_key(_abs())
+    cite = _row(ind="6.1", finding="absence")
+    assert sl.classify_output(k, [cite], [])[1] == "absence_hit"
+    other = _row(ind="6.1", finding="absence", section="Section 9")
+    out = sl.classify_output(k, [other], [])
+    assert out[1] == "absence_stated_other_evidence" and "1 from this law" in out[2]
+    bare = _row(ind="6.1", law="No provision found", section="N/A", finding="bare_absence")
+    assert sl.classify_output(k, [bare], [])[1] == "absence_stated_bare"
+    # the cited article filed AS the measure is the wrong answer, not a hit
+    out = sl.classify_output(k, [_row(ind="6.1")], [])
+    assert out[1] == "absence_missed" and "this very provision" in out[2]
+    assert sl.classify_output(k, [_row(ind="6.4")], [])[1] == "absence_missed"
+
+
+def test_an_absence_row_never_hits_a_measure_item():
+    k = sl.gold_key(_item())
+    out = sl.classify_output(k, [_row(finding="absence")], [])
+    assert out[1] == "graded_away" and "ABSENCE" in out[2]
+    # nor does citing the law elsewhere as an absence make it "filed under the wrong indicator"
+    assert sl.classify_output(k, [_row(ind="7.1", finding="absence")], [])[1] is None
+
+
+def test_quarantined_under_its_own_indicator_beats_accepted_under_another():
+    k = sl.gold_key(_item())
+    q = _row(status="quarantined", rank=3, confidence=0.45)
+    out = sl.classify_output(k, [_row(ind="7.1")], [q])
+    assert out[1] == "graded_away" and "P7-I1" in out[2]
+
+
+def test_csv_rows_say_what_they_state(tmp_path):
+    p = tmp_path / "SG_P67_20260101-000000.csv"
+    cols = ["Indicator ID", "Law Name", "Article / Section", "Notes"]
+    with open(p, "w", encoding="utf-8-sig", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(cols)
+        w.writerows([["6.4", "Data Shield Act 2001", "Section 26", ""],
+                     ["6.1", "Data Shield Act 2001", "Section 26", "ABSENCE FINDING: cited to"],
+                     ["6.2", "No provision found", "N/A", ""],
+                     ["6.3", "Not assessed", "N/A", "Grading incomplete"]])
+    assert [(r["indicator"], r["finding"]) for r in sl.rows_from_csv(str(p))] == \
+        [("P6-I4", "measure"), ("P6-I1", "absence"), ("P6-I2", "bare_absence")]
+
+
+def test_kind_table_and_guard():
+    items = [_item(item_id="a"), _abs(item_id="b"), _item(item_id="c", ind="P7-I1", level="law")]
+    data = {"XX": ([_row(), _row(ind="6.1", finding="absence"),
+                    _row(ind="7.1", law="No provision found", finding="bare_absence")], [], [])}
+    rows = sl.ledger_rows(items, runs={}, corpus={"XX": None}, run_data=data)
+    assert [r["stage"] for r in rows] == ["hit", "absence_hit", "wrong_indicator"]
+    assert "| **ALL** | **2** | **1** |" in sl.kind_table(rows)
+    assert sl.kind_table(rows).endswith("| **3** | **2** |")
+    g = sl.absence_guard(items, data)
+    assert g["measure"]["stated"] == [("XX", "P7-I1")] and g["absence"]["pairs"] == 1
+    # no run: an absence we never had the chance to state is unknown, not missed
+    rows = sl.ledger_rows([_abs()], runs={}, corpus={"XX": None})
+    assert rows[0]["stage"] == sl.UNKNOWN
+
+
+def test_the_score_decides_the_kind_and_inverted_indicators_flip():
+    from backend.eval.gold_items import finding_kind
+    assert finding_kind(0.0, "P6-I1") == "absence" and finding_kind(0.5, "P6-I1") == "measure"
+    assert finding_kind(0.0, "P7-I2") == "measure" and finding_kind(1.0, "P7-I2") == "absence"
+    assert finding_kind(1.0, "P99-I1", inverted=True) == "absence"       # the source's own flag
+    # wording never overrules a score, and stands in only when there is none
+    assert finding_kind(1.0, "P6-I1", says_absent=True) == "measure"
+    assert finding_kind(None, "P6-I1", says_absent=True) == "absence"
+
+
+def test_benchmark_rows_get_their_kind(tmp_path):
+    cols = ["item_id", "split", "iso3", "pillar", "indicator_id", "finding", "gold_score",
+            "inverted", "law_name", "article"]
+    base = dict(split="dev", iso3="SGP", pillar="6", indicator_id="6.1", inverted="False",
+                law_name="Data Shield Act 2001", article="26")
+    with open(tmp_path / "items.csv", "w", encoding="utf-8", newline="") as f:
+        w = csv.DictWriter(f, cols)
+        w.writeheader()
+        w.writerows([dict(base, item_id="1", finding="no_restriction", gold_score="0.0"),
+                     dict(base, item_id="2", finding="restriction", gold_score="0.5"),
+                     dict(base, item_id="3", finding="no_restriction", gold_score="0.0",
+                          pillar="7", indicator_id="7.2", inverted="True")])
+    got = load_gold_items("benchmark", directory=tmp_path)
+    assert [i.kind for i in got] == ["absence", "measure", "measure"]
+
+
+def test_panel_absence_statements_are_items(monkeypatch):
+    from backend.eval import ground_truth as gt
+    row = lambda **kw: gt.LabelRow(economy="SG", pillar=6, coverage="Horizontal",  # noqa: E731
+                                   laws=["Data Shield Act 2001"], **kw)
+    monkeypatch.setattr(gt, "load_labels", lambda: [
+        row(indicator_id="P6-I3", raw_score=0.0, kind="absence", impact="There is no such duty."),
+        row(indicator_id="P6-I4", raw_score=1.0, kind="provision", sections=["26"])])
+    got = load_gold_items("panel")
+    assert [(i.indicator_id, i.kind, i.level) for i in got] == \
+        [("P6-I3", "absence", "law"), ("P6-I4", "measure", "article")]

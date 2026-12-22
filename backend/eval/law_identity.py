@@ -14,6 +14,8 @@ The failure each rule exists for:
   · `norm_name` / `name_key`     — `linkage._norm` replaces every non-`\\w` char with a space,
                                    and Python's `\\w` excludes combining marks, so a Thai title
                                    lost its vowel and tone marks. This keeps them.
+  · `expand_institutions`        — a regulator's own listing abbreviates its committee ("กมช.")
+                                   where the citation writes the committee's full name.
   · `name_variants`              — a cited name written "English (native)" is two names; the
                                    combined string matches neither portal title cleanly and
                                    contains short titles it is not.
@@ -86,6 +88,41 @@ def _is_mark(c: str) -> bool:
 _THAI_SPELLING = (("\u0e40\u0e40", "\u0e41"), ("\u0e4d\u0e32", "\u0e33"))
 
 
+#: Institutions whose name an official listing writes as an abbreviation and a citation in full.
+#: Institutional names only — never a law's name or number: this says that two spellings name one
+#: body, nothing about which instruments exist. Add a row when a listing is seen to use one.
+INSTITUTION_ABBREVIATIONS: dict[str, str] = {
+    # Thailand
+    "กมช": "คณะกรรมการการรักษาความมั่นคงปลอดภัยไซเบอร์แห่งชาติ",
+    "สกมช": "สำนักงานคณะกรรมการการรักษาความมั่นคงปลอดภัยไซเบอร์แห่งชาติ",
+    "กกม": "คณะกรรมการกำกับดูแลด้านความมั่นคงปลอดภัยไซเบอร์",
+    "สคส": "สำนักงานคณะกรรมการคุ้มครองข้อมูลส่วนบุคคล",
+    "กสทช": "คณะกรรมการกิจการกระจายเสียง กิจการโทรทัศน์ และกิจการโทรคมนาคมแห่งชาติ",
+    "ธปท": "ธนาคารแห่งประเทศไทย",
+}
+#: Thai runs words together, so the abbreviation may be glued to the instrument word before it.
+_ABBR_LEAD = ("ประกาศ", "ระเบียบ", "ข้อบังคับ", "คำสั่ง", "มติ", "ของ")
+
+
+def _abbr_regex(table: dict[str, str]) -> re.Pattern:
+    alts = "|".join(re.escape(a) for a in sorted(table, key=len, reverse=True))
+    lead = "|".join(f"(?<={w})" for w in _ABBR_LEAD)
+    # The full stop is part of the abbreviation. Without it the letters must stand alone, or a
+    # word that merely begins with them would be rewritten.
+    return re.compile(rf"(?:(?<![\u0e00-\u0e7f])|{lead})({alts})(?:\.|(?![\u0e00-\u0e7f]))")
+
+
+def expand_institutions(text: str, table: dict[str, str] | None = None) -> str:
+    """`text` with each abbreviated institution written in full. "Full name (ABBR.)" — the way
+    a title introduces its own abbreviation — loses the bracket instead of naming it twice."""
+    table = INSTITUTION_ABBREVIATIONS if table is None else table
+    if not table or not any(a in text for a in table):
+        return text
+    for abbr, full in table.items():
+        text = re.sub(rf"({re.escape(full)})\s*[(（]\s*{re.escape(abbr)}\.?\s*[)）]", r"\1 ", text)
+    return _abbr_regex(table).sub(lambda m: table[m.group(1)], text)
+
+
 def norm_name(text: str) -> str:
     """`linkage._norm`, made safe for combining marks and non-ASCII digits.
 
@@ -96,7 +133,7 @@ def norm_name(text: str) -> str:
     t = unicodedata.normalize("NFC", fold_digits(text))
     for typed, canon in _THAI_SPELLING:
         t = t.replace(typed, canon)
-    t = _BE_YEAR.sub(" ", t).lower()
+    t = _BE_YEAR.sub(" ", expand_institutions(t)).lower()
     t = "".join(c if (c.isalnum() or _is_mark(c) or c.isspace()) else " " for c in t)
     t = re.sub(r"\s+", " ", t)
     for rx, en in _MS_EN:

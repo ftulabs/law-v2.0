@@ -286,3 +286,31 @@ def test_ledger_url_slug_as_name():
     k = sl.gold_key(_item(["Code of Practice for Licensees under the Signals Act"],
                           urls=["https://reg.example/en/code-of-practice-for-the-signals-sector/"]))
     assert sl.same_law(k, sl._ident(["Code of Practice For the Signals Sector"])) == "name"
+
+
+# ─────────────────────────── institutional abbreviations ───────────────────────────
+_BODY = {"กทด": "คณะกรรมการทดสอบแห่งชาติ", "สกทด": "สำนักงานคณะกรรมการทดสอบแห่งชาติ"}
+
+
+def test_expand_institutions():
+    ex = lambda t: li.expand_institutions(t, _BODY)  # noqa: E731
+    full = "ประกาศคณะกรรมการทดสอบแห่งชาติ เรื่อง ทดสอบ"
+    assert ex("ประกาศกทด. เรื่อง ทดสอบ") == full
+    assert li.norm_name(ex("ประกาศ กทด. เรื่อง ทดสอบ")).replace(" ", "") == full.replace(" ", "")
+    # the longer body is not the shorter one with a letter in front
+    assert ex("ประกาศ สกทด. เรื่อง ก").count("สำนักงานคณะกรรมการ") == 1
+    # a title that introduces its own abbreviation names the body once
+    assert ex("คณะกรรมการทดสอบแห่งชาติ (กทด.) เรื่อง ก").count("คณะกรรมการ") == 1
+    # letters inside another word are not an abbreviation
+    assert ex("บทกทดลอง") == "บทกทดลอง" and ex("กทดลอง") == "กทดลอง"
+    assert ex("Testing Act 2007") == "Testing Act 2007"
+
+
+def test_abbreviated_listing_title_matches_the_full_citation(monkeypatch):
+    listing = "ประกาศ กทด. เรื่อง เกณฑ์การเก็บบันทึกข้อมูล พ.ศ. 2560"
+    cited = "ประกาศคณะกรรมการทดสอบแห่งชาติ เรื่อง เกณฑ์การเก็บบันทึกข้อมูล พ.ศ. ๒๕๖๐"
+    assert not _match(listing, cited)
+    monkeypatch.setattr(li, "INSTITUTION_ABBREVIATIONS", _BODY)
+    assert _match(listing, cited)
+    # the same body's notice on another subject is still another instrument
+    assert not _match("ประกาศ กทด. เรื่อง ค่าธรรมเนียม", cited)
