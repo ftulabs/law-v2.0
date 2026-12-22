@@ -182,8 +182,8 @@ Priority order. `[ ]` not started · `[~]` in progress · `[x]` done (move to §
   pfrda.org.in, drive.ncsa.or.th (robots refuse); cert-in.org.in, mca.gov.in (unreachable);
   dot.gov.in (file ids 404); pdpc.or.th, nbtc.go.th, moph.go.th, creditinfocommittee.or.th
   (bot challenge — not attempted). Open: IFSCA's top-10 cut is unstable run to run; RBI's 2025
-  consolidation renamed the directions the gold cites; Thai gazette PDFs have a garbled text
-  layer (title-only screening). **Nothing in the discovery work has been graded end to end —
+  consolidation renamed the directions the gold cites; Thai gazette PDFs had a garbled text
+  layer (title-only screening; repaired 2026-12-23, `thai_text.py`, screening not re-measured). **Nothing in the discovery work has been graded end to end —
   the 93/448 hit baseline is unchanged until a full run on `ml`.**
 - **Roles + review (commits 0b67166, b990fae):** "Check the quote" pane (law text beside the
   result, quote highlighted, exact / approximate / not found) and `quote_verdicts` keyed to
@@ -231,7 +231,7 @@ Priority order. `[ ]` not started · `[~]` in progress · `[x]` done (move to §
   | **six** | **978 → 1,504** | **245 → 236** | **572 → 960** | **161 → 308** | **144 → 134** | **9,774** |
 
   Not run: **SG** SSO throttled us at 18:04, before any model call (an adapter bug re-requested
-  its index; fixed in d9dd852). **TH** stopped at 23:02 for memory (defect below), before any
+  its index; fixed in d9dd852). **TH** stopped at 23:02 for memory (fixed 2026-12-23, below), before any
   model call. **RU** `pravo.gov.ru` timed out; one attempt.
   - **Better:** discovery (not discovered 121 → 100, mostly ID and IN); IN is 7 of the 13 net
     hits; no false absence on the 32 economy×indicator pairs where the key has only measures
@@ -256,30 +256,69 @@ Priority order. `[ ]` not started · `[~]` in progress · `[x]` done (move to §
   anchor an absence: provision asked about 8 → 10 of 86 (alongside: 15 → 19, with 962 → 341
   calls). Ceiling: for 18 of the 69 items whose article we read, our measure rows cite that same
   law. The allocation was chosen on this dev split.
-- **DEFECT, open: one scanned page takes Paddle OCR past 40 GB of memory.** *What:* one A4 page
-  at 300 dpi (2480×3508) took a fresh process with 4 threads from 0.8 GB to 44 GB (measured
-  2026-12-22 on a Bank of Thailand PDF; it was killed there). One page is enough, so
-  neither the document set nor the embeddings are needed to explain the 46.9 GB run. Also `PaddleOCRProvider.ocr_pdf` overwrites its `pages`
-  argument, so a mixed PDF is OCRed whole: Thailand's four need 13 of 49 pages. The page count
-  then mismatches and `_split_pages` puts the whole document's OCR text on the first scanned
-  page. *Consequence:* Thailand cannot run on a 32 GB machine; a 12-page file took ~50 minutes;
-  mixed PDFs should carry duplicated text (read from the code, not checked on an output). *Proposed:* honour `pages`; cap the detector's input side
-  (`text_det_limit_type="max"`) or lower the dpi, with CER re-measured; one OCR document at a
-  time. Prove it with memory watched from ANOTHER process: a watchdog thread inside never runs.
+- **FIXED 2026-12-23 (6f2d114): Paddle OCR's memory on a scanned page.** *Was:* one A4 page at
+  300 dpi took over 40 GB; the detector enlarged it without a limit, and `pages` was ignored, so a
+  mixed PDF was read whole and its text could land on the wrong page. *Now:* the picture's long side
+  is capped at 960, only the asked pages are read, each page's text goes to its own page. The same
+  page (BOT, 3509×2480): over 12.6 GB (killed at the 12 GB limit) → **4.1 GB, 24 s**. A whole
+  Thailand run peaks at **4.8 GB**. CER against the text layer on three Thai pages: 7.7 / 14.7 / 1.5% at 960,
+  15.6 / 20.1 / 30.9% at 1280; the bundled English scan 0.0% at both. Thai OCR stays above
+  the 5% bar on two of those three pages.
 - **DEFECT, open: a search that reached nothing is reported as a finding.** *What:* RU fetched 0
   documents, yet the run wrote nine "No provision found" rows saying the pipeline "searched the
   official portal … found no active provision", all auto-accepted. *Consequence:* a portal
   outage reads as "this country has no such law". *Proposed:* with 0 documents read, write "Not
   assessed" and hold for review (`orchestrator._no_evidence_placeholders`).
-- **Quotes are checked on the ORIGINAL document (2026-12-22, `frontend/original*.py`,
-  `backend/export/source_file.py`).** The check pane opens on the published PDF page or web page
-  with the quote marked; the extracted text is one switch away. Cited originals are copied to
-  `outputs/source_files/` at export (248 MB for the eleven demo runs; the demo runs themselves
-  have no copy yet, so do not clear `data/cache`). September rows: 1,286 have a published page,
-  779 exact / 296 normalised / 205 approximate / 6 not found. MN (55) and most TH (127) rows are
-  stored as text only, so they fall back: the adapters would have to keep the file. OPEN: 104 of
-  152 September AU quotes have lost lines of law (the old repeated-line filter); re-run AU.
-  Scans: at most 6 pages by OCR per quote; Thai/Lao/Cyrillic scans are shown unmarked.
+- **Quotes are checked on the ORIGINAL document (2026-12-22, completed 2026-12-23;
+  `frontend/original*.py`, `backend/export/source_file.py`, `backend/pipeline/originals.py`).** The
+  pane opens on the published PDF page or web page with the quote marked. Every row on show has its
+  file in `outputs/source_files/`. Measured with `tools/quote_coverage.py`
+  on the runs on show (rows that carry a quote):
+
+  | economy | run on show, why | rows | exact | normalised | approx. | leaves out words | not found |
+  |---|---|---|---|---|---|---|---|
+  | AU | 22 Dec: quotes no longer lose lines | 196 | 50 | 142 | 4 | 0 | 0 |
+  | CN | 22 Dec: 7 of 9 panel indicators, as before | 383 | 362 | 13 | 8 | 0 | 0 |
+  | ID | 22 Dec: 5 → 6 of 9 | 130 | 45 | 50 | 32 | 0 | 3 |
+  | IN | 23 Dec: 5 → 8 of 8, watermark removed | 402 | 203 | 81 | 107 | 2 | 9 |
+  | MY | 22 Dec: 7 of 7, as before | 332 | 184 | 127 | 16 | 0 | 5 |
+  | MN | September: newer run reaches fewer | 55 | 55 | 0 | 0 | 0 | 0 |
+  | TH | September: newer run reaches fewer | 142 | 97 | 40 | 5 | 0 | 0 |
+  | RU | September: portal did not answer | 98 | 98 | 0 | 0 | 0 | 0 |
+  | SG | September: not re-run here | 171 | 50 | 120 | 0 | 1 | 0 |
+  | LA | September: not re-run | 74 | 69 | 5 | 0 | 0 | 0 |
+  | TL | September: not re-run | 9 | 8 | 1 | 0 | 0 | 0 |
+  | all | | 1,992 | 1,221 | 579 | 172 | 3 | 17 |
+
+  September's own runs, same tool: 1,464 rows, 873 / 351 / 128 / 106 / 6.
+  - **Mongolia, Thailand, India hand over text.** The published file is now kept and linked to
+    that text by content hash: legalinfo.mn's Word export; law.go.th's page drawn by the browser
+    (`&law_id=` picks the version); India Code's PDF of the whole Act. Linked only when it says
+    at least 80% of what the text says; the extracted text is untouched (10 of 10 Mongolian exports
+    give back the stored text exactly). It works for old runs without re-running them.
+  - **Australia's lost lines: gone in the run of 2026-12-22, no re-run needed.** Rows whose quote
+    leaves out words of the page: 103 of 152 (September) → 0 of 196. The 27 the pane still reported
+    on the new run were its own errors (a heading printed once; the A of "Authorised Version").
+  - **Thai PDFs were misspelt (1c18480).** The gazette's files hold "ก าหนด" for กำหนด and marks slid to
+    the next letter. Against law.go.th's text of the same Act, 70% → 97% of 30-letter pieces agree.
+  - **India Code's watermark dropped its letters into the law:** 52 stored texts, 650 stray
+    letters in one. Slanted text is no longer read. India was re-run on
+    2026-12-23 (402 rows, same 11 of 64 panel items); its approximate rows fell 185 → 107.
+  - **Links to the official page marked the wrong place** when the quote's first or last words
+    occur earlier on the page: 33 of 354 Chinese and 29 of 98 Russian September rows → 0 (checked
+    on stored copies; pravo.gov.ru does not answer from this PC). India's entry pages show no text:
+    the link opens the Act's PDF at the page. cac.gov.cn's menu and footer no longer enter a quote,
+    from the next China run on.
+  - **The store can move:** `SOURCE_STORE_DIR` + `tools/source_store.py` (copy, verify by hash).
+  - Limits: a table read across the row by us and down the cell by the PDF is marked approximately
+    or not found; scans are read at most 6 pages per quote, Thai/Lao/Cyrillic scans shown unmarked.
+- **OPEN finding 2026-12-23: the newer Thailand and Mongolia runs reach fewer panel indicators than
+  September's, so September stays on show for both.** Thailand 6 → 4 of 7 (lost 6.1, credit-bureau
+  Act s.12, and 7.4, PDPA s.41); Mongolia 3 → 2 of 5 (lost 6.3). The grader differs: September
+  deepseek-v4-flash, now Qwen4-35B-A3B on `ml`; so the runs are not comparable and this is not shown to be a
+  regression of the code. *Proposed:* grade the same documents with both before deciding. Files:
+  `outputs/rt_1223b/TH_*`, `outputs/rt_1222/MN_*`. Rule for the demo: a newer run is shown only
+  where it reaches at least as many panel indicators, or where quotes need it (Australia).
 - **Discovery leftovers fixed 2026-12-22 (commits 0134a9a..74b4e90).** Per-lane quotas
   (`DISCOVERY_LANE_QUOTAS`; an `adds_docs` lane fills only its own slots): CN P7 ON 10→11 at
   default, 2→4 at 22, 3→9 at 40 (still 1 vs OFF 3 at budget 10). India slowness was the fetch
