@@ -51,7 +51,7 @@ sys.path.insert(0, str(ROOT))
 
 OPEN_HOUR, CLOSE_HOUR = 18, 7
 MAX_IN_FLIGHT = 16
-EXIT_CONNECTION, EXIT_WINDOW, EXIT_REFUSED = 3, 4, 5
+EXIT_CONNECTION, EXIT_WINDOW, EXIT_REFUSED, EXIT_NOTHING_READ = 3, 4, 5, 6
 PAID_KEYS = ("OPENROUTER_API_KEY", "VLM_OCR_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY",
              "GEMINI_API_KEY", "SERPER_API_KEY")
 
@@ -216,6 +216,12 @@ def cmd_run(a) -> int:
         print(f"[measured] the run used '{result.meta.llm_provider}', not the local grader; "
               f"nothing exported")
         return 1
+    if not result.meta.provisions_extracted:
+        # The pipeline writes "No provision found" for all nine indicators, which reads as an
+        # answer about the economy. Nothing was read, so there is nothing to score.
+        print(f"[measured] {econ.value}: discovery reached no legal text; nothing exported",
+              flush=True)
+        return EXIT_NOTHING_READ
     stem = f"{econ.value}_P67_{datetime.now(timezone.utc).strftime('%Y%m%d-%H%M%S')}"
     export_csv(result.mappings, result.meta.run_id, out, out_stem=stem)
     export_json(result, out, out_stem=stem)
@@ -274,7 +280,8 @@ def run_night(economies, last_start, start_one, probe_=probe, sleep=time.sleep,
                 break
         done[ec] = {0: "done", EXIT_CONNECTION: "halted: connection error",
                     EXIT_WINDOW: "halted: window closed",
-                    EXIT_REFUSED: "stopped: a listing host refused us"}.get(rc, f"failed (exit {rc})")
+                    EXIT_REFUSED: "stopped: a listing host refused us",
+                    EXIT_NOTHING_READ: "not run: discovery reached no legal text"}.get(rc, f"failed (exit {rc})")
         if rc in (EXIT_CONNECTION, EXIT_WINDOW):
             done.update({e: "not started: " + done[ec] for e in economies[n + 1:]})
             break

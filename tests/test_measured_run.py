@@ -113,3 +113,9 @@ def test_only_a_refusal_by_a_listing_host_stops_the_run():
     assert not mr.refused_by("[portal] 403 len=54 (attempt 1/2) https://other.example/x", hosts)
     assert not mr.refused_by("[portal] 404 len=403 (attempt 1/2) https://list.example/x", hosts)
     assert not mr.refused_by("[fetch] ok 403 rows https://list.example/x", hosts)
+
+
+def test_an_economy_with_nothing_read_is_not_done_and_the_night_goes_on():
+    done = mr.run_night(["AA", "BB"], "05:30", {"AA": mr.EXIT_NOTHING_READ, "BB": 0}.get,
+                        allowed=lambda _t: True)
+    assert done["AA"].startswith("not run") and done["BB"] == "done"
