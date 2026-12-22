@@ -167,6 +167,7 @@ Input: (economy, pillar)
 | **CLI** | `main.py`, `backend/cli.py` | Command-line interface |
 | **Frontend** | `frontend/app.py`, `nav.py` | Sign-in and routing; one module per screen (table in §5) |
 | **Results surface** | `frontend/results.py`, `matrix.py` + `components/matrix/` | Coverage matrix: laws × 9 indicators; press a cell for the evidence |
+| **Quote check** | `frontend/sourcecheck.py`, `original.py`, `original_pdf.py`, `original_html.py`; `backend/export/source_file.py` | The quote marked on the ORIGINAL (published PDF page, or a sanitised copy of the stored web page), with the extracted text one switch away. A mark is drawn only where the quote was located in the original itself. Cited originals are kept in `outputs/source_files/` at export |
 | **Run surface** | `frontend/home.py`, `runner.py`, `runview.py` | Set up a run; the worker thread; five stages + counters, not a log |
 | **Engine surface** | `frontend/enginebench.py` | Model and scan reader chosen as cards on "Engines and settings", each stating accuracy, cost and where the text goes |
 

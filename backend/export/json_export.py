@@ -11,7 +11,7 @@ from pathlib import Path
 
 from ..config import settings
 from ..schemas import EvidenceMapping, RunResult
-from . import source_text
+from . import source_file, source_text
 
 
 def build_payload(result: RunResult) -> dict:
@@ -109,6 +109,11 @@ def export_json(result: RunResult, out_dir: Path | None = None, out_stem: str | 
     # read-only with respect to the pipeline: it copies text that extraction already produced.
     try:
         source_text.persist_run(result)
+    except Exception:  # noqa: BLE001
+        pass
+    # And the published file itself, which is what a reviewer checks the quote against.
+    try:
+        source_file.persist_run(result)
     except Exception:  # noqa: BLE001
         pass
     path = Path(out_dir) / f"{out_stem or ('veritrade_' + result.meta.run_id)}.json"

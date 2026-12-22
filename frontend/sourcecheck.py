@@ -6,8 +6,10 @@ halves side by side:
 
     left   the result being judged (law, provision, the quote, its working translation kept
            visibly separate) and the decision: Accept / Reject, an optional reason, Save
-    right  the stored text of the law, scrolled to the quoted passage, which is highlighted in
-           yellow — or, when it is not there, a plain statement that it is not
+    right  the ORIGINAL document (the published PDF page, or the stored web page) with the
+           quoted passage marked in yellow; or, one switch away, the text extracted from it.
+           The pane always names which of the two it is showing, and says plainly when the
+           quote was not located
 
 A SIBLING of the evidence panel, not an extension of it. The evidence panel is write-only
 markdown in a one-third column, sized for a quote and a legal test; a statute is tens of
@@ -18,9 +20,11 @@ decision controls are native Streamlit widgets so they stay keyboard-operable fo
 
 Where the text comes from, and what is said when it is only partial: backend/export/source_text.py.
 How the quote is found, and the three states: frontend/quote_locator.py.
+The original document, by file format: frontend/original.py.
 """
 from __future__ import annotations
 
+import base64
 import html
 from pathlib import Path
 
@@ -30,7 +34,7 @@ import streamlit.components.v1 as components
 from backend.export import source_text
 from backend.storage import verdicts
 
-from . import evidence, matrix, quote_locator, theme
+from . import evidence, matrix, original, original_pdf, quote_locator, theme
 from .findings import ABSENCE_HEADING, is_absence
 
 _DIR = Path(__file__).resolve().parent / "components" / "sourcecheck"
@@ -234,6 +238,17 @@ def _cached_view(mapping_id: str, run_id: str, whole: bool, _m, _meta) -> dict:
     return v
 
 
+# Kept ten minutes, so a file that failed to open on a busy machine is tried again.
+@st.cache_data(show_spinner=False, max_entries=12, ttl=600)
+def _cached_original(mapping_id: str, run_id: str, page: int | None, _m) -> dict:
+    return original.load(_m, page)
+
+
+@st.cache_data(show_spinner=False, max_entries=24)
+def _page_url(path: str, page: int) -> str:
+    return "data:image/webp;base64," + base64.b64encode(original_pdf.page_image(path, page)).decode()
+
+
 # ─────────────────────────── the section ───────────────────────────
 def _esc(s) -> str:
     return html.escape(str(s or ""), quote=True)
@@ -279,13 +294,112 @@ def quote_card_html(m) -> str:
             + evidence.legal_test_html(m.indicator_id) + '</div>')
 
 
+ORIGINAL, EXTRACTED = "Original document", "Extracted text"
+
+
+def _switch(m, run_id: str, orig: dict) -> str:
+    """Which of the two the pane shows. The original whenever there is one."""
+    if orig["kind"] is None:
+        return EXTRACTED
+    # A web page without the quote in it is more likely the wrong part of the site than the law,
+    # so it is offered but not opened first. A PDF page is worth reading even unmarked.
+    first = 0 if orig["kind"] == "pdf" or orig["status"] != "not_found" else 1
+    return st.radio("Show", [ORIGINAL, EXTRACTED], index=first, horizontal=True,
+                    key=f"qc_show_{run_id}_{m.mapping_id}",
+                    help="The original is the file as published. The extracted text is what the "
+                         "system read out of it.")
+
+
+def _text_pane(m, run_id: str, view: dict, whole: bool, whole_key: str, orig: dict) -> None:
+    match = view["match"]
+    notes = list(view["notes"])
+    if orig["kind"] is None:
+        notes.insert(0, {"lead": "", "text": orig["why"]})
+    _pane(
+        mode="text", showing=EXTRACTED,
+        tone=view["tone"], title=view["title"], detail=view["detail"], notes=notes,
+        segments=view["segments"], has_mark=match["start"] is not None,
+        approx=match["status"] == "approximate",
+        cut_before=view["cut_before"], cut_after=view["cut_after"],
+        cut_before_text="Earlier text of the law is not shown here — "
+                        "turn on “Show the whole law” below to read it.",
+        cut_after_text="The rest of the law is not shown here — "
+                       "turn on “Show the whole law” below to read it.",
+        lang=_lang(m), height=520, open_id=f"{m.mapping_id}:{whole}",
+        tokens=_tokens(), key=f"qc_pane_{run_id}", default=None)
+    if view["cut_before"] or view["cut_after"]:
+        st.toggle("Show the whole law", key=whole_key,
+                  help="The pane opens on the part of the law around the quote. "
+                       "Turn this on to load the complete text (slower for long laws).")
+
+
+def _turn(key: str, page: int) -> None:
+    st.session_state[key] = page
+
+
+def _original_pane(m, run_id: str, orig: dict, view: dict) -> None:
+    """The published page, marked. Rectangles come only from `orig`, never from the text view."""
+    common = dict(showing=ORIGINAL, tone=orig["tone"], title=orig["title"], detail=orig["detail"],
+                  notes=[orig["note"]] if orig["note"] else [], lang=_lang(m), tokens=_tokens(),
+                  approx=orig["status"] == "approximate", key=f"qc_orig_{run_id}", default=None)
+    if orig["kind"] == "html":
+        _pane(mode="page", html=orig["html"], has_mark=orig["status"] != "not_found", height=560,
+              open_id=f"{m.mapping_id}:page", **common)
+    else:
+        page_key = f"qc_page_{run_id}_{m.mapping_id}"
+        page = min(max(1, st.session_state.get(page_key, orig["open"])), orig["pages"])
+        try:
+            image = _page_url(orig["path"], page)
+        except Exception as e:  # noqa: BLE001
+            st.warning(f"Page {page} could not be drawn ({type(e).__name__}). "
+                       f"Choose “{EXTRACTED}” above to read the text instead.")
+            return
+        rects = orig["marks"].get(page, [])
+        said = ("with the quoted passage marked" if rects and orig["status"] != "approximate" else
+                "with the closest passage marked" if rects else "with nothing marked")
+        _pane(mode="image", image=image, rects=rects, has_mark=bool(rects), height=620,
+              alt=f"Page {page} of the published PDF, {said}",
+              open_id=f"{m.mapping_id}:p{page}", **common)
+        c = st.columns([1, 1.1, 1], vertical_alignment="center")
+        c[0].button("Previous page", icon=":material/chevron_left:", key=f"{page_key}_prev",
+                    disabled=page <= 1, on_click=_turn, args=(page_key, page - 1), width="stretch")
+        c[1].markdown(f'<p class="vt-small" style="text-align:center;margin:0">Page {page} of '
+                      f'{orig["pages"]}{"" if rects else "<br>Nothing marked here"}</p>',
+                      unsafe_allow_html=True)
+        c[2].button("Next page", icon=":material/chevron_right:", icon_position="right",
+                    key=f"{page_key}_next", disabled=page >= orig["pages"], on_click=_turn,
+                    args=(page_key, page + 1), width="stretch")
+        if orig["marks"] and page not in orig["marks"]:
+            st.button("Back to the page with the quote", key=f"{page_key}_back", on_click=_turn,
+                      args=(page_key, orig["open"]))
+    if orig["status"] == "not_found":
+        st.markdown(beside_html(view, _lang(m)), unsafe_allow_html=True)
+
+
+def beside_html(view: dict, lang: str = "") -> str:
+    """The same place in the extracted text, shown under an original that could not be marked."""
+    seg = view["segments"]
+    at = next((i for i, s in enumerate(seg) if s["k"] == "m"), None)
+    if at is None:
+        return (f'<div class="qc-card"><span class="qc-lab">{EXTRACTED}</span>'
+                f'{_esc(view["title"])}. {_esc(view["detail"])}</div>')
+    before = "".join(s["t"] for s in seg[:at])[-300:]
+    after = "".join(s["t"] for s in seg[at + 1:])[:300]
+    attr = f' lang="{lang}"' if lang else ""
+    return (f'<div class="qc-card"><span class="qc-lab">{EXTRACTED}: {_esc(view["title"].lower())}'
+            f'</span><blockquote{attr} tabindex="0">{_esc(before)}<mark class="qc-mark">'
+            f'{_esc(seg[at]["t"])}</mark>{_esc(after)}</blockquote></div>')
+
+
 def section(m, meta, user, run_id: str, *, after_save=None,
             save_label: str = "Save decision") -> None:
     """Draw the check for row `m`: the result and the decision on the left, the law on the right.
 
     `after_save` is called once a decision is stored; the results screen uses it to open the
     next row. Nothing is called when the decision could not be saved."""
-    theme.inject_style(CSS)
+    hl = HIGHLIGHT["dark" if theme.is_dark() else "light"]
+    theme.inject_style(CSS + f"  .qc-mark{{background:{hl['--hl-bg']};color:{hl['--hl-ink']};"
+                             f"box-shadow:0 0 0 2px {hl['--hl-edge']};border-radius:3px;}}\n")
     left, right = st.columns([1, 1.55], gap="medium")
 
     whole_key = f"qc_whole_{run_id}_{m.mapping_id}"
@@ -298,21 +412,17 @@ def section(m, meta, user, run_id: str, *, after_save=None,
     match = view["match"]
 
     with right:
-        _pane(
-            tone=view["tone"], title=view["title"], detail=view["detail"], notes=view["notes"],
-            segments=view["segments"], has_mark=match["start"] is not None,
-            approx=match["status"] == "approximate",
-            cut_before=view["cut_before"], cut_after=view["cut_after"],
-            cut_before_text="Earlier text of the law is not shown here — "
-                            "turn on “Show the whole law” below to read it.",
-            cut_after_text="The rest of the law is not shown here — "
-                           "turn on “Show the whole law” below to read it.",
-            lang=_lang(m), height=520, open_id=f"{m.mapping_id}:{whole}",
-            tokens=_tokens(), key=f"qc_pane_{run_id}", default=None)
-        if view["cut_before"] or view["cut_after"]:
-            st.toggle("Show the whole law", key=whole_key,
-                      help="The pane opens on the part of the law around the quote. "
-                           "Turn this on to load the complete text (slower for long laws).")
+        with st.spinner("Opening the original document"):
+            orig = _cached_original(m.mapping_id, run_id, view["page"], m)
+        showing = _switch(m, run_id, orig)
+        if showing == ORIGINAL:
+            _original_pane(m, run_id, orig, view)
+        else:
+            _text_pane(m, run_id, view, whole, whole_key, orig)
+        link = original.official_link(m)
+        if link:
+            st.link_button("Open on the official site", link[0], icon=":material/open_in_new:",
+                           help=link[1])
         with st.expander("About this document"):
             src = view["source"]
             kind = ("scanned document, text read by OCR" if _is_scanned(m) else

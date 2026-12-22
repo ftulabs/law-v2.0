@@ -1,0 +1,155 @@
+"""The original document behind a row: what can be shown, where the quote is in it, what to say.
+
+One question answered for the "Check the quote" pane, whatever the file is:
+
+    PDF with text      the published page as a picture, the quote's lines marked
+    scanned PDF        the same, with the lines found by reading that one page; unmarked when the
+                       reading does not contain the quote, or this computer has no light reader
+                       for the script
+    web page           a safe copy of the stored page with the quote marked
+    anything else      no original to show; the pane falls back to the extracted text
+
+A mark is drawn only where the quote was located in the original itself, never carried over
+from the extracted text. `why` holds the sentence the pane shows when there is no original.
+"""
+from __future__ import annotations
+
+import re
+from pathlib import Path
+from urllib.parse import urlsplit
+
+from backend.export import source_file, source_text
+
+from . import original_html, original_pdf
+
+GONE = "The original file is no longer stored; showing the extracted text."
+AS_TEXT = ("This law reached the system as text, not as a published page, so there is no original "
+           "page to show here. Showing the extracted text.")
+EMPTY_PAGE = ("The stored web page holds no law text: the site fills it in with a script that is "
+              "not run here. Showing the extracted text.")
+NO_DOCUMENT = "This result does not cite a stored document. Showing what was kept with it."
+MIN_LETTERS = 200              # a page with less text than this is an empty shell, not a law
+INDIA_REBUILT = "<html><body><h1>"        # adapter_india._seed: one section per file
+
+
+def page_hint(m, found_page: int | None) -> int | None:
+    if found_page:
+        return found_page
+    hit = re.search(r"\bp\.\s*(\d+)", getattr(m, "location_ref", None) or "")
+    return int(hit.group(1)) if hit else None
+
+
+def official_link(m) -> tuple[str, str] | None:
+    """(address, what opening it does) for the official source, or None."""
+    url = getattr(m, "source_url", "") or ""
+    if not url.startswith(("http://", "https://")):
+        return None
+    if urlsplit(url).path.lower().endswith(".pdf"):
+        return url, "Opens the published PDF in a new tab."
+    if (getattr(m, "source_pdf_path", None) or "").lower().endswith(".pdf"):
+        return url, "Opens the law's page on the official site in a new tab."
+    return (original_html.text_fragment_url(url, m.verbatim_snippet),
+            "Opens the live page in a new tab. Most browsers mark the quote there if the page "
+            "still has the same words.")
+
+
+def _pages_words(pages: list[int]) -> str:
+    if len(pages) == 1:
+        return f"page {pages[0]}"
+    return "pages " + ", ".join(map(str, pages[:-1])) + f" and {pages[-1]}"
+
+
+def describe(status: str, score: float, where: str, kind: str, reader: str = "text",
+             left_out: list[str] = (), too_long: bool = False) -> tuple[str, str, str]:
+    """(tone, title, detail). `where` is e.g. "on page 5"; `kind` "published PDF"/"web page"."""
+    by_ocr = (" The page is a picture, so its words were read by OCR to find the quote."
+              if reader == "ocr" else "")
+    if status == "exact":
+        return "found", "Matches the original", f"The quote appears word for word {where}.{by_ocr}"
+    if status == "normalised":
+        return ("found", "Matches the original",
+                f"The same words appear {where}; only spacing or punctuation differs.{by_ocr}")
+    if status == "approximate" and left_out:
+        some = "; ".join(f"“{x[:70]}{'…' if len(x) > 70 else ''}”" for x in left_out[:2])
+        rest = f" and {len(left_out) - 2} more" if len(left_out) > 2 else ""
+        return ("approx", "The quote leaves out words that are in the original",
+                f"All of its own words are marked {where}. Between them the law also says {some}"
+                f"{rest}, left unmarked. Read what is missing before you accept.{by_ocr}")
+    if status == "approximate":
+        return ("approx", "Close match, not word for word",
+                f"The marked passage {where} is the closest one: it and the quote agree on about "
+                f"{min(99, int(score * 100))}% of their characters. Read it before you accept.{by_ocr}")
+    if too_long:
+        return ("unmarked", "This quote is too long to be marked on a scan",
+                "It starts on this page and runs over more pages than are read by OCR at a time. "
+                "Turn the pages to read it, or compare with the extracted text shown below.")
+    if reader == "none":
+        return ("unmarked", "This page is a picture, so the quote is not marked",
+                "The page could not be read well enough on this computer to find the quote on it. "
+                "Compare the page with the extracted text shown below it.")
+    return ("unmarked", "Quote not found in the original, so nothing is marked",
+            ("These pages are pictures. The ones around the quote were read by OCR, and the quoted "
+             "words were not found on them." if reader == "ocr" else
+             f"The quoted words were not found in the {kind}.")
+            + " Compare it with the extracted text shown below it.")
+
+
+def load(m, found_page: int | None = None) -> dict:
+    """{"kind": "pdf" | "html" | None, ...}. Never raises."""
+    path = getattr(m, "source_pdf_path", None)
+    if not path:
+        return {"kind": None, "why": NO_DOCUMENT}
+    src = source_file.find(path)
+    if src is None:
+        return {"kind": None, "why": GONE}
+    ext = src.suffix.lower()
+    try:
+        if ext == ".pdf":
+            return _pdf(m, src, found_page)
+        if ext in (".html", ".htm"):
+            return _html(m, src)
+    except Exception as e:  # noqa: BLE001 — the extracted text is always there to fall back on
+        reason = str(e) if isinstance(e, RuntimeError) else type(e).__name__
+        return {"kind": None, "why": f"The original file could not be opened ({reason}). "
+                                     f"Showing the extracted text."}
+    return {"kind": None, "why": AS_TEXT}
+
+
+def _pdf(m, src: Path, found_page: int | None) -> dict:
+    economy = getattr(m.economy, "value", m.economy)
+    steer = ""
+    if getattr(getattr(m, "ocr", None), "used", False):
+        kept = source_text.find_text(m.source_pdf_path)
+        steer = kept.text if kept else ""
+    a = original_pdf.open_at_quote(str(src), m.verbatim_snippet, page_hint(m, found_page), economy, steer)
+    marked = sorted(int(p) for p in a["marks"])
+    where = f"on {_pages_words(marked)}" if marked else ""
+    tone, title, detail = describe(a["status"], a["score"], where, "published PDF", a["reader"],
+                                   a["left_out"], a.get("too_long", False))
+    if len(marked) > 1:
+        detail += " It runs over a page break; turn the page to see the rest."
+    return {"kind": "pdf", "path": str(src), "pages": a["pages"], "open": a["open"],
+            "marks": {int(p): r for p, r in a["marks"].items()}, "status": a["status"],
+            "scanned": a["scanned"], "tone": tone, "title": title, "detail": detail, "note": None}
+
+
+def _html(m, src: Path) -> dict:
+    from backend.pipeline.ocr import _read_html                 # noqa: PLC0415 — heavy import
+    raw = _read_html(str(src))
+    a = original_html.build(raw, m.verbatim_snippet)
+    if a["status"] == "too_large":
+        return {"kind": None, "why": "The stored web page is too large to show here. Showing the "
+                                     "extracted text."}
+    if a["letters"] < MIN_LETTERS and a["status"] == "not_found":
+        return {"kind": None, "why": EMPTY_PAGE}
+    tone, title, detail = describe(a["status"], a["score"], "on the stored web page", "stored web page")
+    if raw.startswith(INDIA_REBUILT):
+        note = {"lead": "One section only.",
+                "text": "The portal supplied this law section by section, as text. This is that "
+                        "section as received, not the portal's own page."}
+    else:
+        note = {"lead": "Saved copy of the web page.",
+                "text": "The site's own styling, pictures and links are left out; the words are "
+                        "unchanged."}
+    return {"kind": "html", "html": a["html"], "status": a["status"], "tone": tone, "title": title,
+            "detail": detail, "note": note}
