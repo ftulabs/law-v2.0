@@ -15,6 +15,7 @@ from the extracted text. `why` holds the sentence the pane shows when there is n
 from __future__ import annotations
 
 import re
+from functools import lru_cache
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -28,6 +29,8 @@ AS_TEXT = ("This law reached the system as text, not as a published page, so the
 EMPTY_PAGE = ("The stored web page holds no law text: the site fills it in with a script that is "
               "not run here. Showing the extracted text.")
 NO_DOCUMENT = "This result does not cite a stored document. Showing what was kept with it."
+ENTRY_ONLY = {"indiacode.gov.in"}      # /handle/ pages: title and details, never the section's text
+LATE_TEXT = {"www.law.go.th", "legalinfo.mn"}      # the page asks for its text after it has opened
 WORD_COPY = {"lead": "The portal's own Word copy.",
              "text": "The site offers this law as a Word download. This is that file as received; "
                      "the words are unchanged."}
@@ -45,16 +48,47 @@ def page_hint(m, found_page: int | None) -> int | None:
     return int(hit.group(1)) if hit else None
 
 
-def official_link(m) -> tuple[str, str] | None:
-    """(address, what opening it does) for the official source, or None."""
+@lru_cache(maxsize=8)
+def _page_text(path: str, mtime: float) -> str:
+    from backend.pipeline.ocr import _read_html                 # noqa: PLC0415 — heavy import
+    return original_html.plain_text(_read_html(path))
+
+
+def _stored_page(m) -> str:
+    """The words of the stored web page the live address shows, or ""."""
+    src = source_file.find(getattr(m, "source_pdf_path", None))
+    try:
+        if src and src.suffix.lower() in (".html", ".htm") and src.stat().st_size <= original_html.MAX_CHARS:
+            return _page_text(str(src), src.stat().st_mtime)
+    except Exception:  # noqa: BLE001 — the link then names the quote's plain first and last words
+        pass
+    return ""
+
+
+def official_link(m, page: int | None = None) -> tuple[str, str] | None:
+    """(address, what opening it does) for the official source, or None. `page` is where the quote
+    was found, for a law whose published PDF is a file of its own (India)."""
     url = getattr(m, "source_url", "") or ""
     if not url.startswith(("http://", "https://")):
         return None
+    host = (urlsplit(url).hostname or "").lower()
+    if host in ENTRY_ONLY and "/handle/" in url:
+        published = source_file.original_of(getattr(m, "source_pdf_path", None))
+        if published and published[1].get("kind") == "act_pdf":
+            return (published[1]["url"] + (f"#page={page}" if page else ""),
+                    "Opens the official PDF of the whole Act in a new tab. The quote is not marked "
+                    "there" + (f"; it is on page {page}." if page else "."))
+        return url, ("Opens this section's entry on the official site in a new tab. The entry shows "
+                     "the section's details only, not its text.")
     if urlsplit(url).path.lower().endswith(".pdf"):
         return url, "Opens the published PDF in a new tab."
     if (getattr(m, "source_pdf_path", None) or "").lower().endswith(".pdf"):
         return url, "Opens the law's page on the official site in a new tab."
-    return (original_html.text_fragment_url(url, m.verbatim_snippet),
+    if host in LATE_TEXT:
+        return (original_html.text_fragment_url(url, m.verbatim_snippet),
+                "Opens the law's page in a new tab. The site fills in the text after the page opens, "
+                "so the browser may not mark the quote.")
+    return (original_html.text_fragment_url(url, m.verbatim_snippet, _stored_page(m)),
             "Opens the live page in a new tab. Most browsers mark the quote there if the page "
             "still has the same words.")
 

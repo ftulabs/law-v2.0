@@ -419,7 +419,7 @@ def section(m, meta, user, run_id: str, *, after_save=None,
             _original_pane(m, run_id, orig, view)
         else:
             _text_pane(m, run_id, view, whole, whole_key, orig)
-        link = original.official_link(m)
+        link = original.official_link(m, orig.get("open"))
         if link:
             st.link_button("Open on the official site", link[0], icon=":material/open_in_new:",
                            help=link[1])

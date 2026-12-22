@@ -386,3 +386,75 @@ def test_a_dropped_line_of_law_at_a_page_top_is_still_reported():
         "(b) request that a person give information to the Board.",
         len(pages), pages.__getitem__)
     assert got["left_out"] == ["or"] and got["status"] == "approximate"
+
+
+# ── the link must mark the quote, not the first place its opening words occur ─────────────────
+def _first_match(url: str, page: str) -> str:
+    """What a browser marks: the first start after the prefix, to the first end before the suffix."""
+    from urllib.parse import unquote
+    parts = [unquote(p) for p in url.split(":~:text=")[1].split(",")]
+    pre = parts.pop(0)[:-1] if parts[0].endswith("-") else ""
+    suf = parts.pop()[1:] if parts[-1].startswith("-") else ""
+    a = page.find(parts[0])
+    while pre and not page[:a].rstrip().endswith(pre):
+        a = page.index(parts[0], a + 1)
+    if len(parts) == 1:
+        return parts[0]
+    z = page.index(parts[1], a + len(parts[0]))
+    while suf and not page[z + len(parts[1]):].lstrip().startswith(suf):
+        z = page.index(parts[1], z + 1)
+    return page[a:z + len(parts[1])]
+
+
+@pytest.mark.parametrize("page,quote", [
+    # start words used earlier in the page (gov.cn, the Data Security Law)
+    ("网信部门，依照本法统筹协调。\n第三条 国家保护数据。\n网信部门，会同有关部门制定办法，并依法施行。\n第四条 完。",
+     "网信部门，会同有关部门制定办法，并依法施行。"),
+    # end words used earlier inside the quote (gov.cn 2023 No. 10566)
+    ("第一条 总则。\n第二条 处理者应当备案，由主管部门批准。\n出境的，应当评估，由主管部门批准。\n第三条 附则。",
+     "第二条 处理者应当备案，由主管部门批准。\n出境的，应当评估，由主管部门批准。"),
+    # the whole line occurs twice: only the words before it tell them apart (pravo.gov.ru)
+    ("Статья 1. Закон\nот 08.08.2024 № 303-ФЗ\nСтатья 2. Данные граждан\nот 08.08.2024 № 303-ФЗ\nконец",
+     "от 08.08.2024 № 303-ФЗ"),
+    ("in the case of a widget the keeper must act at once.\nHeading\n"
+     "in the case of a widget the keeper must record the sale and keep the record for five years.",
+     "in the case of a widget the keeper must record the sale and keep the record for five years."),
+])
+def test_the_link_marks_the_quote_itself(page, quote):
+    url = original_html.text_fragment_url("https://a.gov/x", quote, page)
+    if quote.startswith("от"):
+        # located at its first place, so that is the one marked, and nothing longer
+        assert _first_match(url, page) == quote
+        return
+    start = page.index(quote)
+    got = _first_match(url, page)
+    assert page.index(got) == start and len(got) >= len(quote) - 2
+
+
+def test_a_heading_the_contents_list_repeats_is_skipped():
+    page = ("Contents of chapters\nA. Governance\nChapter II\nContents of chapters\nA. Governance\n"
+            "7. The bank shall put in place a framework for its cyber security centre.")
+    url = original_html.text_fragment_url(
+        "https://a.gov/x", "A. Governance\n7. The bank shall put in place a framework for its cyber "
+        "security centre.", page)
+    assert _first_match(url, page).startswith("7. The bank")
+
+
+def test_the_links_words_are_never_the_sites_own():
+    from backend.pipeline import page_frame
+    law = "第一条 处理个人信息应当遵循合法原则。\n第二条 本办法自2024年1月5日起施行。"
+    seen = ("办法_中央网络安全和信息化委员会办公室\n设为首页\n加入收藏\n当前位置：\n首页\n办法\n2024年01月05日 22:52\n"
+            "来源：\n中国网信网\n【打印】\n【纠错】\n" + law + "\n关闭\n学习强国\n微信\n返回顶部\n"
+            "Produced By CMS 网站群内容管理系统 publishdate:2024/01/05 22:52:13")
+    assert page_frame.strip(seen) == law and page_frame.strip(law) == law
+    url = original_html.text_fragment_url("https://a.gov/x", seen)
+    assert "publishdate" not in url and "%3A" not in url and "52" not in url.split("text=")[1]
+    # A clock is not a place to cut, whatever line it stands in.
+    assert original_html._ends("发布时间为2024年1月5日 22:52:13 的公告", True).endswith("22:52:13 的公告")
+
+
+def test_an_entry_page_gets_no_mark_and_says_what_it_shows():
+    m = _m("8. The Data Fiduciary shall protect personal data.", _put(b"section text", "txt"),
+           source_url="https://indiacode.gov.in/handle/123456789/1")
+    url, said = original.official_link(m)
+    assert url == m.source_url and "not its text" in said

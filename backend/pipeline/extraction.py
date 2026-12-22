@@ -13,7 +13,7 @@ from __future__ import annotations
 import re
 
 from ..schemas import DiscoveredDoc, Economy, OCRMetrics, Provision
-from . import clause_outline
+from . import clause_outline, page_frame
 
 HEADING_MARK = "\x1e"   # font-detected heading sentinel emitted by ocr._pdf_text_layer
 PAGE_MARK = "\x0c"      # page sentinel emitted by ocr._join_pages, as "\x0c<page>\x0c"
@@ -1554,6 +1554,8 @@ def _prepare(doc: DiscoveredDoc, raw_text: str) -> tuple[str, str]:
         fm = max(text.find(HEADING_MARK), 0) or len(text)
         text = _DOTTED_TOC_RE.sub("", text[:fm]) + text[fm:]
     law_name = _tidy_law_name(_law_name(doc, text))     # needs the ARRANGEMENT anchor → before TOC strip
+    if doc.economy == Economy.CN:
+        text = page_frame.strip(text)                    # cac.gov.cn's menu, print button and footer
     if doc.economy == Economy.AU:
         if PAGE_MARK in text:
             text = _strip_au_page_furniture(text)

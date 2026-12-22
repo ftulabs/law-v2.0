@@ -91,6 +91,16 @@ def test_a_portal_that_refuses_is_not_asked_again(place, monkeypatch):
     assert originals.collect(rows, lambda _m: None)["none"] == 3 and len(asked) == 1
 
 
+def test_india_opens_the_acts_own_pdf_at_the_page(place, monkeypatch):
+    text = _seed("https://indiacode.gov.in/handle/1/2", "8. The Data Fiduciary shall.", "text/plain")
+    pdf = _seed("https://indiacode.gov.in/a.pdf", b"%PDF-1.4 x", "application/pdf")
+    href = "https://indiacode.gov.in/server/api/core/bitstreams/u/content"
+    source_file.link_original(text, pdf, href, "act_pdf")
+    m = _row(text, "8. The Data Fiduciary shall.", "https://indiacode.gov.in/handle/1/2")
+    url, said = original.official_link(m, 9)
+    assert url == href + "#page=9" and "page 9" in said and ":~:" not in url
+
+
 # ─────────────────────────── the store can be moved ───────────────────────────
 def test_one_setting_moves_the_store_for_export_and_pane(place, monkeypatch):
     from tools import source_store

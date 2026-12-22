@@ -19,6 +19,8 @@ from urllib.parse import quote as _pct
 from bs4 import BeautifulSoup, Comment, NavigableString
 from bs4.element import PreformattedString
 
+from backend.pipeline import page_frame
+
 from . import quote_locator as ql
 from .original_pdf import _tight
 
@@ -140,7 +142,10 @@ def build(raw: str, quote: str) -> dict:
 
 # ─────────────────────────── the link to the live page ───────────────────────────
 _NO_SPACES = re.compile(r"[\u0e00-\u0eff\u1000-\u109f\u1780-\u17ff\u3040-\u30ff\u3400-\u9fff]")
-_CLAUSE = re.compile(r"[，。；：、,;:]")
+#: Where a script without spaces may be cut. Not a colon between digits: that is a clock.
+_CLAUSE = re.compile(r"[，。；：、,;]|(?<!\d):|:(?!\d)")
+#: Lines the site prints, not the law: a build stamp, "set as home page", "add to favourites".
+_SITE_LINE = re.compile(r"publishdate|设为首页|加入收藏|^\W*\d{4}[-/年]\d{1,2}[-/月]\d{1,2}日?\W*\d{1,2}:\d{2}", re.I)
 
 
 def _ends(line: str, last: bool) -> str:
@@ -153,17 +158,114 @@ def _ends(line: str, last: bool) -> str:
     return " ".join(words[-6:] if last else words[:6])
 
 
-def text_fragment_url(url: str, quote: str) -> str:
+def _cuts(line: str, last: bool) -> list[str]:
+    """The openings (or endings) of a line, shortest first, each cut between words or, where words
+    are not separated, at punctuation. The browser matches whole words, so a cut inside one
+    finds nothing. A punctuation mark is left outside: sites swap full and half width."""
+    marks = _CLAUSE if _NO_SPACES.search(line) else re.compile(" ")
+    if last:
+        at = [m.end() for m in marks.finditer(line)][::-1]
+        out = [line[k:].strip() for k in (at if marks is _CLAUSE else at[5:])]
+    else:
+        at = [m.start() for m in marks.finditer(line)]
+        out = [line[:k].strip() for k in (at if marks is _CLAUSE else at[5:])]
+    return [x for x in out if len(x) >= 4] + [line.strip()]
+
+
+def _page_lines(page_text: str) -> str:
+    return "\n".join(x for x in (" ".join(ln.split()) for ln in page_text.splitlines()) if x)
+
+
+def _precise(quote: str, page: str) -> list[str] | None:
+    """[prefix, start, end, suffix] whose FIRST match in the page is the quote itself, or None when
+    the quote is not in the page or nothing short of the whole page tells it apart."""
+    m = ql.locate(quote, page)
+    if not m.found:
+        return None
+    low = page.casefold()
+    if len(low) != len(page):                  # a letter that folds to two: offsets would drift
+        low = page
+    a, b = m.start, m.end
+    while a and page[a - 1] not in "\n \u3000" and not _CLAUSE.match(page[a - 1]):
+        a -= 1                                 # "(1) A keeper": the mark belongs to its line
+    def line_end(k):
+        k = page.find("\n", k)
+        return len(page) if k < 0 else k
+
+    first = page[a:min(b, line_end(a))]
+    last = page[max(a, page.rfind("\n", 0, b) + 1):b]
+    single = first == last and len(first) <= 60
+
+    def find(prefix, start, at=0):
+        """Where the browser starts to mark: the first `start` that follows `prefix`."""
+        while True:
+            at = low.find(start.casefold(), at)
+            if at < 0 or not prefix or low[max(0, at - 400):at].rstrip().endswith(prefix.casefold()):
+                return at
+            at += 1
+
+    # The words around the quote, up to 200 characters: what is left of its own line, else the line before or after.
+    before = page[:a].rstrip().rsplit("\n", 1)[-1].strip()[-200:]
+    after = page[b:line_end(b)].strip(" .;:，。；：") or page[line_end(b) + 1:].split("\n", 1)[0].strip()
+    openings = [first] if single else _cuts(first, False)
+    pick = next((("", s) for s in openings if find("", s) == a), None) or \
+        next(((p, s) for p in (_cuts(before, True) if before else [])
+              for s in openings[:1] + openings[-1:] if find(p, s) == a), None)
+    if not pick:
+        return None
+    prefix, start = pick
+    if single:
+        return [prefix, start, "", ""]
+    done = a + len(start)
+    for end in _cuts(last, True):
+        k = b - len(end)
+        if k >= done and low.find(end.casefold(), done) == k:
+            return [prefix, start, end, ""]
+    # The end words come earlier in the quote too: name what follows it.
+    for end in _cuts(last, True):
+        if b - len(end) < done:
+            continue
+        for suffix in (_cuts(after, False) if after else [])[:3]:
+            k = done
+            while True:
+                k = low.find(end.casefold(), k)
+                if k < 0 or low[k + len(end):].lstrip().startswith(suffix.casefold()):
+                    break
+                k += 1
+            if k == b - len(end):
+                return [prefix, start, end, suffix]
+    return None
+
+
+def text_fragment_url(url: str, quote: str, page_text: str = "") -> str:
     """`url` with a text fragment naming the quote's first and last words. The browser looks for
-    them and marks what lies between; when the live page no longer has them it just opens."""
-    lines = [ln.strip() for ln in (quote or "").splitlines() if ql.normalise(ln)[0]]
+    them and marks what lies between; when the live page no longer has them it just opens.
+
+    The browser takes the FIRST place each part occurs. `page_text` (the stored copy) lets the
+    words be lengthened, or the words before the quote added, until that first place is the
+    quote. When that cannot be done the parts are the plain first and last words."""
+    lines = [ln.strip() for ln in page_frame.strip(quote or "").splitlines()
+             if ql.normalise(ln)[0] and not _SITE_LINE.search(ln)]
     if not url or not url.startswith(("http://", "https://")) or not lines:
         return url
     enc = lambda s: _pct(s, safe="").replace("-", "%2D")          # noqa: E731
-    if len(lines) == 1 and len(lines[0]) <= 60:
+    got, text = None, _page_lines(page_text)
+    for skip in range(min(3, len(lines)) if text else 0):
+        # A heading the contents list prints too, under the same chapter: start on the next line.
+        got = got or _precise("\n".join(lines[skip:]), text)
+    if got:
+        prefix, start, end, suffix = got
+        frag = ((enc(prefix) + "-," if prefix else "") + enc(start) + ("," + enc(end) if end else "")
+                + (",-" + enc(suffix) if suffix else ""))
+    elif len(lines) == 1 and len(lines[0]) <= 60:
         frag = enc(" ".join(lines[0].split()))
     else:
         start, end = _ends(lines[0], False), _ends(lines[-1], True)
         frag = enc(start) if start == end else f"{enc(start)},{enc(end)}"
     base, _, anchor = url.partition("#")
     return f"{base}#{anchor}:~:text={frag}"
+
+
+def plain_text(raw: str) -> str:
+    """The page's words, one block per line, as `build` searches them."""
+    return _nodes(sanitise(raw))[0]
