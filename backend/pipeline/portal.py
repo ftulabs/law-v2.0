@@ -22,7 +22,7 @@ from urllib.parse import urlsplit
 
 from ..config import settings
 from ..schemas import DiscoveredDoc, DiscoveryTag, DocFormat, Economy
-from . import robots
+from . import clearance, robots
 
 Log = Callable[[str], None]
 
@@ -345,7 +345,9 @@ def portal_get(client, url: str, log: Log, tries: int = 4, memo: bool = False, *
     status = 0
     for attempt in range(tries):
         try:
-            r = client.get(url, **kw)
+            cleared = clearance.headers_for(url, log)
+            r = client.get(url, **({**kw, "headers": {**(kw.get("headers") or {}), **cleared}}
+                                   if cleared else kw))
             status = r.status_code
             if r.status_code in (200, 202) and r.content:
                 # A challenge body is not an answer, whatever the status code says. Checked
@@ -353,6 +355,7 @@ def portal_get(client, url: str, log: Log, tries: int = 4, memo: bool = False, *
                 # it, but Cloudflare's arrives as 200, and memoising one would replay a
                 # throttled read for the whole memo window instead of retrying it.
                 if looks_like_a_challenge(r.text):
+                    clearance.forget(_host(url))
                     log(f"[portal] BOT CHALLENGE ({r.status_code}, {len(r.content)} bytes) "
                         f"— the portal is throttling, not answering "
                         f"(attempt {attempt + 1}/{tries}) {url[:80]}")

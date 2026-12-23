@@ -121,7 +121,7 @@ cd law-v2.0
 python -m venv venv
 source venv/bin/activate              # Windows: venv\Scripts\activate
 pip install -r requirements.txt       # 5–15 minutes; pulls PyTorch and sentence-transformers
-python -m playwright install chromium # the browser for JavaScript-challenge portals (Indonesia)
+python -m playwright install chromium # the browser for JavaScript-challenge portals (Indonesia, Singapore)
 #   Linux only, once, with admin rights:  python -m playwright install-deps chromium
 
 cp .env.example .env                  # Windows: copy .env.example .env
@@ -212,7 +212,7 @@ Rotate a key without a full redeploy: `.github/workflows/rotate-key.yml`.
 | First run stalls for minutes | Model download from Hugging Face. In Docker the two small models are in the image; the 2 GB multilingual reranker is fetched on the first non-Latin economy (China, Thailand, Russia…) and kept in `vt-models` |
 | `docker compose` says `Cannot connect to the Docker daemon` | Docker Desktop is not running. Start it and wait for *Engine running* |
 | Port 8501 already in use | Another app (or a local `streamlit run`) holds it. Stop it, or change the left side of `"8501:8501"` in `docker-compose.yml` to e.g. `"8502:8501"` and open that port |
-| Indonesia finds nothing outside Docker | The browser is missing: `python -m playwright install chromium` (Linux: also `install-deps`) |
+| Indonesia finds nothing, or Singapore's portal refuses after a few Acts, outside Docker | The browser is missing: `python -m playwright install chromium` (Linux: also `install-deps`) |
 | `[error] … fell back to the OFFLINE STAND-IN grader` | No usable key for the selected provider. Set it in `.env` or on the **Engines** screen |
 | OpenRouter `402` / `403 Key limit exceeded` | No credit, or the key's daily cap is reached. `curl -H "Authorization: Bearer $OPENROUTER_API_KEY" https://openrouter.ai/api/v1/key` shows the cap |
 | `[fetch] SKIPPED by robots.txt …` | The portal disallows that path. Expected; not a bug |

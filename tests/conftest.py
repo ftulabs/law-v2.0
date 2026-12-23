@@ -34,6 +34,7 @@ _TMP = Path(tempfile.mkdtemp(prefix="veritrade-tests-"))
 atexit.register(shutil.rmtree, _TMP, ignore_errors=True)
 os.environ.update(OUTPUT_DIR=str(_TMP / "outputs"), CACHE_DIR=str(_TMP / "cache"),
                   VERITRADE_DB=str(_TMP / "outputs" / "veritrade.db"), DATABASE_URL="",
+                  CRAWL_CLEARANCE_HOSTS="{}",      # no test opens a real portal in a browser
                   SOURCE_STORE_DIR="", LIGHTRAG_WORKDIR=str(_TMP / "cache" / "lightrag"))
 
 #: Where this process may read and never write.

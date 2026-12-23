@@ -298,6 +298,11 @@ class Settings(BaseSettings):
     # sso.agc.gov.sg answers pressure with EMPTY browse windows rather than an error (see
     # adapter_singapore) — a silent loss of Acts — and 1.0 s was not measured there. Kept at 2.
     crawl_delay_floor_by_host: dict = {"sso.agc.gov.sg": 2.0}
+    # Hosts whose bot check the stealth browser passes once, up front, and for how many seconds
+    # the token it is given is used before a new one is fetched (pipeline/clearance.py). AWS WAF's
+    # own default is to honour a token for 300 s; 240 renews before the portal has to ask.
+    # {} = never; FETCH_BROWSER_ON_BLOCK=false switches it off too.
+    crawl_clearance_hosts: dict = {"sso.agc.gov.sg": 240.0}
     # robots.txt is enforced, not merely read for its Sitemap line (pipeline/robots.py). ON by
     # default because a ministry running this tool should not have to configure politeness, and
     # because five tools read the same portals within the same hour on 15 October. Turning it
