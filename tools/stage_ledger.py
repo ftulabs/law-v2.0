@@ -98,6 +98,7 @@ import time
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
+from urllib.parse import unquote, urlsplit
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT_DIR))
@@ -168,6 +169,19 @@ def _inst_keys(econ: str, texts) -> set[str]:
     return {k for k in (li.id_instrument_key(t) for t in texts if t) if k}
 
 
+def _inst_keys_of_urls(econ: str, urls) -> set[str]:
+    """The instrument the cited PAGE is, read from its address ("…/perpres-no-7-tahun-2015").
+
+    A citation's written name and its link can disagree (the predecessor's number beside the
+    successor's page). The veto in `same_law` then refused the very document the citation links
+    to, whatever the run had found. Only when the links name exactly ONE instrument: a citation
+    listing several pages does not say which of them it means."""
+    segs = [unquote(urlsplit((u or "").strip()).path).rstrip("/").rsplit("/", 1)[-1]
+            for u in urls]
+    keys = _inst_keys(econ, [re.sub(r"[-_]+", " ", s) for s in segs])
+    return keys if len(keys) == 1 else set()
+
+
 def gold_key(it: GoldItem) -> dict:
     names = [n for n in it.law_names if n]
     # A law-scoped URL whose last segment is the portal's own title for the law is one more
@@ -178,7 +192,7 @@ def gold_key(it: GoldItem) -> dict:
             "nums": _own_numbers([n for n in it.law_numbers if n], names),
             "plain": _plain_numbers(it.law_numbers),
             "act_nos": li.act_numbers(names), "urls": _url_keys(it.urls),
-            "inst": _inst_keys(it.economy, names),
+            "inst": _inst_keys(it.economy, names) | _inst_keys_of_urls(it.economy, it.urls),
             "section": label_section_key(it.article) if it.level == "article" else None}
 
 

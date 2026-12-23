@@ -99,6 +99,11 @@ INSTITUTION_ABBREVIATIONS: dict[str, str] = {
     "สคส": "สำนักงานคณะกรรมการคุ้มครองข้อมูลส่วนบุคคล",
     "กสทช": "คณะกรรมการกิจการกระจายเสียง กิจการโทรทัศน์ และกิจการโทรคมนาคมแห่งชาติ",
     "ธปท": "ธนาคารแห่งประเทศไทย",
+    # India
+    "IFSCA": "International Financial Services Centres Authority",
+    "IRDAI": "Insurance Regulatory and Development Authority of India",
+    "SEBI": "Securities and Exchange Board of India",
+    "RBI": "Reserve Bank of India",
 }
 #: Thai runs words together, so the abbreviation may be glued to the instrument word before it.
 _ABBR_LEAD = ("ประกาศ", "ระเบียบ", "ข้อบังคับ", "คำสั่ง", "มติ", "ของ")
@@ -109,7 +114,8 @@ def _abbr_regex(table: dict[str, str]) -> re.Pattern:
     lead = "|".join(f"(?<={w})" for w in _ABBR_LEAD)
     # The full stop is part of the abbreviation. Without it the letters must stand alone, or a
     # word that merely begins with them would be rewritten.
-    return re.compile(rf"(?:(?<![\u0e00-\u0e7f])|{lead})({alts})(?:\.|(?![\u0e00-\u0e7f]))")
+    return re.compile(rf"(?:(?<![\u0e00-\u0e7fA-Za-z])|{lead})({alts})"
+                      rf"(?:\.|(?![\u0e00-\u0e7fA-Za-z]))")
 
 
 def expand_institutions(text: str, table: dict[str, str] | None = None) -> str:
@@ -294,12 +300,28 @@ MIN_KEY = 4
 MIN_COVER = 0.7
 
 
+#: "Government of India, Ministry of Y, <name>": a citation may open with the bodies that issued
+#: the instrument. Only a state and its ministry, spelled out and set off by a comma; a
+#: regulator's name ("X Authority (Y) Regulations") is part of the instrument's own.
+_ISSUER_LEAD = re.compile(
+    r"^Government of [A-Z][\w ]{2,30},\s*(?:(?:Ministry|Department) of [^,()]{3,80}"
+    r"(?:\s*\([A-Za-z]{2,10}\))?,\s*)?", re.I)
+
+
+def without_issuer(name: str) -> str | None:
+    """The name without the state and ministry written before it, or None when there is none, or
+    when what is left is too short to name anything."""
+    rest = _ISSUER_LEAD.sub("", name or "", count=1).strip()
+    return rest if rest != (name or "").strip() and len(name_key(rest)) >= MIN_KEY else None
+
+
 def name_keys(names, extra_years: frozenset = frozenset()) -> list[NameKey]:
     """Every usable NameKey of a citation. `extra_years` (the document's own year, from its
     number field) is attached to names that carry no year of their own."""
     out: dict[tuple, NameKey] = {}
     for n in names:
-        for v in name_variants(n):
+        vs = name_variants(n)
+        for v in vs + [w for w in map(without_issuer, vs) if w]:
             k = name_key(v)
             if len(k) < MIN_KEY:
                 continue
