@@ -308,6 +308,11 @@ _ARTICLE_RE_TL = re.compile(r"(?m)^[ \t]*(Artigo\s+\d{1,3}\.?[º°]?(?:-[A-Z])?)
 _CLAUSE_RE_TH = re.compile(
     r"(?m)^[ \t]*(ข้อ[ \t]*([๐-๙\d]{1,3})(?:/[๐-๙\d]{1,3})?"
     r"(?:[ \t]*(?:ทวิ|ตรี|จัตวา)(?![ก-๛]))?)(?=[ \t]|$)")
+# A page read by OCR loses the space after the number ("ข้อ๗ให้สำนักงาน…"): the same clause, with a
+# letter that can begin a Thai word directly behind it. See `_clauses_th` for when it is used.
+_CLAUSE_RE_TH_OCR = re.compile(
+    r"(?m)^[ \t]*(ข้อ[ \t]*([๐-๙\d]{1,3})(?:/[๐-๙\d]{1,3})?"
+    r"(?:[ \t]*(?:ทวิ|ตรี|จัตวา)(?![ก-๛]))?)(?=[ \t]|$|[ก-ฮเ-ไ\"“(])")
 # law.go.th's `content_all` has no line breaks at all, so a notice kept only as that text shows
 # its numbering INLINE: "1. เหตุผลในการออกประกาศ … 2. อำนาจตามกฎหมาย …". Taken only as an
 # unbroken run 1, 2, 3 … (see _in_sequence), so a year, a decimal or a nested list is not.
@@ -326,6 +331,7 @@ _ANNEX_TITLE_RE_RU = re.compile(
     r"(?m)^[ \t]*(ПРАВИЛА|ПОРЯДОК|ПОЛОЖЕНИЕ|ТРЕБОВАНИЯ|ПЕРЕЧЕНЬ|РЕГЛАМЕНТ|МЕТОДИКА|СОСТАВ|"
     r"Правила|Порядок|Положение|Требования|Перечень|Регламент|Методика|Технические условия)\b")
 _THAI_DIGITS = str.maketrans("๐๑๒๓๔๕๖๗๘๙", "0123456789")
+_TO_THAI_DIGITS = str.maketrans("0123456789", "๐๑๒๓๔๕๖๗๘๙")
 # A notification's annex restarts its clause numbering at ข้อ ๑ under a heading of its own.
 # Without scoping, the last body clause swallowed the whole annex: the Cybersecurity
 # Committee's threat-levels notification became ข้อ ๑–๔ plus a "ข้อ ๕" of 20,000 characters.
@@ -334,9 +340,22 @@ _ANNEX_HEAD_TH = re.compile(r"(ภาคผนวก|เอกสารแนบ
 
 def _clauses_th(text: str) -> list[tuple]:
     """ข้อ clauses in 1, 2, 3 … runs; a run that restarts at ๑ after a real run is an annex,
-    labelled with the annex heading found just before it ("ภาคผนวก, ข้อ ๑")."""
+    labelled with the annex heading found just before it ("ภาคผนวก, ข้อ ๑").
+
+    The cross-border transfer notice of 2023, read by OCR, writes "ข้อ๑", "ข้อ 3ใน": the strict
+    form found none of its 14 clauses. The looser one is used only where it finds a longer run."""
+    strict, loose = _clause_run_th(text, _CLAUSE_RE_TH), _clause_run_th(text, _CLAUSE_RE_TH_OCR)
+    if len(loose) < len(strict) + 2:
+        return strict
+    # the citation is written the way the notice prints it, whatever the reader did to the digits
+    return [(a, b, re.sub(r"ข้อ[ \t]*([๐-๙\d/]+)",
+                          lambda m: "ข้อ " + m.group(1).translate(_TO_THAI_DIGITS), label), c)
+            for a, b, label, c in loose]
+
+
+def _clause_run_th(text: str, pattern: re.Pattern) -> list[tuple]:
     out, want, scope = [], 1, None
-    for m in _CLAUSE_RE_TH.finditer(text):
+    for m in pattern.finditer(text):
         n = int(m.group(2).translate(_THAI_DIGITS))
         if n == 1 and want > 3:
             h = None

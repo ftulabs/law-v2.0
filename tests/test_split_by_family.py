@@ -131,3 +131,13 @@ def test_the_subsection_follows_the_number_not_the_place():
     assert _with_subsection("Section 26", "(2)") == "Section 26(2)"
     assert _with_subsection("Paragraph 9 (Module 3)", "(2)") == "Paragraph 9(2) (Module 3)"
     assert _with_subsection("Section 12 (part 1 of 2)", "(4)") == "Section 12(4) (part 1 of 2)"
+
+
+def test_thai_clauses_read_by_ocr_without_the_space():
+    from backend.pipeline.extraction import _boundaries
+    from backend.schemas import Economy
+    body = "ให้ผู้ประกอบการจัดทำบันทึกรายการเรือเข้าออกและเก็บไว้ ตามข้อ๒ ของประกาศนี้"
+    ocr = f"ข้อ๑ {body}\nข้อ๒{body}\nข้อ 3{body}\nข้อ๔{body}\n"
+    assert [b[2] for b in _boundaries(ocr, Economy.TH)] == ["ข้อ ๑", "ข้อ ๒", "ข้อ ๓", "ข้อ ๔"]
+    clean = f"ข้อ ๑ {body}\nข้อ ๒ {body}\nข้อ ๓ ตามความใน\nข้อ ๔วรรคสอง {body}\n"
+    assert [b[2] for b in _boundaries(clean, Economy.TH)] == ["ข้อ ๑", "ข้อ ๒", "ข้อ ๓"]

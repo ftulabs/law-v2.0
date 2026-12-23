@@ -309,7 +309,7 @@ sources:
     # (2026-12-23; adapter_china._screen_full_text). The search returns ten rows a page.
     search_pages: 2
     max_screen: 130
-    base_docs: 40                     # 63 of the 70 instruments found for pillar 7 carry a duty
+    base_docs: 50                     # 63 of the 70 instruments found for pillar 7 carry a duty
                                       # in their text (2026-12-24); 22 slots read a third of them
     notes: >
       THE PRIMARY CHINA LANE — listed first because it is the one that actually yields statute
@@ -899,8 +899,8 @@ sources:
         title_field: doctitle
         url_field: doclink
     max_screen: 30
-    max_docs: 16                     # was 8: 25 of the 28 rows match pillar 7 and all are binding
-    adds_docs: 16
+    max_docs: 22                     # was 8: 25 of the 28 rows match pillar 7 and all are binding;
+    adds_docs: 22                    # notices printed as pictures match by title only and came last
     probed: "2026-12-19: the site's own listing JSON answers 200 (standardlaw.json 24 KB, 67 links)"
   - economy: TH
     name: Bank of Thailand — payment-systems notifications & circulars
