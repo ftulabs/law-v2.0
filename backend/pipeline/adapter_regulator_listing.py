@@ -62,7 +62,7 @@ Log = Callable[[str], None]
 TAG = "[discovery] regulator_listing"
 
 #: Bump when the screening rule changes: every cached screen is redone.
-SCREEN_VERSION = 2
+SCREEN_VERSION = 3
 _CACHE_FILE = "screen.json"
 
 # ─────────────────────────── defaults (each overridable per source) ───────────────────────────
@@ -130,6 +130,46 @@ def year_of(text: str) -> int | None:
 
 
 # ─────────────────────────── listing parsers (pure; unit-tested on fixtures) ───────────────────
+def _own_text(el) -> str:
+    """The element's text without that of the rows nested inside it: a register drawn as a tree
+    puts a whole branch inside its heading's <li>."""
+    from bs4 import NavigableString
+    out = []
+    for c in el.children:
+        if isinstance(c, NavigableString):
+            out.append(str(c))
+        elif c.name not in ("ul", "ol", "table"):
+            out.append(c.get_text(" "))
+    return _clean(" ".join(out))
+
+
+def parse_attr_listing(html: str, page_url: str, link_pattern: str, link_attr: str,
+                       heading_attr: str | None = None) -> list[Row]:
+    """Rows whose link is not an <a href> but an attribute a script opens (`link_attr`, e.g.
+    `data-link`). MDES draws its register of every instrument under the Acts it administers this
+    way: 535 rows, not one of them a link, so the lane read the page and found nothing on it.
+
+    `heading_attr` names the attribute that is "1" on a tree heading. A heading is not a row; the
+    headings above a row are kept with it (`extra["section"]`), because they say what it is."""
+    from bs4 import BeautifulSoup
+    rx = re.compile(link_pattern, re.I)
+    soup = BeautifulSoup(html or "", "html.parser")
+    out: list[Row] = []
+    seen: set[str] = set()
+    for el in soup.find_all(attrs={link_attr: True}):
+        if heading_attr and str(el.get(heading_attr) or "") == "1":
+            continue
+        url = urllib.parse.urljoin(page_url, str(el.get(link_attr)).strip())
+        title = _own_text(el)
+        if not title or url in seen or not rx.search(url):
+            continue
+        seen.add(url)
+        above = [_own_text(p) for p in el.find_parents(attrs={link_attr: True})]
+        out.append(Row(url=url, title=title[:400],
+                       extra={"section": " > ".join(reversed([a for a in above if a]))}))
+    return out
+
+
 def parse_html_listing(html: str, page_url: str, link_pattern: str,
                        title_from: str = "anchor") -> list[Row]:
     """Rows of a server-rendered listing: every link whose absolute URL matches
@@ -398,8 +438,25 @@ def screen_text(text: str, terms: Sequence[IndTerm]) -> dict[str, dict[str, int]
     return out
 
 
+_SUBJECT_TH = re.compile(r"(?:เรื่อง|ว่าด้วย)\s*(?=\S)")
+_PARENT_ACT_TH = re.compile(r"\s*(?:ตาม|แห่ง|ภายใต้)(?:พระราชบัญญัติ|พระราชกำหนด|กฎหมายว่าด้วย|มาตรา).*$")
+
+
+def subject_of(title: str) -> str:
+    """What a Thai instrument is ABOUT: its title without the issuer that opens it and the
+    parent Act that closes it. The Personal Data Protection Committee's name holds the words
+    "personal data protection", so its notice on staff uniforms matched as well as its notice
+    on cross-border transfer. Any other title is returned whole."""
+    t = " ".join((title or "").split())
+    m = _SUBJECT_TH.search(t)
+    if not m or not _THAI.search(t):
+        return t
+    rest = t[m.end():]
+    return _PARENT_ACT_TH.sub("", rest).strip() or rest
+
+
 def screen_title(title: str, terms: Sequence[IndTerm]) -> dict[str, dict[str, int]]:
-    low = " ".join((title or "").split()).casefold()
+    low = subject_of(title).casefold()
     out: dict[str, dict[str, int]] = {}
     for t in terms:
         if term_in(compile_term(t.text), low):
@@ -432,14 +489,36 @@ _KIND_NOISE = re.compile(
     r"webinar|workshop|holiday|annual report|newsletter|speech|quiz|award|photo|video|"
     r"advertisement|empanelment|auction of|e-?auction|minutes of|conference|hosts|"
     r"inaugurat\w*|launch(?:es|ed)?|felicitat\w*)\b|"
-    r"ประกวดราคา|จัดซื้อ|จัดจ้าง|รับสมัคร|ขายทอดตลาด|ราคากลาง|ผู้ชนะ|ข่าว|รับฟังความคิดเห็น|"
-    r"รายงานการประเมินผล|^\s*(?:\d+[.)]\s*)?ร่าง|สรุปสาระ|ประกาศรายชื่อ", re.I)
+    r"ประกวดราคา|จัดซื้อ|จัดจ้าง|รับสมัคร|ขายทอดตลาด|ราคากลาง|ผู้ชนะ|ข่าว(?!กรอง|สาร)|รับฟังความคิดเห็น|"
+    r"รายงานการประเมินผล|^\s*(?:\d+[.)]\s*)?ร่าง|สรุปสาระ|ประกาศรายชื่อ|"
+    # What a ministry prints ABOUT its Acts: leaflets, infographics, "the gist of …", a book.
+    # (ข่าว above is "news"; ข่าวกรอง is intelligence and ข่าวสาร information, both law subjects.)
+    r"แผ่นพับ|อินโฟกราฟิก|สาระสำคัญ|พิมพ์ครั้งที่", re.I)
 
 
 def is_noise(title: str) -> bool:
     """A listing row that is not an instrument at all — a press release, a tender, a vacancy,
     a public-consultation notice, an evaluation report. Dropped before screening."""
     return bool(_KIND_NOISE.search(title or ""))
+
+
+#: A row that only CHANGES another instrument: its text is "in regulation 5, for …", and what is
+#: in force is the instrument it changes. Read and returned after every principal one.
+_AMENDS_ONLY = re.compile(
+    r"\bmodifications?\s+(?:to|in|of)\b|\bamendments?\s+(?:to|in)\b|\bextension of\b|"
+    r"\bclarifications?\b|ฉบับที่\s*(?:[๒-๙2-9]|[๑1][๐-๙0-9])|แก้ไขเพิ่มเติม|แก้คำผิด", re.I)
+#: … unless it is the principal instrument printed with its changes in it.
+_CONSOLIDATED = re.compile(
+    r"\bas amended\b|\bupdated (?:as on|up ?to|till)\b|\bconsolidated\b|\bamended up ?to\b", re.I)
+
+
+def amends_only(title: str) -> bool:
+    from ..rdtii import instrument
+    t = title or ""
+    if _CONSOLIDATED.search(t):
+        return False
+    return bool(_AMENDS_ONLY.search(t)) or \
+        instrument.classify(t) is instrument.Status.AMENDING
 
 
 def _title_words(terms: Sequence[IndTerm]) -> dict[str, set[str]]:
@@ -492,7 +571,7 @@ def prerank(rows: Sequence[Row], terms: Sequence[IndTerm], run_inds: Sequence[st
     words = _title_words([t for t in terms if t.indicator in set(run_inds)])
     scored: list[tuple[float, Row]] = []
     for r in rows:
-        low = (r.title or "").casefold()
+        low = subject_of(r.title).casefold()
         voc = 0.0
         for ind in run_inds:
             ws = words.get(ind) or set()
@@ -511,7 +590,9 @@ def prerank(rows: Sequence[Row], terms: Sequence[IndTerm], run_inds: Sequence[st
             kind = 0.0
         scored.append((round(0.55 * voc + 0.25 * name + 0.20 * kind, 4), r))
     scored.sort(key=lambda s: (-s[0], content_key(s[1])))
-    return diversify(scored, key=lambda s: s[1].title)
+    whole = [s for s in scored if not amends_only(s[1].title)]
+    return diversify(whole, key=lambda s: s[1].title) + \
+        [s for s in scored if amends_only(s[1].title)]
 
 
 _TITLE_TOKEN = re.compile(r"[^\W\d_]{3,}", re.U)
@@ -526,11 +607,38 @@ def _title_tokens(title: str) -> frozenset[str]:
     return frozenset(toks)
 
 
-def near_duplicate(a: str, b: str, threshold: float = 0.7) -> bool:
+_SECTION_NAMED = re.compile(r"(?:มาตรา|\bsections?|\brules?|\bregulations?)\s*([๐-๙0-9]{1,3})(?![๐-๙0-9])",
+                            re.I)
+
+
+def _sections_named(title: str) -> frozenset[str]:
+    return frozenset(m.translate(_THAI_DIGITS) for m in _SECTION_NAMED.findall(title or ""))
+
+
+def boilerplate(titles: Sequence[str]) -> frozenset[str]:
+    """Words more than a third of a listing's titles share: the issuer's own name. Counted as
+    likeness, they made "<Authority> (Banking) Regulations" a copy of "<Authority>
+    (Operations) Regulations" and sent the second behind two hundred circulars."""
+    if len(titles) < 8:
+        return frozenset()
+    df: dict[str, int] = {}
+    for t in titles:
+        for w in _title_tokens(t):
+            df[w] = df.get(w, 0) + 1
+    return frozenset(w for w, n in df.items() if n * 3 > len(titles))
+
+
+def near_duplicate(a: str, b: str, threshold: float = 0.7,
+                   ignore: frozenset[str] = frozenset()) -> bool:
     """Two listing titles that are one instrument issued per entity type (a regulator that
     re-issues one direction for commercial banks, payments banks, small finance banks …), or
-    one instrument and its consolidated update. Token-set Jaccard. Pure."""
+    one instrument and its consolidated update. Token-set Jaccard over the words that are not
+    `ignore` (`boilerplate`). Two notices made under DIFFERENT sections of an Act are two
+    instruments, however alike they read. Pure."""
+    if _sections_named(a) != _sections_named(b):
+        return False
     ta, tb = _title_tokens(a), _title_tokens(b)
+    ta, tb = (ta - ignore) or ta, (tb - ignore) or tb
     if not ta or not tb:
         return False
     return len(ta & tb) / len(ta | tb) >= threshold
@@ -539,15 +647,22 @@ def near_duplicate(a: str, b: str, threshold: float = 0.7) -> bool:
 def diversify(items, key, threshold: float = 0.7):
     """Stable reorder: an item whose title near-duplicates an EARLIER item's moves behind every
     distinct one, so a screening or document budget covers instrument families, not one
-    family's per-entity copies. Nothing is dropped. Pure."""
-    firsts, later, seen = [], [], []
+    family's per-entity copies. Of two copies the one printed with its amendments goes first.
+    Nothing is dropped. Pure."""
+    items = list(items)
+    common = boilerplate([key(it) for it in items])
+    firsts, later = [], []
     for it in items:
         t = key(it)
-        if any(near_duplicate(t, s, threshold) for s in seen):
-            later.append(it)
-        else:
-            seen.append(t)
+        twin = next((k for k, f in enumerate(firsts)
+                     if near_duplicate(t, key(f), threshold, common)), None)
+        if twin is None:
             firsts.append(it)
+        elif _CONSOLIDATED.search(t) and not _CONSOLIDATED.search(key(firsts[twin])):
+            later.append(firsts[twin])
+            firsts[twin] = it
+        else:
+            later.append(it)
     return firsts + later
 
 
@@ -698,8 +813,12 @@ def walk_listing(client, spec: dict, base_url: str, pacer: _Pacer, log: Log,
             n += 1
             if resp is None:
                 continue
-            got = parse_html_listing(resp.text, u, spec["link_pattern"],
-                                     spec.get("title_from", "anchor"))
+            if spec.get("link_attr"):
+                got = parse_attr_listing(resp.text, u, spec["link_pattern"], spec["link_attr"],
+                                         spec.get("heading_attr"))
+            else:
+                got = parse_html_listing(resp.text, u, spec["link_pattern"],
+                                         spec.get("title_from", "anchor"))
             added = _take(got)
             if spec.get("follow_pattern") and followed < int(spec.get("follow_max") or 10):
                 for f in follow_links(resp.text, u, spec["follow_pattern"]):
@@ -776,6 +895,27 @@ def _robots_ok(url: str) -> bool:
         return False
 
 
+_PRINT_NOTE = re.compile(
+    r"^\s*consolidated\s+|[\s,(\[–-]*\b(?:as\s+)?(?:amended|updated)\s+(?:as on|up\s*to|upto|till)\b.*$",
+    re.I)
+
+
+def one_print_each(kept):
+    """Of the prints of ONE instrument (the original and its texts "as amended up to …"), the
+    newest amended one, with the best score any of them earned. Three prints of one regulation
+    are one law, and they took three of the lane's places. Pure; input order is kept."""
+    groups: dict[str, list] = {}
+    for k in kept:
+        base = _norm_title(_PRINT_NOTE.sub("", k[1].title)).strip(" .,()")
+        groups.setdefault(base or k[1].url, []).append(k)
+    out = []
+    for g in groups.values():
+        best = min(g, key=lambda k: (not _CONSOLIDATED.search(k[1].title), content_key(k[1])))
+        out.append((max(k[0] for k in g), *best[1:]))
+    out.sort(key=lambda k: (-k[0], content_key(k[1])))
+    return out
+
+
 def _relevance(hits: int) -> float:
     """0.62–0.90: above a web-search hit, below a statute the statute portal matched by name
     (the same band the other screened lanes use — `cn_gazette.score`, `wp_regulator`)."""
@@ -813,6 +953,19 @@ def rank_screened(results, run_inds: Sequence[str]) -> list[tuple[float, Row, di
            for s, r, mine, mode, pre in raw]
     out.sort(key=lambda k: (-k[0], content_key(k[1])))
     return out
+
+
+def _family(row: Row, economy: Economy) -> str | None:
+    """What kind of document a row is: as its listing files it (`family:`), else as its title
+    says, else as the headings above it in the register say."""
+    from ..rdtii.document_family import classify
+    spec = row.extra.get("spec") or {}
+    if spec.get("family"):
+        return spec["family"]
+    got = classify(row.title, economy.value)
+    for head in reversed((row.extra.get("section") or "").split(" > ")):
+        got = got or classify(head, economy.value)
+    return got
 
 
 def search_regulator_listing(client, src: dict, query: str, economy: Economy, indicators,
@@ -927,14 +1080,17 @@ def search_regulator_listing(client, src: dict, query: str, economy: Economy, in
         _save(cache)
 
     # 4. keep, rank, attribute
-    kept = rank_screened(results, run_inds)
+    kept = one_print_each(rank_screened(results, run_inds))
     max_docs = int(src.get("max_docs") or _DEFAULT_MAX_DOCS)
     docs: list[DiscoveredDoc] = []
     shown: list[str] = []
+    common = boilerplate([r.title for _, r in ranked])
+    # Consolidated prints first among equals, so the copy that is demoted is the bare one.
+    kept.sort(key=lambda k: not _CONSOLIDATED.search(k[1].title))
     for score, r, mine, mode in kept:
         # A per-entity copy of an instrument already kept ranks below every distinct one —
         # the score is what the run's final cut sorts by, so the demotion has to live there.
-        if any(near_duplicate(r.title, t) for t in shown):
+        if amends_only(r.title) or any(near_duplicate(r.title, t, ignore=common) for t in shown):
             score -= 0.15
         else:
             shown.append(r.title)
@@ -947,6 +1103,7 @@ def search_regulator_listing(client, src: dict, query: str, economy: Economy, in
         d = portal.make_doc(economy, url, r.title, name, law_name=r.title,
                             fmt=DocFormat.PDF_TEXT if is_pdf else DocFormat.HTML,
                             score=round(min(0.95, score), 4))
+        d.document_family = _family(r, economy) or d.document_family
         for ind, ts in mine.items():
             for t in ts:
                 PI.attribute(d, PI.Term(t, (ind,)))

@@ -303,6 +303,10 @@ sources:
     # Notices of issuance (关于印发《X》的通知) are opened and kept under X's own name when the
     # page prints X's text — adapter_china._resolve_issuance_notices; at most this many per call.
     issuance_notice_checks: 15
+    # Result pages read per search term, and instrument pages read in full to rank them
+    # (2026-12-23; adapter_china._screen_full_text). The search returns ten rows a page.
+    search_pages: 2
+    max_screen: 130
     notes: >
       THE PRIMARY CHINA LANE — listed first because it is the one that actually yields statute
       text. cac.gov.cn publishes the national laws as ordinary server-rendered pages, so an
@@ -642,7 +646,12 @@ sources:
         title_field: Title
         date_field: PublishDate
         url_template: "https://ifsca.gov.in/CommonDirect/DownloadFile?id={PhotoFileID}&fileName={PhotoFileName}"
-    max_screen: 40
+    # 150, was 40 (2026-12-23). The four categories hold about 330 rows and the authority's own
+    # regulations are a hundred of them; at 40 the title order spent the budget on circulars and
+    # amendments and never opened regulations with record-keeping duties of their own. Principal
+    # instruments are read first now, amendments last. Read once, then cached by address.
+    max_screen: 150
+    budget_s: 600
     # 25, was 10 (2026-12-22). Of the 40 rows read, 12 match a pillar-6 indicator and 25 a
     # pillar-7 one, and the ten-slot cut dropped instruments with duties of their own (the
     # cyber-security guidelines for ALL regulated entities, the banking and finance-company
@@ -882,8 +891,8 @@ sources:
         title_field: doctitle
         url_field: doclink
     max_screen: 30
-    max_docs: 8
-    adds_docs: 8
+    max_docs: 16                     # was 8: 25 of the 28 rows match pillar 7 and all are binding
+    adds_docs: 16
     probed: "2026-12-19: the site's own listing JSON answers 200 (standardlaw.json 24 KB, 67 links)"
   - economy: TH
     name: Bank of Thailand — payment-systems notifications & circulars
@@ -909,10 +918,22 @@ sources:
         link_pattern: '/law/detail/\d+'
         follow_pattern: 'mdes\.go\.th/law/\d+/?$'   # the index's own "see all" section pages
         follow_max: 8
-    max_screen: 25
-    max_docs: 4
-    adds_docs: 4
-    probed: "2026-12-19: server-rendered /law index with section pages (/law/<n>) listing /law/detail/<n> rows"
+      # The same page also draws the ministry's REGISTER: every decree, ministerial regulation,
+      # rule and notification under each Act it administers (computer crime, cyber security,
+      # electronic transactions, personal data …), as a tree whose rows are opened by a script
+      # from `data-link` and are no <a href>. The committees' own sites are closed to us
+      # (pdpc.or.th sits behind a bot check), so this ministry's register is where their
+      # notifications can be read. 535 rows, 280 of them headings (2026-12-23).
+      - kind: html
+        url: https://mdes.go.th/law
+        link_pattern: '/law/detail/\d+'
+        link_attr: data-link
+        heading_attr: data-header
+    max_screen: 130
+    budget_s: 480
+    max_docs: 20
+    adds_docs: 20
+    probed: "2026-12-23: server-rendered /law index with section pages (/law/<n>) and the register's data-link rows; a row's address answers with the instrument itself (application/pdf)"
   - economy: ID
     name: Database Peraturan JDIH BPK
     base_url: https://peraturan.bpk.go.id

@@ -388,3 +388,67 @@ def test_rows_left_unscreened_by_the_time_budget_are_reported(monkeypatch, fake_
     lines: list[str] = []
     R.search_regulator_listing(None, _src(), "", Economy.IN, get_indicators(7), log=lines.append)
     assert any("NOT screened (time budget" in ln for ln in lines)
+
+
+# ─────────────────────────── registers, prints and copies (2026-12-23) ───────────────────────────
+REGISTER = """
+<ul><li data-link="/law/detail/1" data-header="1">Notifications under the Harbour Act
+  <ul><li data-link="/law/detail/2" data-header="0">Harbour Board Notice on pilot records</li>
+      <li data-link="/law/detail/3" data-header="0">Harbour Board Notice on buoys</li></ul></li>
+<li data-link="/news/9" data-header="0">Opening hours</li></ul>
+"""
+
+
+def test_a_register_whose_rows_are_attributes_not_links_is_read():
+    rows = R.parse_attr_listing(REGISTER, "https://reg.example.gov/law", r"/law/detail/\d+",
+                                "data-link", "data-header")
+    assert [r.url for r in rows] == ["https://reg.example.gov/law/detail/2",
+                                     "https://reg.example.gov/law/detail/3"]
+    assert rows[0].title == "Harbour Board Notice on pilot records"      # not its neighbour's text
+    assert rows[0].extra["section"] == "Notifications under the Harbour Act"
+
+
+def test_a_row_takes_its_family_from_the_listing_then_its_title_then_its_heading():
+    from backend.rdtii import document_family as F
+    row = R.Row(url="u", title="Pilot records", extra={"section": "Guidelines > Pilots"})
+    assert R._family(row, Economy.IN) == F.GUIDELINE
+    row.extra["spec"] = {"family": F.LICENCE}
+    assert R._family(row, Economy.IN) == F.LICENCE
+
+
+def test_an_amending_row_is_read_after_every_principal_one():
+    rows = [R.Row(url=f"u{i}", title=t) for i, t in enumerate(
+        ["Clarification on record keeping", "Harbour (Buoys) Regulations, 2020",
+         "Harbour (Records) Regulations, 2019 as amended up to May 1, 2024"])]
+    order = [r.url for _, r in R.prerank(rows, [], ["P7-I3"])]
+    assert order[-1] == "u0"
+    assert not R.amends_only(rows[2].title)
+
+
+def test_the_issuers_name_does_not_make_two_instruments_alike():
+    subjects = ["Banking", "Pilots", "Buoys", "Insurance", "Bullion", "Listing", "Funds", "Audit"]
+    titles = [f"International Harbour Services Centres Authority ({s}) Regulations"
+              for s in subjects]
+    common = R.boilerplate(titles)
+    assert R.near_duplicate(titles[0], titles[1])
+    assert not R.near_duplicate(titles[0], titles[1], ignore=common)
+    # nor are two notices under different sections of one Act
+    assert not R.near_duplicate("Notice on data sent abroad under section 28 of the Harbour Act",
+                                "Notice on data sent abroad under section 29 of the Harbour Act")
+
+
+def test_a_thai_title_is_matched_on_its_subject():
+    title = "ประกาศคณะกรรมการคุ้มครองข้อมูลส่วนบุคคล เรื่อง เครื่องแบบพนักงาน"
+    assert R.subject_of(title) == "เครื่องแบบพนักงาน"
+    assert R.screen_title(title, [R.IndTerm("P7-I1", "คุ้มครองข้อมูลส่วนบุคคล")]) == {}
+
+
+def test_one_instrument_takes_one_place_however_often_it_was_reprinted():
+    def k(score, title, date):
+        return (score, R.Row(url=title, title=title, date=date), {"P7-I3": {"t": 1}}, "text")
+    got = R.one_print_each([
+        k(0.80, "Harbour (Funds) Regulations, 2025", "01/02/2025"),
+        k(0.70, "Harbour (Funds) Regulations, 2025, as amended up to January 30, 2026", "30/01/2026"),
+        k(0.60, "Harbour (Funds) Regulations, 2025 (Amended up to July 30, 2025)", "30/07/2025"),
+        k(0.50, "Harbour (Funds) Regulations, 2022", "01/01/2022")])
+    assert [(s, r.date) for s, r, *_ in got] == [(0.80, "30/01/2026"), (0.50, "01/01/2022")]
