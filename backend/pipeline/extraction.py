@@ -814,9 +814,10 @@ _SECTION_BODY_RE = re.compile(r"(?m)^\s*\d{1,4}[A-Za-z]{0,2}\.\s*[‐-―]?\s*\(
 # arrangement of a kind referred to" (AU AML/CTF Act s 37B), and everything from there to the next
 # heading was deleted. Any case: Malaysia's small-caps text layer reads "aRRanGement of seCtions".
 _ARRANGEMENT_HDR_RE = re.compile(
-    rf"(?im)^[ \t{HEADING_MARK}]*ARRANGEMENT[ \t]+OF[ \t]+(?:SECTIONS?|PROVISIONS?|CLAUSES?|ARTICLES?|"
-    r"REGULATIONS?|RULES?|PARAGRAPHS?|BY-?LAWS?|PARTS?|CHAPTERS?|ORDERS?)\b")
-_ENACTING_RE = re.compile(r"\b(?:ENACTED by|Be it enacted|enacts as follows|hereby enact)", re.I)
+    rf"(?im)^[ \t{HEADING_MARK}]*(?:SUSUNAN[ \t]+(?:SEKSYEN|PERATURAN|PERENGGAN)|"   # Malay Acts
+    r"ARRANGEMENT[ \t]+OF[ \t]+(?:SECTIONS?|PROVISIONS?|CLAUSES?|ARTICLES?|"
+    r"REGULATIONS?|RULES?|PARAGRAPHS?|BY-?LAWS?|PARTS?|CHAPTERS?|ORDERS?))\b")
+_ENACTING_RE = re.compile(r"\b(?:DIPERBUAT oleh|ENACTED by|Be it enacted|enacts as follows|hereby enact)", re.I)
 
 
 def _strip_arrangement_toc(text: str) -> str:

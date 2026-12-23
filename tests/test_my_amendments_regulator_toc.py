@@ -404,3 +404,19 @@ def test_an_act_named_by_the_fragment_outranks_one_that_only_contains_it(monkeyp
     monkeypatch.setattr(discovery, "_load_my_catalogue", lambda *a, **k: recs)
     docs = discovery._search_my_catalogue(None, {}, "harbours act", Economy.MY, [], lambda m: None)
     assert [d.relevance_score for d in docs] == [1.0, 1.0, 0.80]
+
+
+def test_a_malay_text_is_dropped_only_for_an_act_that_has_an_english_one():
+    from backend.pipeline.discovery import _prefer_english_my
+
+    def act(n, url, title):
+        d = _doc(title, url)
+        d.law_number = n
+        return d
+    base = "https://lom.agc.gov.my/ilims/upload/portal/akta/LOM/"
+    en = act("101", base + "EN/Act 101.pdf", "HARBOURS ACT 1990")
+    ms = act("101", base + "MY/Akta 101.pdf", "HARBOURS ACT 1990")
+    only_ms = act("102", base + "MY/Akta 102 - TPPUU).pdf", "PILOTS ACT 1991")
+    page = act(None, base + "MY/Akta lama.pdf", "Halaman utama")
+    assert _prefer_english_my([en, ms, only_ms, page]) == [en, only_ms]
+    assert _prefer_english_my([ms, only_ms]) == [ms, only_ms]

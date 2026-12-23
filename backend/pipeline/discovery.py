@@ -604,9 +604,22 @@ def _prefer_english_my(docs: list[DiscoveredDoc]) -> list[DiscoveredDoc]:
     quality, so we filter them out.  Falls back to the full list when NO English
     document can be identified (e.g. the act was never translated), so we still
     surface something rather than returning nothing.
+
+    "When an English version exists" is asked per ACT, by its number. Asked of the whole list, it
+    dropped the Security Offences (Special Measures) Act from every pillar-7 run: the portal files
+    only a Malay text of it, and some other Act's English one was enough to throw it away.
     """
     english = [d for d in docs if not _is_malay_my(d)]
-    return english if english else docs
+    if not english:
+        return docs
+    have = {_my_number(d) for d in english}
+    return [d for d in docs if not _is_malay_my(d)
+            or ((n := _my_number(d)) is not None and n not in have)]
+
+
+def _my_number(d: DiscoveredDoc) -> str | None:
+    """"my-747", from the catalogue's own number or the file name."""
+    return f"my-{d.law_number.strip().lower()}" if d.law_number else _my_act_id(d.source_url)
 
 
 def _clean_source_url(economy: Economy, url: str) -> str:

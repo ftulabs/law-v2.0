@@ -141,3 +141,12 @@ def test_thai_clauses_read_by_ocr_without_the_space():
     assert [b[2] for b in _boundaries(ocr, Economy.TH)] == ["ข้อ ๑", "ข้อ ๒", "ข้อ ๓", "ข้อ ๔"]
     clean = f"ข้อ ๑ {body}\nข้อ ๒ {body}\nข้อ ๓ ตามความใน\nข้อ ๔วรรคสอง {body}\n"
     assert [b[2] for b in _boundaries(clean, Economy.TH)] == ["ข้อ ๑", "ข้อ ๒", "ข้อ ๓"]
+
+
+def test_a_malay_act_does_not_give_its_contents_as_sections():
+    from backend.pipeline.extraction import _strip_arrangement_toc
+    text = ("AKTA PELABUHAN CONTOH 2012\nSUSUNAN SEKSYEN\nSeksyen\n1. Tajuk ringkas\n2. Tafsiran\n"
+            "AKTA PELABUHAN CONTOH 2012\nDIPERBUAT oleh Parlimen Malaysia seperti yang berikut:\n"
+            "Tajuk ringkas\n1. (1) Akta ini bolehlah dinamakan Akta Pelabuhan Contoh.\n")
+    assert "2. Tafsiran" not in _strip_arrangement_toc(text)
+    assert "1. (1) Akta ini" in _strip_arrangement_toc(text)
