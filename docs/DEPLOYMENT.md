@@ -160,6 +160,7 @@ directory) or as an environment variable. [`.env.example`](../.env.example) list
 | `OPENROUTER_API_KEY` | empty | Key for engine A, engine B and the helper models |
 | `OPENROUTER_MODEL` | `deepseek/deepseek-v4-flash` | The grader (declared engine A). Engine B: `google/gemini-3.7-flash` |
 | `OPENROUTER_REASONING` | `off` | Reasoning for hybrid models |
+| `OPENROUTER_FALLBACK_ENABLED` | `true` | `false`: a failed call is counted, never re-sent to another (paid) model. A `:free` model never falls back to a paid one, and runs no paid second-pass or second-opinion model |
 | `VERIFY_ENABLED` / `VERIFY_MODEL` | `true` / `deepseek/deepseek-v4-pro-0813` | Second-pass quote check on accepted rows |
 | `LOCAL_LLM_BASE_URL` / `LOCAL_LLM_MODEL` | `http://localhost:11434/v1` / `llama3.1` | Any OpenAI-compatible server (Ollama, vLLM) for `LLM_PROVIDER=local` |
 | `OCR_PROVIDER` | `rapidocr` | `rapidocr` · `paddle` · `tesseract` · `markitdown` · `vlm` · `azure` · `mock` |

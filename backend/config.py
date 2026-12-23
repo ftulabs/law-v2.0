@@ -103,6 +103,11 @@ class Settings(BaseSettings):
     # burst limits; a busy free/stealth model can stay 429 for minutes, so raise it (env
     # OPENROUTER_BACKOFF_CAP) rather than letting the call fall through to failover.
     openrouter_backoff_cap: int = 8
+    # OPENROUTER_FALLBACK_ENABLED. True: a model that fails is replaced, per call, by the next
+    # one in the PAID pool (registry.OPENROUTER_PAID_MODELS). False: only the chosen model is
+    # asked, and a failure is counted as a failed call. A `:free` model never falls back to a
+    # paid one, whatever this says.
+    openrouter_fallback_enabled: bool = True
     # ── which UPSTREAM provider serves the model, and why it is pinned ──
     #
     # OpenRouter is a router: one model id is served by a dozen different companies on

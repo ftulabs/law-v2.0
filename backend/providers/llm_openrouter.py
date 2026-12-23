@@ -67,6 +67,10 @@ def _is_rate_limited(e: Exception) -> bool:
     return code == 429 or type(e).__name__ == "RateLimitError" or "429" in str(e)[:200]
 
 
+def is_free_model(model: str | None) -> bool:
+    return (model or "").strip().endswith(":free")
+
+
 class OpenRouterLLM(LLMProvider):
     name = "openrouter"
 
@@ -241,14 +245,21 @@ class OpenRouterLLM(LLMProvider):
         raise RuntimeError(f"All OpenRouter models failed (last: {last_err})")
 
     def _candidates(self) -> list[str]:
-        """Chosen model first, then the paid failover pool (no `:free` models)."""
+        """Chosen model first, then the paid failover pool (no `:free` models).
+
+        The chosen model ALONE when fallback is switched off. A `:free` model only ever falls
+        back to another `:free` one: a free run must not spend money or mix graders, and a 429
+        that outlasted its retries used to do both without a word."""
+        if not settings.openrouter_fallback_enabled:
+            return [self._chosen]
         try:
             from .registry import OPENROUTER_PAID_MODELS as paid
         except Exception:
             paid = []
         ordered, seen = [], set()
+        free_only = is_free_model(self._chosen)
         for m in [self._chosen, *paid]:
-            if m and m not in seen:
+            if m and m not in seen and (is_free_model(m) or not free_only):
                 seen.add(m)
                 ordered.append(m)
         return ordered

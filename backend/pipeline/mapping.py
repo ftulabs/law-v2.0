@@ -391,6 +391,12 @@ def _build_crosscheck(primary: LLMProvider, log):
     second opinions, and mock must stay deterministic for offline runs."""
     if not settings.crosscheck_enabled or primary.name != "openrouter":
         return (None, None, "", None)
+    # A free run stays free: the panel is made of other models, and paid ones would bill it.
+    if str(getattr(primary, "model_version", "")).endswith(":free") and not all(
+            m.endswith(":free") for m in (settings.crosscheck_model,
+                                          settings.crosscheck_tiebreak_model)):
+        log("[crosscheck] disabled: the grader is a :free model and the panel models are paid")
+        return (None, None, "", None)
     try:
         second = get_llm_provider("openrouter", model=settings.crosscheck_model)
         tiebreak = get_llm_provider("openrouter", model=settings.crosscheck_tiebreak_model)
@@ -754,6 +760,10 @@ def _checker_llm(llm, log):
     except Exception:  # noqa: BLE001
         return llm
     if not model or not isinstance(llm, OpenRouterLLM) or model == getattr(llm, "_chosen", None):
+        return llm
+    if str(getattr(llm, "_chosen", "")).endswith(":free") and not model.endswith(":free"):
+        log(f"[verify] second-pass check on the grader itself: {model} is paid and the "
+            "grader is a :free model")
         return llm
     log(f"[verify] second-pass check on {model}")
     return OpenRouterLLM(settings.openrouter_api_key, model)

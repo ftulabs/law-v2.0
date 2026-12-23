@@ -204,6 +204,8 @@ There is no separate `LLM_MODEL` variable: each provider has its own model varia
 (`OPENROUTER_MODEL`, `ANTHROPIC_MODEL`, `OPENAI_MODEL`, `GEMINI_MODEL`, `LOCAL_LLM_MODEL`).
 Reasoning is switched off for engine A (`OPENROUTER_REASONING=off`); Gemini 3.7 Flash cannot
 switch it off and runs with its own default.
+A failed OpenRouter call is re-sent to a paid failover model unless
+`OPENROUTER_FALLBACK_ENABLED=false`; a `:free` model never is.
 
 Two helper models run alongside whichever engine grades, both on OpenRouter:
 
@@ -270,9 +272,9 @@ Built in and on by default — nothing to configure.
 
 | Setting | Value | Where it is set |
 | :--- | :--- | :--- |
-| Max requests per second per host | 1 (a 1-second gap per host; 2 s for `sso.agc.gov.sg`, which answers pressure with empty pages; a larger `Crawl-delay` from the host wins) | [`backend/config.py:284`](backend/config.py#L284) `crawl_delay_seconds`, applied in [`backend/pipeline/fetch.py:106`](backend/pipeline/fetch.py#L106) `_polite_wait` |
+| Max requests per second per host | 1 (a 1-second gap per host; 2 s for `sso.agc.gov.sg`, which answers pressure with empty pages; a larger `Crawl-delay` from the host wins) | [`backend/config.py:289`](backend/config.py#L289) `crawl_delay_seconds`, applied in [`backend/pipeline/fetch.py:106`](backend/pipeline/fetch.py#L106) `_polite_wait` |
 | Parallel requests per host | 1 (documents are fetched one after another) | [`backend/pipeline/orchestrator.py:640`](backend/pipeline/orchestrator.py#L640) — sequential fetch loop |
-| robots.txt respected | yes | [`backend/config.py:292`](backend/config.py#L292) `crawl_respect_robots`; enforced at [`backend/pipeline/fetch.py:184`](backend/pipeline/fetch.py#L184) (downloads) and [`backend/pipeline/portal.py:93`](backend/pipeline/portal.py#L93) (portal listing pages) |
+| robots.txt respected | yes | [`backend/config.py:297`](backend/config.py#L297) `crawl_respect_robots`; enforced at [`backend/pipeline/fetch.py:184`](backend/pipeline/fetch.py#L184) (downloads) and [`backend/pipeline/portal.py:93`](backend/pipeline/portal.py#L93) (portal listing pages) |
 
 - A skipped URL is logged with its reason, never dropped silently.
 - A robots.txt that answers with a server error is treated as *disallowed*, except for hosts
