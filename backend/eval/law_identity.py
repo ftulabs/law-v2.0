@@ -104,6 +104,11 @@ INSTITUTION_ABBREVIATIONS: dict[str, str] = {
     "IRDAI": "Insurance Regulatory and Development Authority of India",
     "SEBI": "Securities and Exchange Board of India",
     "RBI": "Reserve Bank of India",
+    # subjects a financial regulator's listing writes as letters
+    "AML": "Anti Money Laundering",
+    "CFT": "Counter Terrorist Financing",
+    "KYC": "Know Your Customer",
+    "COB": "on Conduct of Business",
 }
 #: Thai runs words together, so the abbreviation may be glued to the instrument word before it.
 _ABBR_LEAD = ("ประกาศ", "ระเบียบ", "ข้อบังคับ", "คำสั่ง", "มติ", "ของ")
@@ -129,6 +134,15 @@ def expand_institutions(text: str, table: dict[str, str] | None = None) -> str:
     return _abbr_regex(table).sub(lambda m: table[m.group(1)], text)
 
 
+#: Which print of the text a listing offers ("– updated as on August 3, 2026", "as amended up to
+#: …", "v6.0"): the name of the instrument ends before it.
+_PRINT = re.compile(r"[\s,(\[–-]*\b(?:(?:as\s+)?(?:amended|updated)\s+(?:as\s+on|up\s*to|till)\b"
+                    r".*$|v\d+(?:\.\d+)*\s*$)", re.I | re.S)
+_LATIN_ACCENT = re.compile(r"[\u00c0-\u00f6\u00f8-\u00ff]")
+#: "(Guidelines for Harbour Rules) Rules, 2011": a word a listing typed twice.
+_TWICE = re.compile(r"\b([a-z]{4,}) \1\b")
+
+
 def norm_name(text: str) -> str:
     """`linkage._norm`, made safe for combining marks and non-ASCII digits.
 
@@ -136,12 +150,14 @@ def norm_name(text: str) -> str:
     alphanumeric nor a combining mark becomes a space, then linkage's Malay→English phrases,
     year and noise-word rules apply unchanged — so on Latin text the result is `_norm`'s."""
     from .linkage import _MS_EN, _NOISE_RE, _YEAR_RE
-    t = unicodedata.normalize("NFC", fold_digits(text))
+    t = unicodedata.normalize("NFC", _PRINT.sub("", fold_digits(text)))
+    t = _LATIN_ACCENT.sub(lambda m: unicodedata.normalize("NFD", m.group())[0], t)
     for typed, canon in _THAI_SPELLING:
         t = t.replace(typed, canon)
     t = _BE_YEAR.sub(" ", expand_institutions(t)).lower()
     t = "".join(c if (c.isalnum() or _is_mark(c) or c.isspace()) else " " for c in t)
     t = re.sub(r"\s+", " ", t)
+    t = _TWICE.sub(r"\1", t)
     for rx, en in _MS_EN:
         t = rx.sub(en, t)
     t = _YEAR_RE.sub(" ", t)

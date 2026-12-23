@@ -344,3 +344,16 @@ def test_the_ministry_written_before_a_name_is_not_part_of_it():
     assert sl.same_law(k, sl._ident(["National Harbour Dredging Policy 2013"])) == ""
     # an authority's name IS part of its regulations' names
     assert li.without_issuer("Harbour Authority of Exampleland (Pilots) Regulations, 2015") is None
+
+
+def test_the_print_of_a_text_is_not_part_of_its_name():
+    match = lambda a, b: any(li.names_match(x, y) for x in li.name_keys([a])  # noqa: E731
+                             for y in li.name_keys([b]))
+    assert match("Harbour Dues Regulations 2021",
+                 "Harbour Dues Regulations, 2021, as amended up to September 10, 2026")
+    assert match("Harbour Handbook on Conduct of Business Directions 2023",
+                 "The Harbour Handbook COB Directions v6.0")
+    assert not match("Harbour Handbook on Conduct of Business Directions 2023",
+                     "The Harbour Handbook GEN Directions v5.0")
+    assert match("Harbour (Guidelines for Café) Rules 2011", "Harbour (Guidelines for Cafe Rules) Rules, 2011")
+    assert not match("Harbour Dues Regulations 2021", "Harbour Dues (Amendment) Regulations, 2021")
