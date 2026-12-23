@@ -25,12 +25,19 @@ Log = Callable[[str], None]
 DONE = "split"
 
 
+#: The regulator sweep's own classification -> the family every document carries. Collections of
+#: the statute portals ("Act", "SL") are left to the title.
+_FAMILY_OF_COLLECTION = {"code_of_practice": "code", "standard": "code", "guidance": "guideline",
+                         "licence": "licence", "regulation": "subsidiary", "strategy": "policy"}
+
+
 def _doc_for(law: dict, body_url: str, fmt: DocFormat) -> DiscoveredDoc:
     return DiscoveredDoc(
         doc_id=law["law_id"], economy=Economy(law["economy"]),
         title=law.get("title") or "", source_url=law.get("source_url") or body_url,
         portal=law.get("portal") or "corpus", fmt=fmt,
         law_number=law.get("law_number"), relevance_score=1.0,
+        document_family=_FAMILY_OF_COLLECTION.get(law.get("collection") or ""),
     )
 
 

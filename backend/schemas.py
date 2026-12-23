@@ -10,7 +10,7 @@ from __future__ import annotations
 from enum import Enum
 from typing import Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 
 # ─────────────────────────── enums ───────────────────────────
@@ -206,8 +206,23 @@ class DiscoveredDoc(BaseModel):
     # indicator. Discovery-time provenance only: nothing downstream grades on it.
     found_by_terms: list[str] = Field(default_factory=list)
     found_by_indicators: list[str] = Field(default_factory=list)
+    # What kind of document this is (`backend/rdtii/document_family.py`): an Act, a regulation, a
+    # guideline, a code, a licence … Set by the lane when its listing files rows by kind, else
+    # read from the title. None = the title does not say.
+    document_family: Optional[str] = None
+    # How extraction divided the text: "units" (its own articles, clauses, paragraphs),
+    # "whole" (one short text with nothing numbered in it), "passages" (long and nothing numbered:
+    # a citation can only name a position) or "empty". None = not extracted yet.
+    split_state: Optional[str] = None
     local_path: Optional[str] = None            # cached file
     raw_text: Optional[str] = None              # filled by extraction
+
+    @model_validator(mode="after")
+    def _family_from_title(self):
+        if self.document_family is None:
+            from .rdtii.document_family import classify             # noqa: PLC0415
+            self.document_family = classify(self.law_name or self.title, self.economy.value)
+        return self
 
 
 # ─────────────────────────── zone 2: extraction ───────────────────────────
