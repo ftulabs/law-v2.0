@@ -157,3 +157,14 @@ def test_an_indonesian_heading_with_a_space_inside_its_number():
     from backend.schemas import Economy
     text = "Pasal 40\nIsi pertama.\nPasal 4 1\nIsi kedua.\nPasal 42\nSesuai Pasal 4 1 huruf a.\n"
     assert [b[2] for b in _boundaries(text, Economy.ID)] == ["Pasal 40", "Pasal 41", "Pasal 42"]
+
+
+def test_thai_clauses_survive_a_lost_line_and_a_misread_digit():
+    from backend.pipeline.extraction import _boundaries
+    from backend.schemas import Economy
+    body = "ให้ผู้ประกอบการเก็บบันทึกรายการเรือ\n"
+    def labels(nums):
+        return [b[2] for b in _boundaries("".join(f"ข้อ{n}{body}" for n in nums), Economy.TH)]
+    assert labels(["๑", "๓", "๔"]) == ["ข้อ ๑", "ข้อ ๓", "ข้อ ๔"]           # ๒ lost by the reader
+    assert labels(["๑", "๒", "๔", "๓", "๔"]) == ["ข้อ ๑", "ข้อ ๒", "ข้อ ๓", "ข้อ ๔"]
+    assert labels([*"๑๒๓๔๕๖๗๘๙", "๑0", "ด๑", " ด๒"])[-3:] == ["ข้อ ๑๐", "ข้อ ๑๑", "ข้อ ๑๒"]

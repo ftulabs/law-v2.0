@@ -74,7 +74,8 @@ def spans() -> dict[str, str]:
 
 def flat(text: str) -> str:
     """Letters and digits only: a PDF's line breaks and spacing are not the law's."""
-    t = unicodedata.normalize("NFKC", text or "").casefold()
+    # Thai sara am is two marks, and the benchmark's own text layer lost the first one ("จ า")
+    t = unicodedata.normalize("NFKC", text or "").casefold().replace("\u0e4d", "")
     return "".join(c for c in t if c.isalnum() or unicodedata.category(c).startswith("M"))
 
 

@@ -313,9 +313,10 @@ _CLAUSE_RE_TH = re.compile(
     r"(?m)^[ \t]*(ข้อ[ \t]*([๐-๙\d]{1,3})(?:/[๐-๙\d]{1,3})?"
     r"(?:[ \t]*(?:ทวิ|ตรี|จัตวา)(?![ก-๛]))?)(?=[ \t]|$)")
 # A page read by OCR loses the space after the number ("ข้อ๗ให้สำนักงาน…"): the same clause, with a
-# letter that can begin a Thai word directly behind it. See `_clauses_th` for when it is used.
+# letter that can begin a Thai word directly behind it. "ด" before a digit is a misread "๑"
+# ("ข้อ ด๓"). See `_clauses_th` for when it is used.
 _CLAUSE_RE_TH_OCR = re.compile(
-    r"(?m)^[ \t]*(ข้อ[ \t]*([๐-๙\d]{1,3})(?:/[๐-๙\d]{1,3})?"
+    r"(?m)^[ \t]*(ข้อ[ \t]*((?:ด(?=[๐-๙\d]))?[๐-๙\d]{1,3})(?:/[๐-๙\d]{1,3})?"
     r"(?:[ \t]*(?:ทวิ|ตรี|จัตวา)(?![ก-๛]))?)(?=[ \t]|$|[ก-ฮเ-ไ\"“(])")
 # law.go.th's `content_all` has no line breaks at all, so a notice kept only as that text shows
 # its numbering INLINE: "1. เหตุผลในการออกประกาศ … 2. อำนาจตามกฎหมาย …". Taken only as an
@@ -335,7 +336,7 @@ _ANNEX_TITLE_RE_RU = re.compile(
     r"(?m)^[ \t]*(ПРАВИЛА|ПОРЯДОК|ПОЛОЖЕНИЕ|ТРЕБОВАНИЯ|ПЕРЕЧЕНЬ|РЕГЛАМЕНТ|МЕТОДИКА|СОСТАВ|"
     r"Правила|Порядок|Положение|Требования|Перечень|Регламент|Методика|Технические условия)\b")
 _THAI_DIGITS = str.maketrans("๐๑๒๓๔๕๖๗๘๙", "0123456789")
-_TO_THAI_DIGITS = str.maketrans("0123456789", "๐๑๒๓๔๕๖๗๘๙")
+_TO_THAI_DIGITS = str.maketrans("0123456789ด", "๐๑๒๓๔๕๖๗๘๙๑")
 # A notification's annex restarts its clause numbering at ข้อ ๑ under a heading of its own.
 # Without scoping, the last body clause swallowed the whole annex: the Cybersecurity
 # Committee's threat-levels notification became ข้อ ๑–๔ plus a "ข้อ ๕" of 20,000 characters.
@@ -348,19 +349,25 @@ def _clauses_th(text: str) -> list[tuple]:
 
     The cross-border transfer notice of 2023, read by OCR, writes "ข้อ๑", "ข้อ 3ใน": the strict
     form found none of its 14 clauses. The looser one is used only where it finds a longer run."""
-    strict, loose = _clause_run_th(text, _CLAUSE_RE_TH), _clause_run_th(text, _CLAUSE_RE_TH_OCR)
+    strict = _clause_run_th(text, _CLAUSE_RE_TH)
+    loose = _clause_run_th(text, _CLAUSE_RE_TH_OCR, gaps=True)
     if len(loose) < len(strict) + 2:
         return strict
     # the citation is written the way the notice prints it, whatever the reader did to the digits
-    return [(a, b, re.sub(r"ข้อ[ \t]*([๐-๙\d/]+)",
+    return [(a, b, re.sub(r"ข้อ[ \t]*([๐-๙\d/ด]+)",
                           lambda m: "ข้อ " + m.group(1).translate(_TO_THAI_DIGITS), label), c)
             for a, b, label, c in loose]
 
 
-def _clause_run_th(text: str, pattern: re.Pattern) -> list[tuple]:
+def _clause_run_th(text: str, pattern: re.Pattern, gaps: bool = False) -> list[tuple]:
+    """`gaps`: the reader may lose a whole line, clause ๒ with it. One number may then be passed
+    over, and only when it is nowhere later in the text (else this is a wrapped reference)."""
     out, want, scope = [], 1, None
-    for m in pattern.finditer(text):
-        n = int(m.group(2).translate(_THAI_DIGITS))
+    found = [(m, int(m.group(2).replace("ด", "๑").translate(_THAI_DIGITS)))
+             for m in pattern.finditer(text)]
+    for i, (m, n) in enumerate(found):
+        if gaps and out and n == want + 1 and all(k != want for _, k in found[i:]):
+            want = n
         if n == 1 and want > 3:
             h = None
             for h in _ANNEX_HEAD_TH.finditer(text, max(0, m.start() - 600), m.start()):
