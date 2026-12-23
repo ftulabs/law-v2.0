@@ -254,6 +254,29 @@ Priority order. `[ ]` not started · `[~]` in progress · `[x]` done (move to §
     OCR (unchecked, not wrong), 1 is unexplained.**
   - **Gaps:** `dg.th` (2 files) and `www.ratchakitcha.soc.go.th` (1) answered 403 and were not
     asked again; one MeitY record answers 401.
+- **DISCOVERY WIDENED, 2026-12-24, no graded run yet: 129 "not discovered" items re-measured.**
+  `tools/measure_not_discovered.py` (discovery + fetch + split, no grader), seven economies:
+  the cited law is now found for **3 → 66 of 129** (the 3 were ledger matching errors), all 66 split
+  into units. **52 count as recovered; 2 of them were already in the December documents, so 50 are
+  new.** The evidence differs: 17 the analysts' passage stands in one unit; 27 only the article
+  number is there, the item has no passage to compare; 8 name only a law. By economy (found /
+  recovered / items): TH 22/20/30, ID 20/14/26, IN 18/14/43, CN 3/3/16, MY 3/1/7, AU 0/0/5,
+  MN 0/0/2. All 186 measure items whose law December held are still held.
+  - **The cause was mostly not a missing document family.** Lanes for regulators existed; laws were
+    lost to a small budget, a listing read as links when a script draws it, one refused page read as
+    empty, Malay-only Acts dropped by a rule that prefers English, and Thai PDFs whose font turns
+    letters into symbols (now re-read by OCR).
+  - **Cannot be read from this:** hits. Vocabulary and budgets were chosen while looking at these same dev items,
+    so expect less on unseen ones. Finding a law is not choosing its provision.
+  - **Cost:** places per pillar run ID 22 → 50, CN 52 → 80, TH 38 → 68, IN 70 → 102: more
+    to fetch, OCR and grade; the wall clock of a graded run is not measured.
+  - Off switches: `DISCOVERY_SOURCE_BASE_DOCS`, `DISCOVERY_CN_FULL_TEXT_SCREEN`,
+    `DISCOVERY_REGULATOR_LANES`. Every document carries `document_family` and `split_state`
+    (units / whole / passages / empty); no screen shows them yet.
+  - **Still out of reach:** NBTC (bot challenge), the Thai credit-information committee, IRDAI
+    (robots), CERT-In (no answer), DoT licences (404), Chinese technical standards and laws not on
+    cac.gov.cn; repealed RBI/IFSCA texts the key cites are found only as their successors.
+    cac.gov.cn refused us for a while under load; the lane now stops after 5 refusals in a row.
 - **Absence step, measured (replay on September's results, nine economies, 341 calls, 0 lost).**
   `ABSENCE_FINDINGS` stays ON: cited hits 0 → 4 of 86, bare rows 24 → 6, false absences
   unchanged (3 of 53 pairs), ~16 calls per run; cost: 2 items move from wrong indicator to
