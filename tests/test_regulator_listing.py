@@ -473,3 +473,4 @@ def test_each_indicator_puts_forward_its_own_best_rule():
 def test_rules_on_an_authoritys_own_posts_are_told_apart():
     assert R._STAFF_RULES.search("Recruitment Rules for Group A and Group B posts of an Agency")
     assert not R._STAFF_RULES.search("The Post Office Regulations, 2024")
+    assert R.is_noise("Port Authority (Employees’ Service) Regulations, 2001")

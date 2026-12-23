@@ -491,7 +491,7 @@ _KIND_NOISE = re.compile(
     r"\b(press release|tender|recruitment|vacanc|corrigendum|result|walk[- ]in|seminar|"
     r"webinar|workshop|holiday|annual report|newsletter|speech|quiz|award|photo|video|"
     r"advertisement|empanelment|auction of|e-?auction|minutes of|conference|hosts|"
-    r"inaugurat\w*|launch(?:es|ed)?|felicitat\w*)\b|"
+    r"employees\W{0,3}\s*service|inaugurat\w*|launch(?:es|ed)?|felicitat\w*)\b|"
     r"ประกวดราคา|จัดซื้อ|จัดจ้าง|รับสมัคร|ขายทอดตลาด|ราคากลาง|ผู้ชนะ|ข่าว(?!กรอง|สาร)|รับฟังความคิดเห็น|"
     r"รายงานการประเมินผล|^\s*(?:\d+[.)]\s*)?ร่าง|สรุปสาระ|ประกาศรายชื่อ|"
     # What a ministry prints ABOUT its Acts: leaflets, infographics, "the gist of …", a book.

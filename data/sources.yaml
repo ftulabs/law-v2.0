@@ -693,9 +693,9 @@ sources:
       - kind: html
         url: https://www.sebi.gov.in/sebiweb/home/HomeAction.do?doListing=yes&sid=1&ssid=3&smid=0
         link_pattern: '/legal/regulations/[a-z]{3}-\d{4}/[^/?#]+\.html$'
-    max_screen: 20
-    max_docs: 4
-    adds_docs: 4
+    max_screen: 44                   # the whole listing: 20 until 2026-12-24, cached after one run
+    max_docs: 12
+    adds_docs: 12
     probed: "2026-12-19: server-rendered, ~45 current Regulations on the first page"
   - economy: IN
     name: MeitY (documents, WordPress REST)
