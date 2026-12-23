@@ -254,6 +254,19 @@ Priority order. `[ ]` not started · `[~]` in progress · `[x]` done (move to §
     OCR (unchecked, not wrong), 1 is unexplained.**
   - **Gaps:** `dg.th` (2 files) and `www.ratchakitcha.soc.go.th` (1) answered 403 and were not
     asked again; one MeitY record answers 401.
+- **GRADED 2026-12-24 after the discovery widening (`outputs/rt_1224`, grader Qwen on `ml`, same
+  grader as the December rows; all three runs `complete`, 0 calls lost).** Measure hits, December →
+  now: **ID 13 → 21 of 74, IN 13 → 24 of 60, TH 10 → 17 of 66** (three together 36 → 62 of 200).
+  Not discovered 96 → 39. **The loss has moved:** "lost later" (law read, cited passage not in the
+  rows) rose 41 → 69 (ID 18 → 29, TH 21 → 35, IN 2 → 5) — selection and grading are now the largest
+  loss for ID and TH, not discovery. Wrong indicator 23 → 26. Absence items unchanged (1 of 43).
+  Cost: rows 707 → 1,125, documents ID 35 → 82, TH 47 → 83; minutes ID 11 → 19, TH 14 → 38, IN 56 → 61.
+  Precision of the added rows is NOT measured. IN's December figure reads 13, not 11, because the
+  ledger's three matching errors were fixed in the same work.
+- **Singapore re-run 2026-12-24 (valid, `complete`, 29 of 29 Acts, SSO token lane `clearance.py`):**
+  measure hits 11 → 11 of 21 vs September; cited absence 0 → 1 of 6. **Russia:** pravo.gov.ru does not
+  answer from this network; the run ended `not_run` with nothing exported, as designed.
+  Eight economies with a valid run: measure hits **79 (September, deepseek) → 115 of 334**.
 - **DISCOVERY WIDENED, 2026-12-24, no graded run yet: 129 "not discovered" items re-measured.**
   `tools/measure_not_discovered.py` (discovery + fetch + split, no grader), seven economies:
   the cited law is now found for **3 → 66 of 129** (the 3 were ledger matching errors), all 66 split
