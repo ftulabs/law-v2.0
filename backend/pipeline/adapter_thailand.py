@@ -158,6 +158,7 @@ _TITLE_TERMS: dict[int, tuple[str, ...]] = {
         "โทรคมนาคม",                 # telecommunications — 6.2/6.3 licensing (28)
         "ข้อมูลเครดิต",               # credit information — 6.1 (11)
         "ระบบการชำระเงิน",            # payment systems — 6.1/6.2 (11)
+        "บัตรเดบิต",                 # debit cards — 6.1 domestic processing of card payments
         "คอมพิวเตอร์",                # computer — 6.2 traffic-data localisation (20)
         # NOT "สถาบันการเงิน" (financial institutions): tried 2026-09-26, it put nine
         # bail-out and loan-guarantee Emergency Decrees of 1997-2015 into the pillar-6 top 22.
@@ -177,6 +178,7 @@ _TITLE_TERMS: dict[int, tuple[str, ...]] = {
         "ฟอกเงิน",                   # money laundering — 7.3 record keeping, 7.5 (19)
         "การบัญชี",                  # accounting — 7.3 retention (10)
         "ประมวลรัษฎากร",              # revenue code — 7.3 retention, 7.5 tax access
+        "สุขภาพ",                    # health — 7.1 confidentiality of health records
         "ข้อมูลข่าวสารของราชการ",      # official information — 7.5
     ),
 }

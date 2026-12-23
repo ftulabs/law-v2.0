@@ -25,12 +25,19 @@ Log = Callable[[str], None]
 DONE = "split"
 
 
+#: The regulator sweep's own classification -> the family every document carries. Collections of
+#: the statute portals ("Act", "SL") are left to the title.
+_FAMILY_OF_COLLECTION = {"code_of_practice": "code", "standard": "code", "guidance": "guideline",
+                         "licence": "licence", "regulation": "subsidiary", "strategy": "policy"}
+
+
 def _doc_for(law: dict, body_url: str, fmt: DocFormat) -> DiscoveredDoc:
     return DiscoveredDoc(
         doc_id=law["law_id"], economy=Economy(law["economy"]),
         title=law.get("title") or "", source_url=law.get("source_url") or body_url,
         portal=law.get("portal") or "corpus", fmt=fmt,
         law_number=law.get("law_number"), relevance_score=1.0,
+        document_family=_FAMILY_OF_COLLECTION.get(law.get("collection") or ""),
     )
 
 
@@ -77,7 +84,7 @@ def _fetch_one(law: dict, log: Log) -> tuple[dict, dict | None]:
 
 def _process_one(law: dict, fetched: dict, ocr_provider, log: Log) -> dict:
     """L2 + L3 — extract text (OCR if needed) and split into provisions."""
-    from ..pipeline.extraction import extract_provisions
+    from ..pipeline.extraction import extract_provisions, split_note
     from ..pipeline.ocr import get_document_text
 
     vkey, amendment_date = versioning.version_signal(law)
@@ -137,6 +144,8 @@ def _process_one(law: dict, fetched: dict, ocr_provider, log: Log) -> dict:
         log(f"[build] SHELL — {shell}: {law.get('title', '')[:52]}")
     else:
         store.set_state(vid, DONE, provisions_n=n)
+        if split_note(doc):
+            log(f"[build] {law.get('title', '')[:52]}{split_note(doc)}")
     return {"law_id": law["law_id"], "version_id": vid, "provisions": 0 if shell else n,
             "chars": total_chars, "pages": metrics.pages, "ocr": bool(metrics.used),
             "title": law.get("title") or "", "scanned": bool(metrics.used),
@@ -257,7 +266,7 @@ def resplit(economy: str, law_ids: list[str] | None = None, dry_run: bool = Fals
     """
     from pathlib import Path
 
-    from ..pipeline.extraction import extract_provisions
+    from ..pipeline.extraction import extract_provisions, split_note
     from ..pipeline.ocr import get_document_text
     from ..providers import get_ocr_provider
     from ..schemas import DocFormat

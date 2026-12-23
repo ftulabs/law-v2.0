@@ -301,10 +301,18 @@ sources:
         # 2026-12-19: the duty a service provider owes a supervising authority — technical and
         # DATA support on request (probed live; the first returns cac.gov.cn's platform rules).
         - 技术、数据等支持和协助
+        - 反恐怖主义                   # counter-terrorism and counter-espionage: the two fields
+        - 反间谍                       # whose statutes let an agency call for data
         - 提供必要的技术支持
     # Notices of issuance (关于印发《X》的通知) are opened and kept under X's own name when the
     # page prints X's text — adapter_china._resolve_issuance_notices; at most this many per call.
     issuance_notice_checks: 15
+    # Result pages read per search term, and instrument pages read in full to rank them
+    # (2026-12-23; adapter_china._screen_full_text). The search returns ten rows a page.
+    search_pages: 2
+    max_screen: 130
+    base_docs: 50                     # 63 of the 70 instruments found for pillar 7 carry a duty
+                                      # in their text (2026-12-24); 22 slots read a third of them
     notes: >
       THE PRIMARY CHINA LANE — listed first because it is the one that actually yields statute
       text. cac.gov.cn publishes the national laws as ordinary server-rendered pages, so an
@@ -593,8 +601,8 @@ sources:
     max_queries: 20                  # phrases, round-robin across indicators; each is asked twice:
                                      # under the found Acts, and across the whole Rule index
     whole_index: true
-    max_docs: 8
-    adds_docs: 8
+    max_docs: 24                     # 8 until 2026-12-23: Rules the search had found were cut
+    adds_docs: 24
     unit_note: >-
       India Code files each Rule/Regulation under its parent Act (dc.identifier.act_name), in
       collection RULE / REGULATION, with the PDF and DSpace's extracted text as bitstreams; its
@@ -630,6 +638,7 @@ sources:
         url: https://ifsca.gov.in/Legal/GetLegalData
         params: {draw: "1", start: "0", length: "100", PageNumber: "{page}", PageSize: "100",
                  SearchText: "", EncryptedId: "TCce8MyOmco="}       # category: AML, CFT and KYC
+        default_family: circular
         pages: 1
         items: data.LegalMasterModelList
         title_field: Title
@@ -639,12 +648,18 @@ sources:
         url: https://ifsca.gov.in/Legal/GetLegalData
         params: {draw: "1", start: "0", length: "100", PageNumber: "{page}", PageSize: "100",
                  SearchText: "", EncryptedId: "wF6kttc1JR8="}       # category: Circular
+        default_family: circular
         pages: 2
         items: data.LegalMasterModelList
         title_field: Title
         date_field: PublishDate
         url_template: "https://ifsca.gov.in/CommonDirect/DownloadFile?id={PhotoFileID}&fileName={PhotoFileName}"
-    max_screen: 40
+    # 150, was 40 (2026-12-23). The four categories hold about 330 rows and the authority's own
+    # regulations are a hundred of them; at 40 the title order spent the budget on circulars and
+    # amendments and never opened regulations with record-keeping duties of their own. Principal
+    # instruments are read first now, amendments last. Read once, then cached by address.
+    max_screen: 150
+    budget_s: 600
     # 25, was 10 (2026-12-22). Of the 40 rows read, 12 match a pillar-6 indicator and 25 a
     # pillar-7 one, and the ten-slot cut dropped instruments with duties of their own (the
     # cyber-security guidelines for ALL regulated entities, the banking and finance-company
@@ -664,9 +679,11 @@ sources:
       - kind: html
         url: https://www.rbi.org.in/Scripts/BS_ViewMasterDirections.aspx
         link_pattern: 'BS_ViewMasDirections\.aspx\?id=\d+'
-    max_screen: 30
-    max_docs: 6
-    adds_docs: 6
+        default_family: direction
+    max_screen: 110                  # 30 of 367 rows until 2026-12-23; read once, then cached
+    budget_s: 480
+    max_docs: 14
+    adds_docs: 14
     probed: "2026-12-19: one server-rendered page, 367 Master Direction rows (detail pages are full-text HTML); robots.txt answers 418, a 4xx = no rules (RFC 9309), so no override is used"
   - economy: IN
     name: SEBI (Regulations listing)
@@ -678,9 +695,9 @@ sources:
       - kind: html
         url: https://www.sebi.gov.in/sebiweb/home/HomeAction.do?doListing=yes&sid=1&ssid=3&smid=0
         link_pattern: '/legal/regulations/[a-z]{3}-\d{4}/[^/?#]+\.html$'
-    max_screen: 20
-    max_docs: 4
-    adds_docs: 4
+    max_screen: 44                   # the whole listing: 20 until 2026-12-24, cached after one run
+    max_docs: 12
+    adds_docs: 12
     probed: "2026-12-19: server-rendered, ~45 current Regulations on the first page"
   - economy: IN
     name: MeitY (documents, WordPress REST)
@@ -884,8 +901,8 @@ sources:
         title_field: doctitle
         url_field: doclink
     max_screen: 30
-    max_docs: 8
-    adds_docs: 8
+    max_docs: 22                     # was 8: 25 of the 28 rows match pillar 7 and all are binding;
+    adds_docs: 22                    # notices printed as pictures match by title only and came last
     probed: "2026-12-19: the site's own listing JSON answers 200 (standardlaw.json 24 KB, 67 links)"
   - economy: TH
     name: Bank of Thailand — payment-systems notifications & circulars
@@ -911,10 +928,22 @@ sources:
         link_pattern: '/law/detail/\d+'
         follow_pattern: 'mdes\.go\.th/law/\d+/?$'   # the index's own "see all" section pages
         follow_max: 8
-    max_screen: 25
-    max_docs: 4
-    adds_docs: 4
-    probed: "2026-12-19: server-rendered /law index with section pages (/law/<n>) listing /law/detail/<n> rows"
+      # The same page also draws the ministry's REGISTER: every decree, ministerial regulation,
+      # rule and notification under each Act it administers (computer crime, cyber security,
+      # electronic transactions, personal data …), as a tree whose rows are opened by a script
+      # from `data-link` and are no <a href>. The committees' own sites are closed to us
+      # (pdpc.or.th sits behind a bot check), so this ministry's register is where their
+      # notifications can be read. 535 rows, 280 of them headings (2026-12-23).
+      - kind: html
+        url: https://mdes.go.th/law
+        link_pattern: '/law/detail/\d+'
+        link_attr: data-link
+        heading_attr: data-header
+    max_screen: 130
+    budget_s: 480
+    max_docs: 20
+    adds_docs: 20
+    probed: "2026-12-23: server-rendered /law index with section pages (/law/<n>) and the register's data-link rows; a row's address answers with the instrument itself (application/pdf)"
   - economy: ID
     name: Database Peraturan JDIH BPK
     base_url: https://peraturan.bpk.go.id
@@ -1011,6 +1040,7 @@ sources:
         - wajib melakukan pengelolaan, pemrosesan, dan/atau penyimpanan
         - penyimpanan data di wilayah Indonesia
         - data rekam medis disimpan
+        - sistem informasi kesehatan
         - penempatan data elektronik
       P6-I3:
         - teknologi informasi
@@ -1042,6 +1072,7 @@ sources:
         - subjek data pribadi
         - persetujuan pemilik data pribadi
         - kerahasiaan data pribadi
+        - administrasi kependudukan    # population registers hold the general rules on them
       P7-I2:
         - transaksi elektronik
         - siber
@@ -1058,6 +1089,9 @@ sources:
         - retensi arsip
         - paling singkat 5 (lima) tahun
         - wajib menyimpan catatan
+        - dokumen perusahaan           # the general duty on business records
+        - perbankan
+        - anti pencucian uang          # customer and transaction records
       P7-I4:
         - data pribadi
         - pejabat pelindungan data pribadi
@@ -1098,6 +1132,10 @@ sources:
     #                 Perbup's neighbours; and two-thirds of this economy's gold are subordinate
     #                 national instruments, so national regulators sit one step below Perpres
     #                 rather than 0.25-0.40 below it. Regional instruments stay at the bottom.
+    # One portal, every family of instrument (statutes, government, presidential, ministerial and
+    # agency regulations): of the instruments its search returned that a measurement on 2026-12-23
+    # looked for, most stood between places 25 and 46 of a list cut at 22.
+    base_docs: 50
     search_depth:
       pages: 3
       max_rank: 2
@@ -1158,6 +1196,11 @@ sources:
       agreement_cap: 0
       issuer_free: 5
       issuer_decay: 0.01
+      housekeeping_penalty: 0.25
+      housekeeping: [pelatihan, kompetensi, kualifikasi nasional, jabatan fungsional, penghargaan,
+                     tunjangan, kode etik, statuta, sekolah tinggi, universitas, organisasi dan tata
+                     kerja, kearsipan, literasi, rumah sakit khusus, sumber daya manusia]
+      reissued_penalty: 0.20
     queries_p6:
       - pelindungan data pribadi
       - penyelenggaraan sistem dan transaksi elektronik

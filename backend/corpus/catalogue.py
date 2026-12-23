@@ -19,6 +19,7 @@ from typing import Callable
 from urllib.parse import urljoin
 
 from ..config import settings
+from ..pipeline import portal
 from . import store
 
 Log = Callable[[str], None]
@@ -41,13 +42,13 @@ def _get(client, url: str, log: Log, tries: int = 4, **kw):
     """Portal-friendly GET: exponential backoff, and treats a 202-with-empty-body as a
     throttle (SSO's way of saying 'slow down' — it does not use 429). A bot check served with
     status 200 is one too: read as the page, it was an index with no laws in it."""
-    from ..pipeline.portal import looks_like_a_challenge
     delay = settings.crawl_delay_seconds
     for attempt in range(tries):
         try:
             r = client.get(url, **kw)
             if r.status_code == 200 and r.content:
-                if not looks_like_a_challenge(r.text):
+                if not portal.looks_like_a_challenge(r.text):
+                    portal.count(url, False)
                     return r
                 log(f"[catalogue] BOT CHALLENGE (status 200, attempt {attempt+1}) {url[:90]}")
             else:
@@ -56,6 +57,7 @@ def _get(client, url: str, log: Log, tries: int = 4, **kw):
             log(f"[catalogue] {type(e).__name__} (attempt {attempt+1}) {url[:90]}")
         delay *= 2.5
         time.sleep(delay)
+    portal.count(url, True)
     return None
 
 
@@ -250,6 +252,7 @@ def sweep(economy: str, log: Log = print, include_regulators: bool = True, **kw)
     economy = economy.upper()
     fn = ADAPTERS[economy]
     before = {r["law_id"] for r in store.list_laws(economy)}
+    asked = {h: list(n) for h, n in portal.ledger().pages.items()}
     rows = fn(log=log, **kw)
     if include_regulators:
         # Statute portals carry Acts and subsidiary legislation; codes of practice, standards,
@@ -268,5 +271,9 @@ def sweep(economy: str, log: Log = print, include_regulators: bool = True, **kw)
                     {"new": len(new), "missing_from_portal": len(gone)})
     report = {"economy": economy.upper(), "enumerated": len(uniq),
               "new": len(new), "missing_from_portal": len(gone)}
+    lost = {h: m - asked.get(h, [0, 0])[1] for h, (_, m) in portal.ledger().pages.items()
+            if m > asked.get(h, [0, 0])[1]}
+    if lost:            # then "missing from the portal" may only mean "missing from this sweep"
+        report["unanswered"] = lost
     log(f"[catalogue] {economy.upper()}: {report}")
     return report

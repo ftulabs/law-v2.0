@@ -423,6 +423,9 @@ class Settings(BaseSettings):
     discovery_lane_quotas: bool = True
     # Slots such a lane could not fill go to the base budget. False = they stay unused.
     discovery_lane_quota_spill: bool = False
+    # A source may set the base budget of its economy (`base_docs:`), where one portal holds every
+    # family of instrument and 22 places are few for them. False = discovery_max_docs everywhere.
+    discovery_source_base_docs: bool = True
     # ── regulator-listing lanes (backend/pipeline/adapter_regulator_listing.py) ──
     # One switch for the whole family: `regulator_listing` (a regulator's own publication
     # listing, screened by full text) and `in_subordinate` (Rules/Regulations India Code files
@@ -446,6 +449,9 @@ class Settings(BaseSettings):
     # instrument it issues (X) instead of being dropped as a report ABOUT X. False = dropped,
     # as before. Acts only with per-indicator discovery active for the source.
     discovery_cn_issuance_notices: bool = True
+    # China: the instruments cac.gov.cn's search returns are ranked by their full text instead of
+    # their title alone (`adapter_china._screen_full_text`; the source's `max_screen:`).
+    discovery_cn_full_text_screen: bool = True
     # India Code: ask for Central sections only, and for a conjunction within one sentence
     # before anywhere in the section (`adapter_india.query_forms`). OFF: measured 2026-12-22 it
     # found as many reference laws as the phrases sent as written (one gained, one lost on

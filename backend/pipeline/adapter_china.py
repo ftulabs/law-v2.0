@@ -216,6 +216,8 @@ from typing import Callable
 
 from bs4 import BeautifulSoup
 
+from ..config import settings
+from ..rdtii import instrument
 from ..rdtii.query_terms_i18n import NATIVE_QUERY_TERMS
 from ..schemas import DiscoveredDoc, Economy
 from . import per_indicator, portal, robots, scrapling_fetch
@@ -276,6 +278,7 @@ _NOISE_TITLE_MARKERS: tuple[str, ...] = ("答记者问",)
 #: Article pages only — `/YYYY-MM/DD/c_<id>.htm(l)`, on ANY host (gov.cn's aggregator links out
 #: to other agencies' domains under the same `/c_<id>.html` shape). Section index pages
 #: (`A<N>index_<N>.htm`) never match this, so nothing extra is needed to keep them out.
+_HAN = re.compile(r"[\u4e00-\u9fff]")
 _ARTICLE_RE = re.compile(r"/c_\d+\.html?$", re.I)
 
 #: Every Chinese phrase the indicator vocabulary carries for this economy (`query_terms_i18n.py`,
@@ -357,9 +360,12 @@ def carries_instrument_text(html: str) -> bool:
     """True when a page prints an instrument's own structured text, not just a cover letter:
     the extraction stage finds >= 3 article boundaries in it (第N条…), or it has >= 5 numbered
     section headings (a 预案). The SAME text and the same boundary rule extraction will use."""
-    from .extraction import _boundaries
     from .ocr import _html_to_text
-    text = _html_to_text(html or "")
+    return _is_structured(_html_to_text(html or ""))
+
+
+def _is_structured(text: str) -> bool:
+    from .extraction import _boundaries
     if len(_boundaries(text, Economy.CN)) >= 3:
         return True
     return len(_NUMBERED_HEADING_RE.findall(text)) >= 5
@@ -371,20 +377,24 @@ def _resolve_issuance_notices(client, docs: list[DiscoveredDoc], src: dict,
     issues (law_name = X), so `discovery._drop_unscoreable` keeps it and the citation names
     the measure. A notice whose page is a cover letter only is left as it was (dropped). Active
     only on a per-indicator run with `settings.discovery_cn_issuance_notices` on."""
-    from ..config import settings
     if not (per_indicator.active_for(src) and settings.discovery_cn_issuance_notices):
         return 0
+    from . import adapter_regulator_listing as R
+    from .adapter_cn_gazette import _fetch_cache_text
     limit = int(src.get("issuance_notice_checks") or _ISSUANCE_MAX_CHECKS)
     todo = [(d, n) for d in sorted(docs, key=lambda d: d.relevance_score, reverse=True)
             if not d.law_name and (n := issuance_notice_name(d.title))]
     kept = checked = 0
     for d, name in todo[:limit]:
-        resp = portal.portal_get(client, d.source_url, log)
+        text = _fetch_cache_text(d.source_url)         # a page this machine already holds
         checked += 1
-        if resp is None:
-            continue
+        if text is None:
+            resp = portal.portal_get(client, d.source_url, log)
+            if resp is None:
+                continue
+            R._seed(d.source_url, resp, log)
         try:
-            ok = carries_instrument_text(resp.text)
+            ok = carries_instrument_text(resp.text) if text is None else _is_structured(text)
         except Exception as exc:                       # noqa: BLE001 -- one bad page is not fatal
             log(f"[cn_portal] issuance notice unreadable ({type(exc).__name__}): {d.title[:60]}")
             continue
@@ -440,8 +450,79 @@ def _search_terms(query: str, src: dict, indicators: list) -> list[per_indicator
                                     native_lang="zh")
 
 
+def _screen_terms(src: dict, indicators: list) -> list:
+    """The run's vocabulary for reading a page: this source's phrases and the Chinese terms of
+    each indicator. A phrase written with spaces is several words that must stand near each other
+    ("网络日志 留存"), as it is for the site's own search."""
+    from .adapter_regulator_listing import IndTerm, indicator_terms
+    return [IndTerm(t.indicator, " AND ".join(t.text.split()) if _HAN.search(t.text) else t.text)
+            for t in indicator_terms({**src, "language": "zh"}, indicators, economy="CN")]
+
+
+def _screen_full_text(client, docs: list[DiscoveredDoc], src: dict, indicators: list,
+                      log: Log) -> None:
+    """Re-score, in place, the instruments this lane found by what their TEXT says.
+
+    A title is a weak signal here: on 2026-12-22 one title score, 0.68, was shared by 32 of the 70
+    instruments found for pillar 7, and the cut at 22 fell inside that tie, so which measures were
+    read was an accident of list order. The pages are plain HTML on the same host and there are
+    under a hundred of them, so each is read once (and kept: `regulator_listing`'s screen cache,
+    `fetch.seed_cache`). Titles that name no instrument (news, Q&A) are left alone."""
+    from . import adapter_regulator_listing as R
+    from .adapter_cn_gazette import _fetch_cache_text
+    limit = int(src.get("max_screen") or 0)
+    if not (settings.discovery_cn_full_text_screen and limit):
+        return
+    host = urllib.parse.urlsplit(src.get("base_url") or _CAC_BASE).netloc
+    rows = [d for d in docs if urllib.parse.urlsplit(d.source_url).netloc == host
+            and instrument.classify(d.law_name or d.title) is instrument.Status.SCOREABLE]
+    rows.sort(key=lambda d: (-d.relevance_score, d.source_url))
+    terms = _screen_terms(src, indicators)
+    key, cache = R.terms_key(terms), R._load()
+    pacer = R._Pacer(float(src.get("min_interval_s") or 1.0))
+    run_inds = [i.indicator_id for i in indicators]
+    results, read, lost, in_a_row = [], 0, 0, 0
+    for d in rows[:limit]:
+        rec = cache.get(d.source_url)
+        if not (rec and rec.get("v") == R.SCREEN_VERSION and rec.get("terms") == key):
+            text = _fetch_cache_text(d.source_url)     # a page this machine already holds
+            if text is None:
+                if in_a_row >= R.MAX_REFUSALS:
+                    lost += 1                          # the site refuses: it is not asked again
+                    continue
+                resp = pacer.get(client, d.source_url, log, tries=2)
+                if resp is None:
+                    lost, in_a_row = lost + 1, in_a_row + 1
+                    continue
+                in_a_row = 0
+                R._seed(d.source_url, resp, log)
+                text = R._html_text(resp.text)
+            rec = {"v": R.SCREEN_VERSION, "terms": key, "mode": "text",
+                   "ind": R.screen_text(text, terms)}
+            cache[d.source_url] = rec
+            read += 1
+        results.append((R.Row(url=d.source_url, title=d.title), rec["ind"], "text",
+                        d.relevance_score))
+    if read:
+        R._save(cache)
+    by_url = {r.url: (score, mine) for score, r, mine, _ in R.rank_screened(results, run_inds)}
+    asked = {r.url for r, *_ in results}
+    for d in rows:
+        if d.source_url not in asked:
+            continue                                   # not read: it keeps what its title earned
+        score, mine = by_url.get(d.source_url, (0.40, {}))
+        d.relevance_score = round(min(0.99, 0.35 * d.relevance_score + 0.65 * score), 4)
+        for ind, ts in mine.items():
+            for t in ts:
+                per_indicator.attribute(d, per_indicator.Term(t, (ind,)))
+    log(f"[cn_portal] full text: {len(asked)} instrument page(s) read ({read} now), "
+        f"{len(by_url)} match an indicator"
+        + (f", {lost} not received" if lost else "")
+        + (f", {len(rows) - limit} beyond the limit of {limit}" if len(rows) > limit else ""))
+
+
 def _search_pass(terms: list, portal_name: str, economy: Economy, seen: dict,
-                  indicators: list, log: Log) -> list[DiscoveredDoc]:
+                  indicators: list, log: Log, pages: int = 1) -> list[DiscoveredDoc]:
     """Full-text search via `search.cac.gov.cn`, cleared through the Scrapling browser lane.
 
     See the module docstring's "FULL-TEXT SEARCH" section: plain httpx/curl cannot reliably
@@ -469,22 +550,33 @@ def _search_pass(terms: list, portal_name: str, economy: Economy, seen: dict,
     for i, term in enumerate(terms):
         if not isinstance(term, per_indicator.Term):
             term = per_indicator.Term(str(term))
-        url = _search_url(term.text)
-        res = scrapling_fetch.fetch(url, timeout=45, browser=True, log=log)
-        if res is not None and portal.looks_like_a_challenge(res.body.decode("utf-8", "ignore")):
-            log("[cn_portal] search pass: BOT CHALLENGE instead of the result page")
-            res = None
-        portal.count(url, res is None)
-        if res is None:
-            log(f"[cn_portal] search pass: term {i + 1}/{len(terms)} -> no response")
+        rows, dead = [], False
+        for page in range(1, pages + 1):
+            url = _search_url(term.text, page)
+            res = scrapling_fetch.fetch(url, timeout=45, browser=True, log=log)
+            if res is not None and portal.looks_like_a_challenge(
+                    res.body.decode("utf-8", "ignore")):
+                log("[cn_portal] search pass: BOT CHALLENGE instead of the result page")
+                res = None
+            portal.count(url, res is None)
+            if res is None:
+                dead = page == 1
+                log(f"[cn_portal] search pass: term {i + 1}/{len(terms)} -> no response"
+                    + (f" (page {page})" if page > 1 else ""))
+                break
+            try:
+                got = _article_links(res.body.decode("utf-8", errors="replace"), url)
+            except Exception as exc:                  # noqa: BLE001 -- one dead term is not fatal
+                log(f"[cn_portal] search pass: term {i + 1}/{len(terms)} parse failed: "
+                    f"{type(exc).__name__}: {exc}")
+                break
+            known = {u for u, _ in rows}
+            new = [r for r in got if r[0] not in known]
+            rows += new
+            if not new:
+                break
+        if dead:
             continue
-        try:
-            body = res.body.decode("utf-8", errors="replace")
-            rows = _article_links(body, url)
-        except Exception as exc:                      # noqa: BLE001 -- one dead term is not fatal
-            log(f"[cn_portal] search pass: term {i + 1}/{len(terms)} parse failed: "
-                f"{type(exc).__name__}: {exc}")
-            rows = []
         added = 0
         for link_url, title in rows:
             score = _relevance("search", title, indicators)
@@ -554,11 +646,13 @@ def search_cn_portals(client, src: dict, query: str, economy: Economy, indicator
 
     terms = _search_terms(query, src, indicators)
     if terms:
-        out.extend(_search_pass(terms, portal_name, economy, seen, indicators, log))
+        pages = int(src.get("search_pages") or 1) if per_indicator.active_for(src) else 1
+        out.extend(_search_pass(terms, portal_name, economy, seen, indicators, log, pages))
     else:
         log("[cn_portal] search pass: no query terms available")
 
     _resolve_issuance_notices(client, out, src, log)
+    _screen_full_text(client, out, src, indicators, log)
     return out
 
 

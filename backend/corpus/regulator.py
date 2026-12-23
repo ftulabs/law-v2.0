@@ -31,6 +31,7 @@ from typing import Callable
 from urllib.parse import urljoin, urlparse
 
 from ..config import settings
+from ..pipeline import portal
 from . import store
 
 Log = Callable[[str], None]
@@ -72,6 +73,22 @@ def classify(text: str) -> str | None:
         if rx.search(text or ""):
             return kind
     return None
+
+
+# ─────────────────────────── asking the site ───────────────────────────
+#
+# Every request goes through `portal.portal_get`, like every live lane: robots.txt is honoured, a
+# bot check served with status 200 is not a page, and a request that was never answered is COUNTED
+# against the host. This module used to call the client directly and answer any failure with
+# "break" or "continue", so a refused index read as a site with nothing on it.
+def _ask(client, url: str, log: Log, **kw):
+    """The page, or None. None is a missing page (404) or a request `unanswered` now counts."""
+    return portal.portal_get(client, url, log, tries=2, **kw)
+
+
+def unanswered(host: str) -> int:
+    """Requests this host left unanswered so far in the current run or sweep."""
+    return portal.ledger().pages.get(host.lower(), [0, 0])[1]
 
 
 def _same_host(url: str, host: str) -> bool:
@@ -130,15 +147,12 @@ def _wp_media(client, base: str, log: Log, max_pages: int = 20) -> list[tuple[st
     host = urlparse(base).netloc
     root = base.rstrip("/")
     out: dict[str, str] = {}
-    try:
-        probe = client.get(f"{root}/wp-json")
-        if probe.status_code != 200 or "json" not in probe.headers.get("content-type", ""):
-            return []
-    except Exception:  # noqa: BLE001
+    probe = _ask(client, f"{root}/wp-json", log)
+    if probe is None or "json" not in probe.headers.get("content-type", ""):
         return []
     try:
-        types = client.get(f"{root}/wp-json/wp/v2/types").json()
-    except Exception:  # noqa: BLE001
+        types = portal.json_of(_ask(client, f"{root}/wp-json/wp/v2/types", log))
+    except Exception:  # noqa: BLE001 — not answered (counted) or not JSON: media is the usual one
         types = {"attachment": {"rest_base": "media"}}
     bases: list[str] = []
     for slug, meta in (types or {}).items():
@@ -150,11 +164,12 @@ def _wp_media(client, base: str, log: Log, max_pages: int = 20) -> list[tuple[st
         bases.append(rest)
     for rest in bases:
         for page in range(1, max_pages + 1):
+            # WordPress answers a page past the end with 400; X-WP-TotalPages below stops the walk
+            # before that, so an unanswered page here is a lost page and not the end of the list.
+            r = _ask(client, f"{root}/wp-json/wp/v2/{rest}?per_page=100&page={page}", log)
+            if r is None:
+                break
             try:
-                r = client.get(f"{root}/wp-json/wp/v2/{rest}",
-                               params={"per_page": "100", "page": str(page)})
-                if r.status_code != 200:
-                    break
                 items = r.json()
             except Exception:  # noqa: BLE001
                 break
@@ -172,7 +187,7 @@ def _wp_media(client, base: str, log: Log, max_pages: int = 20) -> list[tuple[st
                         # the instrument's own file, named by the page that publishes it
                         _keep(out, absu, title or _title_from_url(absu))
             total_pages = int(r.headers.get("X-WP-TotalPages") or 0)
-            if total_pages and page >= total_pages:
+            if page >= total_pages and (total_pages or len(items) < 100):
                 break
             time.sleep(0.2)
     if out:
@@ -185,12 +200,9 @@ def _sitemap_urls(client, base: str, log: Log, max_maps: int = 12) -> list[tuple
     """Walk robots.txt → sitemap(s) → nested indexes, returning document URLs."""
     host = urlparse(base).netloc
     candidates: list[str] = []
-    try:
-        r = client.get(urljoin(base, "/robots.txt"))
-        if r.status_code == 200:
-            candidates += re.findall(r"(?i)^sitemap:\s*(\S+)", r.text, re.M)
-    except Exception:  # noqa: BLE001
-        pass
+    r = _ask(client, urljoin(base, "/robots.txt"), log)
+    if r is not None:
+        candidates += re.findall(r"(?im)^sitemap:\s*(\S+)", r.text)
     candidates += [urljoin(base, "/sitemap.xml"), urljoin(base, "/sitemap_index.xml")]
 
     seen_maps: set[str] = set()
@@ -201,13 +213,10 @@ def _sitemap_urls(client, base: str, log: Log, max_maps: int = 12) -> list[tuple
         if sm in seen_maps:
             continue
         seen_maps.add(sm)
-        try:
-            r = client.get(sm)
-            if r.status_code != 200:
-                continue
-            body = r.text
-        except Exception:  # noqa: BLE001
+        r = _ask(client, sm, log)
+        if r is None:
             continue
+        body = r.text
         locs = re.findall(r"<loc>\s*([^<\s]+)\s*</loc>", body)
         for loc in locs:
             if loc.endswith(".xml") and len(seen_maps) + len(queue) < max_maps:
@@ -234,11 +243,8 @@ def _crawl(client, base: str, log: Log, max_pages: int = 40, depth: int = 2) -> 
         if url in seen_pages or d > depth:
             continue
         seen_pages.add(url)
-        try:
-            r = client.get(url)
-            if r.status_code != 200 or "html" not in r.headers.get("content-type", ""):
-                continue
-        except Exception:  # noqa: BLE001
+        r = _ask(client, url, log)
+        if r is None or "html" not in r.headers.get("content-type", ""):
             continue
         for href, anchor in re.findall(r'<a[^>]+href="([^"#]+)"[^>]*>(.{0,180}?)</a>', r.text, re.S):
             absu = urljoin(url, href)
@@ -295,6 +301,7 @@ def enumerate_site(economy: str, site: dict, log: Log = print) -> list[dict]:
     remit = site.get("remit", "sectoral")
     strategies = site.get("strategies") or ["wp_media", "sitemap", "crawl", "search"]
 
+    lost_before = unanswered(host)
     found: dict[str, str] = {}
     with httpx.Client(timeout=settings.crawl_timeout_seconds * 2, headers=_HEADERS,
                       follow_redirects=True) as client:
@@ -341,6 +348,10 @@ def enumerate_site(economy: str, site: dict, log: Log = print) -> list[dict]:
                                      "instrument_type": kind}),
         })
     log(f"[regulator] {host}: kept {len(rows)} of {len(found)} enumerated (remit={remit})")
+    lost = unanswered(host) - lost_before
+    if lost:
+        log(f"[regulator] {host}: INCOMPLETE — {lost} request(s) were never answered, so what is "
+            f"not listed here is unknown, not absent")
     return rows
 
 

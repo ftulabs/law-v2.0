@@ -314,3 +314,46 @@ def test_abbreviated_listing_title_matches_the_full_citation(monkeypatch):
     assert _match(listing, cited)
     # the same body's notice on another subject is still another instrument
     assert not _match("ประกาศ กทด. เรื่อง ค่าธรรมเนียม", cited)
+
+
+def test_a_citations_own_link_names_the_instrument_when_its_written_number_is_wrong():
+    from tools.stage_ledger import _ident, gold_key, same_law
+    page = "https://portal.example.id/Details/7/perpres-no-7-tahun-2015"
+    it = _item(["Presidential Regulation No. 9 of 2015"], econ="ID", urls=[page])
+    here = _ident(["Peraturan Presiden (PERPRES) Nomor 7 Tahun 2015 — Pelabuhan"], econ="ID")
+    other = _ident(["Peraturan Presiden (PERPRES) Nomor 8 Tahun 2015 — Pelabuhan"], econ="ID")
+    assert same_law(gold_key(it), here) == "instrument"
+    assert same_law(gold_key(it), other) == ""
+    # Two pages: the citation does not say which one it means, so its links decide nothing.
+    two = _item(["Presidential Regulation No. 9 of 2015"], econ="ID",
+                urls=[page, "https://portal.example.id/Details/8/perpres-no-8-tahun-2015"])
+    assert same_law(gold_key(two), here) == ""
+
+
+def test_an_abbreviated_indian_regulator_is_its_full_name():
+    assert li.expand_institutions("IFSCA (Harbour) Regulations, 2021").startswith(
+        "International Financial Services Centres Authority")
+    assert li.expand_institutions("The BURBIA Act") == "The BURBIA Act"      # not R-B-I inside a word
+
+
+def test_the_ministry_written_before_a_name_is_not_part_of_it():
+    cited = ["Government of Exampleland, Ministry of Ports and Harbours, National Harbour "
+             "Lighting Policy 2013"]
+    k = sl.gold_key(_item(cited))
+    assert sl.same_law(k, sl._ident(["National Harbour Lighting Policy-2013 (NHLP-2013)"])) == "name"
+    assert sl.same_law(k, sl._ident(["National Harbour Dredging Policy 2013"])) == ""
+    # an authority's name IS part of its regulations' names
+    assert li.without_issuer("Harbour Authority of Exampleland (Pilots) Regulations, 2015") is None
+
+
+def test_the_print_of_a_text_is_not_part_of_its_name():
+    match = lambda a, b: any(li.names_match(x, y) for x in li.name_keys([a])  # noqa: E731
+                             for y in li.name_keys([b]))
+    assert match("Harbour Dues Regulations 2021",
+                 "Harbour Dues Regulations, 2021, as amended up to September 10, 2026")
+    assert match("Harbour Handbook on Conduct of Business Directions 2023",
+                 "The Harbour Handbook COB Directions v6.0")
+    assert not match("Harbour Handbook on Conduct of Business Directions 2023",
+                     "The Harbour Handbook GEN Directions v5.0")
+    assert match("Harbour (Guidelines for Café) Rules 2011", "Harbour (Guidelines for Cafe Rules) Rules, 2011")
+    assert not match("Harbour Dues Regulations 2021", "Harbour Dues (Amendment) Regulations, 2021")
