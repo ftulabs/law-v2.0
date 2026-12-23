@@ -72,3 +72,33 @@ def test_too_little_text_is_not_judged():
 ])
 def test_every_non_latin_economy_keeps_its_own_script(economy, text):
     assert not text_is_unreadable(text, economy), economy
+
+
+# ── a font whose map turns part of the letters into symbols (Thailand, 2026-12-24) ──
+THAI = "ข้อ ๑ ประกาศนี้เรียกว่า ประกาศว่าด้วยท่าเรือตัวอย่าง พ.ศ. ๒๕๖๖ ให้ใช้บังคับตั้งแต่วันถัดไป " * 6
+BROKEN = THAI.translate(str.maketrans({"้": "?", "า": "@", "ิ": ">", "่": "!", "ร": "#"}))
+
+
+def test_a_broken_font_map_is_told_from_real_text():
+    from backend.pipeline.ocr import font_map_is_broken
+    assert font_map_is_broken(BROKEN, "TH") and text_is_unreadable(BROKEN, "TH")
+    assert script_coverage(BROKEN, "TH") > 0.9, "the letters left are Thai: the old check passed"
+    assert not font_map_is_broken(THAI, "TH")
+    assert not font_map_is_broken("a@b.example <br> 100% & more # " * 20, "SG")
+
+
+def test_a_broken_text_layer_is_read_again_by_ocr(monkeypatch, tmp_path):
+    from backend.pipeline import ocr
+    from backend.schemas import DiscoveredDoc, DocFormat, Economy, OCRMetrics
+    pdf = tmp_path / "n.pdf"
+    pdf.write_bytes(b"%PDF-1.4 x")
+    doc = DiscoveredDoc(doc_id="d", economy=Economy.TH, title="n", source_url="https://e.example/n",
+                        portal="x", fmt=DocFormat.PDF_TEXT, local_path=str(pdf))
+
+    class _P:
+        name = "stub"
+    monkeypatch.setattr(ocr, "_extract_pdf", lambda p, prov, m: (BROKEN, m))
+    monkeypatch.setattr(ocr, "_run_provider", lambda *a, **k: (THAI, OCRMetrics(used=True)))
+    monkeypatch.setattr(ocr.settings, "cache_dir", str(tmp_path), raising=False)
+    text, metrics = ocr._extract_document_text(doc, _P())
+    assert text == THAI and "symbols" in metrics.notes

@@ -397,7 +397,11 @@ def get_document_text(doc: DiscoveredDoc, ocr_provider: OCRProvider | None = Non
     if cache_f.exists():
         try:
             data = json.loads(cache_f.read_text(encoding="utf-8"))
-            return data["text"], OCRMetrics.model_validate(data["metrics"])
+            cached = OCRMetrics.model_validate(data["metrics"])
+            # stored before `font_map_is_broken` was looked for: read the page again
+            if cached.used or not font_map_is_broken(
+                    data["text"], getattr(doc.economy, "value", doc.economy)):
+                return data["text"], cached
         except Exception:
             pass  # unreadable/stale cache -> fall through and re-extract
     text, metrics = _extract_document_text(doc, ocr_provider)
@@ -488,7 +492,26 @@ def text_layer_is_the_wrong_script(text: str, economy: str | None) -> bool:
     reading the glyphs is the only way to recover the text, which is what OCR does.
     """
     cov = script_coverage(text, economy)
-    return cov is not None and cov < _SCRIPT_FLOOR
+    return (cov is not None and cov < _SCRIPT_FLOOR) or font_map_is_broken(text, economy)
+
+
+#: Characters no statute is written in, which a PDF font with a wrong character map produces.
+_SYMBOLS = frozenset("@#>?%&!<=^~`")
+_SYMBOL_CEILING = 0.05
+
+
+def font_map_is_broken(text: str, economy: str | None) -> bool:
+    """True when part of a non-Latin page's letters came out as symbols: "คBO!ค#อOอ!Cล2N/%&Bคคล".
+
+    Thailand's ministry publishes gazette notices whose font maps the consonants to Thai and the
+    vowels to "@", "#", ">". Nearly every LETTER left is Thai, so the script check passes, and the
+    text cannot be searched, split or quoted. Measured 2026-12-24: symbols are a fifth and more of
+    such a page, and at most 0.2% of the 234 Thai, Chinese and Cyrillic texts already stored."""
+    if (economy or "").upper() not in _EXPECTED_SCRIPT:
+        return False
+    chars = [c for c in text or "" if not c.isspace()]
+    return len(chars) >= 200 and \
+        sum(c in _SYMBOLS for c in chars) / len(chars) > _SYMBOL_CEILING
 
 
 #: Function words a genuine English legal text cannot avoid. Used to tell an ENGLISH TRANSLATION
@@ -524,6 +547,8 @@ def text_is_unreadable(text: str, economy: str | None) -> bool:
     script the engine cannot read, and citing it in the Verbatim Snippet column would be a
     false citation of a real statute — worse than no row, because it looks like evidence.
     """
+    if font_map_is_broken(text, economy):
+        return True
     cov = script_coverage(text, economy)
     if cov is None or cov >= _SCRIPT_FLOOR:
         return False
@@ -559,12 +584,16 @@ def _extract_document_text(doc: DiscoveredDoc, ocr_provider: OCRProvider | None 
         # A text layer can be present, plentiful, and not the document's text — see
         # `text_layer_is_the_wrong_script`. Only worth re-reading if OCR has not already run.
         eco = doc.economy.value if hasattr(doc.economy, "value") else doc.economy
-        if not metrics.used and text_layer_is_the_wrong_script(text, eco):
-            cov = script_coverage(text, eco)
+        layer_kept = not metrics.used or "hybrid" in (metrics.notes or "")
+        if layer_kept and text_layer_is_the_wrong_script(text, eco):
+            broken = font_map_is_broken(text, eco)
+            cov = 0.0 if broken else script_coverage(text, eco)
             ocr_text, ocr_metrics = _run_provider(provider, path)
             ocr_metrics.notes = (f"{ocr_metrics.notes + '; ' if ocr_metrics.notes else ''}"
-                                 f"text layer re-read by OCR: only {cov:.0%} of its letters "
-                                 f"were in the script {eco} legislates in")
+                                 + ("text layer re-read by OCR: its font turns letters into "
+                                    "symbols" if broken else
+                                    f"text layer re-read by OCR: only {cov:.0%} of its letters "
+                                    f"were in the script {eco} legislates in"))
             # Keep whichever reading is actually in the right script. OCR on a bad scan can do
             # worse than the layer it replaced, and silently swapping one unusable text for
             # another would hide that.
