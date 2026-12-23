@@ -33,9 +33,8 @@ single `200` in that window). A JUDGED LIVE RUN MUST BUDGET FOR THIS: unlike the
 union above (a genuine, freshly re-measured fact), the number of documents `search_sg_sso`
 actually returns end-to-end is UNVERIFIED in this session — it returned 0 while throttled, which
 is the correct behaviour for a blocked run (nothing is silently fabricated), not evidence the
-adapter is broken. Whether the throttle is IP-based, request-volume-based, or time-based was
-not established; re-attempt after a longer cooldown or from a different network before treating
-a repeat 0-document run as a regression.
+adapter is broken. Established 2026-12-23: the portal counts requests that carry no AWS WAF token and refuses from
+about the seventh in five minutes, whatever the pace. `pipeline/clearance.py` gets the token.
 
 THE DEPENDENCY IS REVERSED, NOT RELAXED. `tests/test_pipeline_isolation.py` forbids the live
 pipeline importing `backend.corpus` — correctly, because that rule stops a pre-built corpus

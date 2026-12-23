@@ -65,7 +65,7 @@ def _to_result(r, engine: str) -> ScrapeResult | None:
 
 def fetch(url: str, timeout: float | None = None, browser: bool = False,
           log=print, attempts: int | None = None,
-          retries: int | None = None) -> ScrapeResult | None:
+          retries: int | None = None, headers: dict | None = None) -> ScrapeResult | None:
     """Fetch `url` with Scrapling's impersonating Fetcher; optionally escalate to the
     stealth browser for JS-gated pages. Returns None if Scrapling is unavailable or both
     attempts fail (caller falls back to httpx).
@@ -81,6 +81,8 @@ def fetch(url: str, timeout: float | None = None, browser: bool = False,
     timeout = int(timeout or settings.crawl_timeout_seconds)
     tries = max(1, int(attempts or _ATTEMPTS))
     extra = {} if retries is None else {"retries": int(retries)}
+    if headers:
+        extra["headers"] = headers
 
     # 1) curl_cffi impersonation — fast, no browser, beats TLS/WAF fingerprinting.
     # Several tries, because each call draws a RANDOM browser fingerprint and some WAFs refuse
@@ -124,7 +126,8 @@ def fetch(url: str, timeout: float | None = None, browser: bool = False,
 #: Paths a browser DOWNLOADS rather than displays. Navigating to one fails ("Page.goto: Download
 #: is starting", measured on BPK's /Download/<id>/<name>.pdf), so the file is fetched from INSIDE
 #: a page of the same site instead — same cookies, same browser, same fingerprint.
-_DOWNLOAD_RE = re.compile(r"\.(pdf|docx?|rtf|zip|xlsx?)(?:$|[?#])", re.I)
+#: Singapore's `/Act/<CODE>?ViewType=Pdf` is such a path too, though it does not end in .pdf.
+_DOWNLOAD_RE = re.compile(r"\.(pdf|docx?|rtf|zip|xlsx?)$|[?&]ViewType=Pdf\b", re.I)
 
 
 def _uncleared(body: bytes) -> bool:
@@ -154,7 +157,8 @@ def browser_fetch(url: str, timeout: float | None = None, log=print) -> ScrapeRe
         log(f"[scrapling] StealthyFetcher unavailable ({type(e).__name__}); "
             f"run `scrapling install` for JS portals")
         return None
-    download = bool(_DOWNLOAD_RE.search(urllib.parse.urlsplit(url).path))
+    parts = urllib.parse.urlsplit(url)
+    download = bool(_DOWNLOAD_RE.search(parts.path) or _DOWNLOAD_RE.search(f"?{parts.query}"))
     for solve in (False, True):
         try:
             if download:
@@ -194,3 +198,26 @@ def _download_in_page(fetcher, url: str, timeout: int, solve: bool) -> ScrapeRes
     if not body or _uncleared(body):
         return None
     return ScrapeResult(body, r.get("ct") or "", int(r["status"]), "scrapling-stealth")
+
+
+def browser_cookie(url: str, name: str, timeout: float | None = None, log=print) -> str | None:
+    """Open `url` once in the stealth browser and return the cookie `name` that the page's own
+    script is given, or None. Pictures and styles are not loaded: only the script matters."""
+    timeout = int(timeout or settings.crawl_timeout_seconds)
+    got: dict = {}
+
+    def action(page):
+        for _ in range(20):                          # the script needs a second or two
+            got.update({c["name"]: c["value"] for c in page.context.cookies(url)})
+            if name in got:
+                break
+            page.wait_for_timeout(500)
+        return page
+
+    try:
+        from scrapling.fetchers import StealthyFetcher
+        StealthyFetcher.fetch(url, headless=True, network_idle=True, timeout=timeout * 1000,
+                              disable_resources=True, retries=1, page_action=action)
+    except Exception as e:  # noqa: BLE001
+        log(f"[scrapling] stealth browser failed ({type(e).__name__}) for {url[:90]}")
+    return got.get(name)

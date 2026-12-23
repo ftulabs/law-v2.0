@@ -27,7 +27,7 @@ from urllib.parse import urlparse
 
 from ..config import settings
 from ..schemas import DocFormat
-from . import robots
+from . import clearance, robots
 from .. import metering
 
 _INDEX_NAME = "_index.json"
@@ -295,6 +295,7 @@ def fetch_to_cache(url: str, log: Callable[[str], None] = print) -> FetchResult 
         if res:
             return _arrived(url, host, res, idx, log)
         if _was_throttled(url):
+            clearance.forget(host)
             break                     # the other engine would only be a second refusal
     res = _maybe_browser_after_block(url, said, idx, log)
     if res:
@@ -566,6 +567,7 @@ def _httpx_fetch(url: str, idx: dict, log) -> FetchResult | None:
             if prior.get("last_modified"):
                 cond["If-Modified-Since"] = prior["last_modified"]
 
+    cond.update(clearance.headers_for(url, log))
     _polite_wait(host, url)
     verify = not _tls_relaxed(host)
     if not verify:
@@ -699,8 +701,9 @@ def _scrapling_fetch(url: str, idx: dict, log) -> FetchResult | None:
         return None
     if not scrapling_fetch.available():
         return None
+    cleared = clearance.headers_for(url, log)
     _polite_wait(urlparse(url).netloc, url)
-    res = scrapling_fetch.fetch(url, log=log)
+    res = scrapling_fetch.fetch(url, log=log, **({"headers": cleared} if cleared else {}))
     if not res:
         return None
     if len(res.body) > settings.fetch_max_bytes:
