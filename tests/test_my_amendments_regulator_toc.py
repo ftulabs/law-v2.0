@@ -395,3 +395,12 @@ def test_statute_arrangement_and_a_numbered_list_ending_in_numbers_are_untouched
     no_heading = ("1. Retention period of 7\n2. Records kept for 5\n3. Data held for 3\n"
                   "1. Retention period of 7 years applies.\n")
     assert X._strip_contents_toc(no_heading) == no_heading
+
+
+def test_an_act_named_by_the_fragment_outranks_one_that_only_contains_it(monkeypatch):
+    from backend.pipeline import discovery
+    recs = [(str(i), n, f"akta {i} {n.lower()}", f"https://e.example/{i}.pdf") for i, n in enumerate(
+        ["HARBOURS ACT 1990", "HARBOURS (AMENDMENT) ACT 2020", "PENANG HARBOURS ACT 1985"])]
+    monkeypatch.setattr(discovery, "_load_my_catalogue", lambda *a, **k: recs)
+    docs = discovery._search_my_catalogue(None, {}, "harbours act", Economy.MY, [], lambda m: None)
+    assert [d.relevance_score for d in docs] == [1.0, 1.0, 0.80]

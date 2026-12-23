@@ -84,7 +84,7 @@ def test_shipped_source_entry_fetches_cac_gov_cn_not_gov_cn(html, monkeypatch):
 
     fetched_urls: list[str] = []
 
-    def _portal_get(client, url, log):
+    def _portal_get(client, url, log, **kw):
         fetched_urls.append(url)
 
         class _R:
@@ -203,3 +203,97 @@ def test_documents_get_a_real_relevance_score_not_a_flat_one():
     off_topic = adapter_china._relevance(
         "front", "中央网信办举办职工趣味运动会", [])
     assert on_topic > off_topic
+
+
+# ── full-text screen (2026-12-23) ────────────────────────────────────────────
+def _tied(n, title, law_name=None):
+    from backend.pipeline import portal
+    d = portal.make_doc(Economy.CN, f"https://www.cac.gov.cn/2020-01/{n:02d}/c_{n}.htm",
+                        title, "cac", score=0.68)
+    d.law_name = law_name
+    return d
+
+
+@pytest.fixture()
+def screen(monkeypatch, tmp_path):
+    from backend.pipeline import adapter_cn_gazette, adapter_regulator_listing as R
+    monkeypatch.setattr(R, "_cache_dir", lambda: tmp_path)
+    monkeypatch.setattr(R, "_seed", lambda *a, **k: None)
+    pages, asked = {}, []
+    monkeypatch.setattr(adapter_cn_gazette, "_fetch_cache_text", lambda u: pages.get(u))
+
+    class _Pacer:
+        def __init__(self, *_a):
+            pass
+
+        def get(self, _client, url, _log, tries=2):
+            asked.append(url)
+            return None
+    monkeypatch.setattr(R, "_Pacer", _Pacer)
+    return pages, asked
+
+
+def _run_screen(docs, **src):
+    from backend.rdtii import get_indicators
+    log = []
+    adapter_china._screen_full_text(None, docs, {"max_screen": 50, **src}, get_indicators(7),
+                                    log.append)
+    return log
+
+
+def test_a_title_tie_is_broken_by_what_the_text_says(screen):
+    pages, _ = screen
+    empty = _tied(1, "甲类服务管理规定")
+    duty = _tied(2, "乙类服务管理规定")
+    pages[empty.source_url] = "第一条 本规定适用于停车场。" * 5
+    pages[duty.source_url] = "第一条 提供者应当留存网络日志不少于六个月。" * 5
+    _run_screen([empty, duty])
+    assert duty.relevance_score > empty.relevance_score
+    assert "P7-I3" in duty.found_by_indicators
+
+
+def test_an_issued_measure_is_screened_under_its_own_name(screen):
+    pages, _ = screen
+    d = _tied(3, "关于印发《丙类信息管理办法（试行）》的通知", "丙类信息管理办法（试行）")
+    pages[d.source_url] = "第一条 提供者应当留存网络日志不少于六个月。" * 5
+    assert "1 instrument page(s) read" in _run_screen([d])[0]
+
+
+def test_the_screen_stops_asking_a_site_that_refuses(screen):
+    from backend.pipeline import adapter_regulator_listing as R
+    _, asked = screen
+    docs = [_tied(n, f"第{n}类服务管理规定") for n in range(1, 21)]
+    log = _run_screen(docs)
+    assert len(asked) == R.MAX_REFUSALS
+    assert "20 not received" in log[0]
+    assert {d.relevance_score for d in docs} == {0.68}, "an unread page keeps its title's score"
+
+
+def test_the_screen_can_be_switched_off(screen, monkeypatch):
+    monkeypatch.setattr(adapter_china.settings, "discovery_cn_full_text_screen", False)
+    assert _run_screen([_tied(1, "甲类服务管理规定")]) == []
+
+
+def test_the_search_reads_a_second_page_until_one_adds_nothing(monkeypatch):
+    asked = []
+
+    class _R:
+        def __init__(self, body):
+            self.body = body
+    link = '<a href="//www.cac.gov.cn/2020-01/01/c_{}.htm">丁类服务管理规定{}</a>'
+
+    def _fetch(url, **_k):
+        page = int(url.split("page=")[1].split("&")[0])
+        asked.append(page)
+        return _R(link.format(min(page, 2), min(page, 2)).encode())
+    monkeypatch.setattr(adapter_china.scrapling_fetch, "available", lambda: True)
+    monkeypatch.setattr(adapter_china.scrapling_fetch, "fetch", _fetch)
+    monkeypatch.setattr(adapter_china.robots, "allowed", lambda *a, **k: (True, ""))
+    from backend.rdtii import get_indicators
+    import inspect
+    kw = {"pages": 5}
+    args = {"terms": ["日志"], "portal_name": "cac", "economy": Economy.CN, "seen": {},
+            "indicators": get_indicators(7), "log": lambda m: None}
+    names = inspect.signature(adapter_china._search_pass).parameters
+    docs = adapter_china._search_pass(**{k: v for k, v in {**args, **kw}.items() if k in names})
+    assert asked == [1, 2, 3] and len(docs) == 2

@@ -280,7 +280,7 @@ INDICATOR_SEARCH_TERMS: dict[str, dict[str, list[str]]] = {
             "official secrets act",                               # state-secrecy / protected-info access
             "communications and multimedia",                     # comms interception/access (MY CMA etc.)
             "telecommunications act", "data retention",           # compelled telecom data
-            "police act", "national security act", "security offences act",
+            "police act", "national security act", "security offences",
         ],
         "desc": [
             "police access computer data investigation",

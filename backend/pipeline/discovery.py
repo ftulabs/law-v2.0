@@ -1349,6 +1349,12 @@ def _load_my_catalogue(client, src: dict, log) -> list[tuple[str, str, str]]:
     return out
 
 
+def _leads(title: str, fragment: str) -> bool:
+    """Does the Act's own (English) name begin with the fragment, "(Amendment)" aside?"""
+    t = re.sub(r"\s+", " ", re.sub(r"\((?:amendment|pindaan)\)", " ", title.lower())).strip()
+    return t.removeprefix("the ").startswith(fragment)
+
+
 def _search_my_catalogue(client, src: dict, query: str, economy: Economy, indicators, log) -> list[DiscoveredDoc]:
     """Filter the MY catalogue by a name fragment (substring of the bilingual title) — the MY
     analogue of AU's contains(name,…). Country-agnostic name fragments only (see NAME_ONLY_PORTALS)."""
@@ -1369,7 +1375,12 @@ def _search_my_catalogue(client, src: dict, query: str, economy: Economy, indica
             out.append(DiscoveredDoc(
                 doc_id=_doc_id(economy.value, pdf), economy=economy, title=name[:200],
                 source_url=pdf, portal=src.get("name", "Laws of Malaysia"), fmt=DocFormat.PDF_TEXT,
-                law_number=(act_no or None), relevance_score=1.0, discovery_tag=DiscoveryTag.NEW,
+                law_number=(act_no or None),
+                # "companies act" also stands inside the names of two Acts about other companies.
+                # They tied with the Act that IS the fragment, the cut fell inside the tie, and
+                # an Act the search had found was dropped for one of them (pillar 7, 2026-12-24).
+                relevance_score=1.0 if _leads(name, ql) or hay.startswith(ql) else 0.80,
+                discovery_tag=DiscoveryTag.NEW,
                 amendment_date=(str(yr) if yr else None),   # year-only — never fabricate a month
                 # what `_collapse_my_amendments` compares to spot a post-reprint amendment
                 text_current_to=current_to))
@@ -1708,8 +1719,9 @@ def discover_live(economy: Economy, pillar: int | None = None,
         return []
 
     from ..rdtii.keywords import portal_search_queries
+    from .per_indicator import active_for as PI_active
     explicit_budget = bool(max_docs)
-    max_docs = max_docs or settings.discovery_max_docs
+    base_docs = settings.discovery_max_docs
     indicators = get_indicators(pillar)
     queries = portal_search_queries(economy.value, pillar)
     # A source's own `queries:` used to be pillar-blind, and China is where that showed.
@@ -1723,6 +1735,9 @@ def discover_live(economy: Economy, pillar: int | None = None,
                and (s.get("search_url_template") or s.get("adapter"))]
     if not sources:
         return []
+    if settings.discovery_source_base_docs and any(PI_active(s) for s in sources):
+        base_docs = max([base_docs, *(int(s.get("base_docs") or 0) for s in sources)])
+    max_docs = max_docs or base_docs
     # A lane whose candidates are already screened by their FULL TEXT brings its own slots
     # (`adds_docs:` in sources.yaml) instead of competing for the title-ranked ones. China's
     # gazette lane is the case: measured 2026-09-29, 59 of its instruments carry a data-and-
@@ -2002,7 +2017,7 @@ def discover_live(economy: Economy, pillar: int | None = None,
     if economy.value == "MY":
         kept = _cap_with_my_companions(docs, max_docs, section_unit, log=log)
     elif lane_quotas:
-        base_budget, quotas = PI.split_budget(max_docs, settings.discovery_max_docs, adds)
+        base_budget, quotas = PI.split_budget(max_docs, base_docs, adds)
         unit = _budget_key if section_unit else None
 
         def _base_cut(rows: list[DiscoveredDoc], budget: int) -> list[DiscoveredDoc]:

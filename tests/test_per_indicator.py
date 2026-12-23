@@ -555,3 +555,17 @@ def test_the_floor_applies_inside_the_base_budget(switch, monkeypatch):
     monkeypatch.setattr(settings, "discovery_indicator_floor", 1)
     switch(True)
     assert _run()[0] == {"hi 0", "hi 1", "lo", "lane 0", "lane 1"}
+
+
+def test_a_source_can_set_the_base_budget_of_its_economy(switch, monkeypatch):
+    _two_lanes(monkeypatch)
+    srcs = discovery.load_sources()
+    srcs[0]["base_docs"] = 8
+    switch(True)
+    assert _run()[1:] == (8, 11)                 # 8 base places + the lane's own 3
+    assert _run(4)[2] == 4                       # an explicit budget is still exact
+    monkeypatch.setattr(settings, "discovery_source_base_docs", False)
+    assert _run()[1:] == (5, 8)
+    monkeypatch.setattr(settings, "discovery_source_base_docs", True)
+    switch(False)
+    assert _run()[2] == 8                        # legacy runs keep discovery_max_docs
