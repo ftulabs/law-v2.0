@@ -150,3 +150,10 @@ def test_a_malay_act_does_not_give_its_contents_as_sections():
             "Tajuk ringkas\n1. (1) Akta ini bolehlah dinamakan Akta Pelabuhan Contoh.\n")
     assert "2. Tafsiran" not in _strip_arrangement_toc(text)
     assert "1. (1) Akta ini" in _strip_arrangement_toc(text)
+
+
+def test_an_indonesian_heading_with_a_space_inside_its_number():
+    from backend.pipeline.extraction import _boundaries
+    from backend.schemas import Economy
+    text = "Pasal 40\nIsi pertama.\nPasal 4 1\nIsi kedua.\nPasal 42\nSesuai Pasal 4 1 huruf a.\n"
+    assert [b[2] for b in _boundaries(text, Economy.ID)] == ["Pasal 40", "Pasal 41", "Pasal 42"]

@@ -196,7 +196,10 @@ _RESOLUTION_MIN = 2
 # page took the NEXT page's number ("Pasal\n\n\x0c53") and PP 71/2019 grew a second "Pasal 53".
 # The text layer of these gazettes misreads digits as letters ("Pasal 7O", "Pasal 2l"); those
 # are accepted after a first real digit and repaired in the LABEL only (`_id_label`).
-_ARTICLE_RE_ID = re.compile(r"(?m)^[ \t]*(Pasal[ \t]+\d[\dOl]{0,2}[A-Z]{0,2})\b")
+# A heading alone on its line may have a space inside its number ("Pasal 4 1", Perpres 28/2021,
+# whose article 41 was filed as a second "Pasal 4").
+_ARTICLE_RE_ID = re.compile(
+    r"(?m)^[ \t]*(Pasal[ \t]+(?:\d[ \t]\d(?=[ \t]*$)|\d[\dOl]{0,2}[A-Z]{0,2}\b))")
 # What follows the number ON THE SAME LINE tells a heading from a cross-reference wrapped onto
 # a new line — "…sebagaimana dimaksud dalam ⏎ Pasal 3 wajib ditempatkan…" split Permenkominfo
 # 20/2016 art. 17(1) in two and filed its data-centre rule under a "Pasal 3". Measured
@@ -207,6 +210,7 @@ _NOT_A_HEADING_ID = re.compile(r"[ \t]*[a-z,;]")
 
 def _id_label(raw: str) -> str:
     """'Pasal 7O' → 'Pasal 70', 'Pasal 2l' → 'Pasal 21'. No real suffix is O or l."""
+    raw = re.sub(r"(?<=\d)[ \t]+(?=\d)", "", raw)
     return re.sub(r"(?<=\d)[Ol]", lambda c: "0" if c.group() == "O" else "1", raw)
 
 
