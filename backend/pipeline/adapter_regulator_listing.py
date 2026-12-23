@@ -48,6 +48,7 @@ from __future__ import annotations
 import hashlib
 import html as _html
 import json
+import os
 import re
 import time
 import urllib.parse
@@ -63,6 +64,8 @@ TAG = "[discovery] regulator_listing"
 
 #: Bump when the screening rule changes: every cached screen is redone.
 SCREEN_VERSION = 3
+#: Documents in a row a host may leave unanswered before the screen stops asking it.
+MAX_REFUSALS = 5
 _CACHE_FILE = "screen.json"
 
 # ─────────────────────────── defaults (each overridable per source) ───────────────────────────
@@ -681,8 +684,11 @@ def _load() -> dict:
 
 
 def _save(data: dict) -> None:
+    """Written over what is on disk NOW: a run of another economy may have added its pages since
+    this one read the file, and writing back only our own copy threw them away."""
     p = _cache_dir() / _CACHE_FILE
-    tmp = p.with_suffix(".tmp")
+    data = {**_load(), **data}
+    tmp = p.with_suffix(f".{os.getpid()}.tmp")
     tmp.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
     tmp.replace(p)
 
@@ -957,7 +963,8 @@ def rank_screened(results, run_inds: Sequence[str]) -> list[tuple[float, Row, di
 
 def _family(row: Row, economy: Economy) -> str | None:
     """What kind of document a row is: as its listing files it (`family:`), else as its title
-    says, else as the headings above it in the register say."""
+    says, else as the headings above it in the register say, else what the listing mostly holds
+    (`default_family:` — a register of circulars, whose rows are titled by subject alone)."""
     from ..rdtii.document_family import classify
     spec = row.extra.get("spec") or {}
     if spec.get("family"):
@@ -965,7 +972,7 @@ def _family(row: Row, economy: Economy) -> str | None:
     got = classify(row.title, economy.value)
     for head in reversed((row.extra.get("section") or "").split(" > ")):
         got = got or classify(head, economy.value)
-    return got
+    return got or spec.get("default_family")
 
 
 def search_regulator_listing(client, src: dict, query: str, economy: Economy, indicators,
@@ -1026,6 +1033,7 @@ def search_regulator_listing(client, src: dict, query: str, economy: Economy, in
     results: list[tuple[Row, dict, str, float]] = []
     screened_now = cached_hits = unreadable = failed = 0
     unscreened = 0
+    refusing: dict[str, int] = {}              # host -> requests in a row it did not answer
     for pos, (pre, r) in enumerate(ranked[:max_screen]):
         if out_of_time():
             unscreened = len(ranked[:max_screen]) - pos
@@ -1047,8 +1055,13 @@ def search_regulator_listing(client, src: dict, query: str, economy: Economy, in
             if not url or not _robots_ok(url):
                 failed += 1
                 continue
+        at = urllib.parse.urlsplit(url).netloc
+        if refusing.get(at, 0) >= MAX_REFUSALS:
+            failed += 1                        # a host that refuses is not asked a sixth time
+            continue
         resp = pacer.get(client, url, log, tries=2)
         requests += 1
+        refusing[at] = refusing.get(at, 0) + 1 if resp is None else 0
         if resp is None:
             failed += 1
             continue
@@ -1168,6 +1181,57 @@ def _bitstream_pdf(client, item: dict) -> str | None:
     return None
 
 
+#: "… Rules, 2021 - as on 22.10.2025", "… Rules, 2021 updated as on 6.4.2023": what follows the
+#: Rules' own year tells the prints of one text apart.
+_RULE_NAME = re.compile(r"^(?:the\s+)?(.*?\b(?:rules|regulations)\b[\s,.(]*(?:18|19|20)\d{2})\b(.*)$",
+                        re.I | re.S)
+_DMY = re.compile(r"\b(\d{1,2})[./-](\d{1,2})[./-]((?:19|20)\d{2})\b")
+
+
+def one_rule_each(ranked: Sequence, title_of: Callable) -> list:
+    """`ranked` with one entry per Rule: its latest dated print, in the best place any print held.
+    India Code files each consolidated text of the intermediary rules as an item of its own, and
+    five of them took five of sixteen places (2026-12-24)."""
+    place: dict[str, int] = {}
+    out: list[tuple[tuple, object]] = []
+    for r in ranked:
+        t = " ".join((title_of(r) or "").split())
+        m = _RULE_NAME.match(t)
+        key = re.sub(r"s\b|\W+", " ", (m.group(1) if m else t).lower())
+        key = " ".join(key.split())
+        dates = [(int(y), int(mo), int(d)) for d, mo, y in _DMY.findall(m.group(2) if m else "")]
+        as_on = max(dates, default=(0, 0, 0))
+        if not key or key not in place:
+            place[key] = len(out)
+            out.append((as_on, r))
+        elif as_on > out[place[key]][0]:
+            out[place[key]] = (as_on, r)
+    return [r for _, r in out]
+
+
+#: Rules about an authority's own posts and pay bind nobody outside it.
+_STAFF_RULES = re.compile(r"\brecruitment\b|\bposts\b|\bsalary\b|\ballowances\b|"
+                          r"\bconditions of service\b", re.I)
+
+
+def in_turn(ranked: Sequence, run_inds: Sequence[str], weight: Callable) -> list:
+    """`ranked` reordered so each indicator in turn puts forward its own best remaining entry.
+    One summed weight let the indicator with the most common phrases take every place: on
+    pillar 7 the record-keeping rules stood behind thirty rules matched by "cyber"."""
+    queues = [sorted((r for r in ranked if weight(r, i) > 0), key=lambda r: -weight(r, i))
+              for i in run_inds]
+    out: list = []
+    seen: set[int] = set()
+    while any(queues):
+        for q in queues:
+            while q and id(q[0]) in seen:
+                q.pop(0)
+            if q:
+                seen.add(id(q[0]))
+                out.append(q.pop(0))
+    return out + [r for r in ranked if id(r) not in seen]
+
+
 def search_in_subordinate(client, src: dict, query: str, economy: Economy, indicators,
                           log: Log) -> list[DiscoveredDoc]:
     """Rules/Regulations screened by India Code's own full-text index with the run's
@@ -1232,15 +1296,24 @@ def search_in_subordinate(client, src: dict, query: str, economy: Economy, indic
             h = it.get("handle") or ""
             if not h:
                 continue
-            rec = found.setdefault(h, {"item": it, "w": 0.0, "ind": {}})
-            rec["w"] += w * (1.0 + 0.1 * min(10, state["score"].get(A.act_name(it), 0)))
+            rec = found.setdefault(h, {"item": it, "w": 0.0, "ind": {}, "by": {}})
+            add = w * (1.0 + 0.1 * min(10, state["score"].get(A.act_name(it), 0)))
+            rec["w"] += add
+            rec["by"][t.indicator] = rec["by"].get(t.indicator, 0.0) + add
             rec["ind"].setdefault(t.indicator, {})[t.text] = 1
     ranked = sorted(found.values(), key=lambda r: -r["w"])
     from ..rdtii import instrument
     keep = [r for r in ranked if instrument.classify(A._md(r["item"], "dc.title")) not in
             (instrument.Status.DRAFT, instrument.Status.REPEALED)]
+    keep = [r for r in keep if not amends_only(A._md(r["item"], "dc.title"))
+            and not _STAFF_RULES.search(A._md(r["item"], "dc.title"))]
+    keep = one_rule_each(keep, lambda r: A._md(r["item"], "dc.title"))
+    keep = in_turn(keep, run_inds, lambda r, i: r["by"].get(i, 0.0))
     docs: list[DiscoveredDoc] = []
-    for rec in keep[: int(src.get("max_docs") or 8)]:
+    limit = int(src.get("max_docs") or 8)
+    for rec in keep[: 2 * limit]:              # an item without a readable PDF takes no place
+        if len(docs) >= limit:
+            break
         it = rec["item"]
         pdf = _bitstream_pdf(client, it)
         requests += 2

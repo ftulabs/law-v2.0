@@ -412,6 +412,8 @@ def test_a_row_takes_its_family_from_the_listing_then_its_title_then_its_heading
     from backend.rdtii import document_family as F
     row = R.Row(url="u", title="Pilot records", extra={"section": "Guidelines > Pilots"})
     assert R._family(row, Economy.IN) == F.GUIDELINE
+    row.extra = {"spec": {"default_family": F.CIRCULAR}}
+    assert R._family(row, Economy.IN) == F.CIRCULAR
     row.extra["spec"] = {"family": F.LICENCE}
     assert R._family(row, Economy.IN) == F.LICENCE
 
@@ -452,3 +454,22 @@ def test_one_instrument_takes_one_place_however_often_it_was_reprinted():
         k(0.60, "Harbour (Funds) Regulations, 2025 (Amended up to July 30, 2025)", "30/07/2025"),
         k(0.50, "Harbour (Funds) Regulations, 2022", "01/01/2022")])
     assert [(s, r.date) for s, r, *_ in got] == [(0.80, "30/01/2026"), (0.50, "01/01/2022")]
+
+
+def test_one_place_per_rule_and_its_latest_print():
+    titles = ["Port Dues Rules, 2021 updated as on 6.4.2023", "Crane Safety Rules, 2004.",
+              "Port Dues Rules, 2021.", "Port Dues Rules, 2021 - as on 22.10.2025",
+              "Port Dues (Amendment) Rules, 2022", "", ""]
+    assert R.one_rule_each(titles, lambda t: t) == [
+        "Port Dues Rules, 2021 - as on 22.10.2025", "Crane Safety Rules, 2004.",
+        "Port Dues (Amendment) Rules, 2022", "", ""]
+
+
+def test_each_indicator_puts_forward_its_own_best_rule():
+    a, b, c, d = ({"by": w} for w in ({"I2": 9, "I5": 1}, {"I2": 8}, {"I2": 7}, {"I3": 1}))
+    assert R.in_turn([a, b, c, d], ["I2", "I3"], lambda r, i: r["by"].get(i, 0)) == [a, d, b, c]
+
+
+def test_rules_on_an_authoritys_own_posts_are_told_apart():
+    assert R._STAFF_RULES.search("Recruitment Rules for Group A and Group B posts of an Agency")
+    assert not R._STAFF_RULES.search("The Post Office Regulations, 2024")
