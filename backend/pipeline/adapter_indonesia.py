@@ -355,6 +355,16 @@ def _issuer_key(title: str) -> str:
     return _ISSUER_STRIP.sub("", head).strip()
 
 
+def _subject_key(title: str) -> tuple[str, str]:
+    """(type + issuer, subject): two rows that share it are one rule and its re-issue."""
+    return _issuer_key(title), " ".join(title.partition(" — ")[2].lower().split())
+
+
+def _year(title: str) -> int:
+    ys = re.findall(r"\b((?:19|20)\d{2})\b", title.partition(" — ")[0])
+    return int(ys[-1]) if ys else 0
+
+
 def _rerank(docs: list[DiscoveredDoc], cfg: dict,
             best_pos: dict[str, int] | None = None) -> None:
     """Title-free corrections to the title score, in place (`ranking:` on the source; part of
@@ -373,6 +383,11 @@ def _rerank(docs: list[DiscoveredDoc], cfg: dict,
                  (training, competence dictionaries, staff awards), every title carrying
                  "siber", above PP 71/2019. Past an issuer's first `issuer_free` rows, each
                  further row loses `issuer_decay` more than the one before it.
+      HOUSEKEEPING  a rule about an agency's own staff (training, competences, allowances, code
+                 of ethics: the source's `housekeeping:` words, read in the SUBJECT) binds nobody
+                 outside it: - `housekeeping_penalty`.
+      REISSUED   of rows with one type, issuer and subject, every one but the newest
+                 - `reissued_penalty`: a rule issued anew under its old name replaces the old one.
     """
     bonus = float(cfg.get("agreement_bonus") or 0)
     cap = float(cfg.get("agreement_cap") or 0)
@@ -390,6 +405,21 @@ def _rerank(docs: list[DiscoveredDoc], cfg: dict,
         for d in docs:
             extra = max(0, len(d.found_by_terms) - 1)
             d.relevance_score = round(min(0.99, d.relevance_score + min(cap, bonus * extra)), 4)
+    within = float(cfg.get("housekeeping_penalty") or 0)
+    if within and cfg.get("housekeeping"):
+        rx = re.compile("|".join(re.escape(w) for w in cfg["housekeeping"]), re.I)
+        for d in docs:
+            if rx.search(d.title.partition(" — ")[2]):
+                d.relevance_score = round(max(0.05, d.relevance_score - within), 4)
+    old = float(cfg.get("reissued_penalty") or 0)
+    if old:
+        newest: dict[tuple, int] = {}
+        for d in docs:
+            k = _subject_key(d.title)
+            newest[k] = max(newest.get(k, 0), _year(d.title))
+        for d in docs:
+            if 0 < _year(d.title) < newest[_subject_key(d.title)]:
+                d.relevance_score = round(max(0.05, d.relevance_score - old), 4)
     if decay:
         seen: dict[str, int] = {}
         for d in sorted(docs, key=lambda d: d.relevance_score, reverse=True):

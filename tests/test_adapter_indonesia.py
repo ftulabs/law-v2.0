@@ -338,3 +338,19 @@ def test_the_2026_09_card_layout_still_yields_the_subject_name():
     rows = adapter_indonesia._result_rows(card, "https://peraturan.bpk.go.id/Search")
     assert rows == [("https://peraturan.bpk.go.id/Details/45929/uu-no-8-tahun-1997",
                      "Undang-undang (UU) No. 8 Tahun 1997 — Dokumen Perusahaan")]
+
+
+def test_staff_rules_and_replaced_rules_rank_below_the_rule_in_force():
+    from backend.pipeline import adapter_indonesia as A, portal
+    from backend.schemas import Economy
+
+    def doc(n, title):
+        return portal.make_doc(Economy.ID, f"https://e.example/{n}", title, "x", score=0.70)
+    old = doc(1, "Peraturan Presiden (PERPRES) Nomor 3 Tahun 2011 — Badan Pelabuhan Contoh")
+    new = doc(2, "Peraturan Presiden (PERPRES) Nomor 9 Tahun 2019 — Badan Pelabuhan Contoh")
+    staff = doc(3, "Peraturan Presiden (PERPRES) Nomor 5 Tahun 2020 — Pelatihan Pandu Pelabuhan")
+    other = doc(4, "Peraturan Menteri Pelabuhan Nomor 1 Tahun 2001 — Badan Pelabuhan Contoh")
+    A._rerank([old, new, staff, other], {"housekeeping": ["pelatihan"], "housekeeping_penalty": 0.25,
+                                         "reissued_penalty": 0.20})
+    assert (new.relevance_score, other.relevance_score) == (0.70, 0.70)
+    assert old.relevance_score == 0.50 and staff.relevance_score == 0.45
