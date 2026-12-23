@@ -658,7 +658,8 @@ def run_pipeline(
         # Show the resolved law name (recovered from content when the discovery title was a
         # heading/UUID), so the log reflects what actually lands in the output CSV.
         shown = provs[0].law_name if provs else d.title
-        log(f"[extract] {shown[:70]} -> {len(provs)} provisions")
+        log(f"[extract] {shown[:70]} -> {len(provs)} provisions"
+            f"{extraction.split_note(d)}")
 
     # Extraction and embedding start WHILE documents are still downloading (2026-09-30).
     # Fetching is network-bound and sequential per host; extraction and embedding are CPU work

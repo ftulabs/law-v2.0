@@ -1,0 +1,133 @@
+"""Splitting by document family: what a handbook, a circular, a licence and a code are cut into,
+what the pieces are called, and that a text nothing can be cut from says so.
+
+All texts are invented.
+"""
+from __future__ import annotations
+
+import pytest
+
+from backend.pipeline import extraction, paragraph_outline
+from backend.pipeline.mapping import _with_subsection
+from backend.rdtii import document_family as F
+from backend.schemas import DiscoveredDoc, DocFormat, Economy, OCRMetrics
+
+RULE = "A harbour unit shall keep the record of every pilot for a period of eight years."
+
+HANDBOOK = f"""HARBOUR HANDBOOK
+MODULE NO. 1 Pilots 3-4
+1. Application ........................ 3
+2. Records ............................ 4
+MODULE NO. 2 Buoys 5-6
+MODULE NO. 1
+PILOTS
+1. Application
+These directions apply to every harbour unit in the zone.
+2. Records
+{RULE} The record shall show:
+1. The name of the pilot
+2. The ship
+3. The day
+3. Reports
+Every unit shall report to the Authority in each quarter.
+MODULE NO. 2
+BUOYS
+1) Application
+These directions apply to the owners of buoys in the harbour.
+2) Colours
+A buoy shall be red or green as the Authority may direct.
+3) Lights
+A buoy shall carry a light from dusk to dawn on every day.
+"""
+
+
+def _doc(title, family=None, economy=Economy.IN):
+    return DiscoveredDoc(doc_id="d", title=title, economy=economy, source_url="https://e.example/d",
+                         fmt=DocFormat.HTML, portal="Example", law_name=title,
+                         **({"document_family": family} if family else {}))
+
+
+def _split(doc, text):
+    return extraction.extract_provisions(doc, text, OCRMetrics())
+
+
+def test_a_handbook_names_the_module_its_paragraph_stands_in():
+    doc = _doc("Harbour Handbook Directions")
+    got = {p.article_section: p.verbatim_snippet for p in _split(doc, HANDBOOK)}
+    assert list(got) == ["Paragraph 1 (Module 1)", "Paragraph 2 (Module 1)",
+                         "Paragraph 3 (Module 1)", "Paragraph 1 (Module 2)",
+                         "Paragraph 2 (Module 2)", "Paragraph 3 (Module 2)"]
+    # the list inside paragraph 2 stays in it
+    assert RULE in got["Paragraph 2 (Module 1)"] and "3. The day" in got["Paragraph 2 (Module 1)"]
+    assert doc.split_state == "units"
+
+
+def test_each_snippet_is_the_documents_own_text():
+    for p in _split(_doc("Harbour Handbook Directions"), HANDBOOK):
+        assert p.verbatim_snippet in HANDBOOK
+
+
+@pytest.mark.parametrize("title, family, unit", [
+    ("Harbour Guidelines", F.GUIDELINE, "Paragraph"),
+    ("Circular on pilots", F.CIRCULAR, "Paragraph"),
+    ("Unified Harbour Licence", F.LICENCE, "Condition"),
+    ("Harbour Code of Practice", F.CODE, "Clause"),
+])
+def test_a_unit_is_called_what_its_family_calls_it(title, family, unit):
+    text = "\n".join(f"{n}. Subject {n}\n{RULE}" for n in range(1, 6))
+    got = [p.article_section for p in _split(_doc(title, family), text)]
+    assert got == [f"{unit} {n}" for n in range(1, 6)]
+
+
+def test_a_regulation_printed_with_its_amendments_keeps_its_regulations():
+    text = "\n".join(f"{n}. Subject {n}\n{RULE}" for n in range(1, 6))
+    doc = _doc("Harbour (Pilots) Regulations, 2022, as amended up to April 11, 2023")
+    assert [p.article_section for p in _split(doc, text)][0] == "Regulation 1"
+
+
+def test_an_act_is_cut_as_before_whatever_its_lists_look_like():
+    text = "\n".join(f"{n}. Subject {n}\n(1) {RULE}" for n in range(1, 6))
+    doc = _doc("Harbour Act, 1990")
+    assert doc.document_family == F.ACT
+    assert [p.article_section for p in _split(doc, text)] == [f"Section {n}" for n in range(1, 6)]
+
+
+@pytest.mark.parametrize("text, state", [
+    ("The Authority hereby gives notice that the harbour is open to pilots.", "whole"),
+    ("The harbour is open to pilots at all hours of the day. " * 600, "passages"),
+    ("", "empty"),
+], ids=["short", "long", "none"])
+def test_a_text_without_units_says_so(text, state):
+    doc = _doc("Notice to pilots", F.CIRCULAR)
+    _split(doc, text)
+    assert doc.split_state == state
+    assert ("NOT SPLIT" in extraction.split_note(doc)) == (state != "empty")
+
+
+def test_words_before_the_first_paragraph_are_not_lost():
+    text = "An opening statement of the policy. " * 60 + "\n" + "\n".join(
+        f"{n}. Subject {n}\n{RULE}" for n in range(1, 5))
+    assert paragraph_outline.split(text)[0] == (0, "Opening text")
+
+
+def test_an_annex_under_no_heading_is_counted_on_its_own():
+    long = RULE * 4
+    text = "\n".join([*(f"{n}. Subject {n}\n{long}" for n in range(1, 6)),
+                      *(f"{n}. Form {n}\n{long}" for n in range(1, 9))])
+    assert [int(lab.split()[1]) for _, lab in paragraph_outline.split(text)] == \
+        [*range(1, 6), *range(1, 9)]
+
+
+def test_a_list_does_not_take_the_number_of_the_paragraph_after_it():
+    long = RULE * 4
+    text = (f"1. Scope\n{long}\n2. Papers\n{long}\n1. A chart\n2. A log\n3. Fees\n{long}\n"
+            f"4. Appeals\n{long}")
+    got = paragraph_outline.split(text)
+    assert [text[p:].split("\n")[0] for p, _ in got] == \
+        ["1. Scope", "2. Papers", "3. Fees", "4. Appeals"]
+
+
+def test_the_subsection_follows_the_number_not_the_place():
+    assert _with_subsection("Section 26", "(2)") == "Section 26(2)"
+    assert _with_subsection("Paragraph 9 (Module 3)", "(2)") == "Paragraph 9(2) (Module 3)"
+    assert _with_subsection("Section 12 (part 1 of 2)", "(4)") == "Section 12(4) (part 1 of 2)"

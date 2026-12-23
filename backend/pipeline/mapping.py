@@ -782,6 +782,13 @@ def _quote_position(quote: str, snippet: str) -> int | None:
     return m.start() if m else None
 
 
+def _with_subsection(label: str, subsection: str) -> str:
+    """"Section 26" + "(2)" → "Section 26(2)". A label that ends by saying WHERE its number stands
+    ("Paragraph 9 (Module 3)", "Section 12 (part 1 of 2)") takes it after the number."""
+    m = re.search(r" \([A-Za-z]+ [^()]+\)$", label or "")
+    return f"{label[:m.start()]}{subsection}{m.group(0)}" if m else f"{label}{subsection}"
+
+
 def subsection_from_quotes(quotes: dict, snippet: str) -> str | None:
     """The one subsection every verified quote sits in, or None.
 
@@ -1058,7 +1065,7 @@ def map_provisions(
         if subsection and re.fullmatch(r"(?:\(\w{1,4}\))+", subsection):
             first_group = subsection[:subsection.index(")") + 1]
             if first_group in prov.verbatim_snippet:
-                article_section = f"{prov.article_section}{subsection}"
+                article_section = _with_subsection(prov.article_section, subsection)
 
         xc_note = graded.get("_crosscheck_note")
         src_text = source_texts.get(prov.doc_id, prov.verbatim_snippet)

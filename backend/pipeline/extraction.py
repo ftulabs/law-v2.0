@@ -12,8 +12,9 @@ from __future__ import annotations
 
 import re
 
+from ..rdtii import document_family
 from ..schemas import DiscoveredDoc, Economy, OCRMetrics, Provision
-from . import clause_outline, page_frame
+from . import clause_outline, page_frame, paragraph_outline
 
 HEADING_MARK = "\x1e"   # font-detected heading sentinel emitted by ocr._pdf_text_layer
 PAGE_MARK = "\x0c"      # page sentinel emitted by ocr._join_pages, as "\x0c<page>\x0c"
@@ -900,6 +901,11 @@ def _strip_contents_toc(text: str) -> str:
             break
     if body is None or entries < _TOC_MIN_ENTRIES:
         return text
+    # A handbook's module heading stands above the first entry's heading; it is the body's.
+    for i in range(body - 1, max(-1, body - 8), -1):
+        if re.match(r"[ \t]*MODULE[ \t]+NO\.?[ \t]*\d", lines[i]) and not _TOC_ENTRY_RE.match(lines[i]):
+            body = i
+            break
     cut_start, cut_end = hdr.start(), offs[body]
     kept_marks = "".join(m.group(0) for m in PAGE_MARK_RE.finditer(text, cut_start, cut_end))
     return text[:cut_start] + kept_marks + "\n" + text[cut_end:]
@@ -1322,7 +1328,7 @@ def _annexes_cn(text: str, out: list[tuple]) -> list[tuple]:
     return out + annexes
 
 
-def _boundaries(text: str, economy=None) -> list[tuple]:
+def _boundaries(text: str, economy=None, family: str | None = None) -> list[tuple]:
     """Sorted (start, end, raw_label, marked) provision boundaries, chosen PER COUNTRY since
     statutes are not drafted alike: font-marked PDFs (AU) use the markers + structural
     dividers; SG/MY use numbered + structural markers (their 'Section N' keyword forms are
@@ -1433,12 +1439,18 @@ def _boundaries(text: str, economy=None) -> list[tuple]:
         # the text; letting that force the AU font-marked path below finds only the structural
         # Schedule/Part dividers and loses all 300+ numbered sections (s82 'Duty to keep records'
         # etc.). So SG/MY ALWAYS use the numbered path, ignoring marks.
-        if economy == Economy.MY:
+        if economy == Economy.MY or family in _OUTLINED:
             # A code of practice, a guideline or a standard numbers clauses "3.1.4", not
-            # sections. None for everything drafted like an Act — see clause_outline.
+            # sections. None for everything drafted like an Act — see clause_outline. Malaysia's
+            # are recognised from the text alone; in India and Singapore only a document that IS
+            # a guideline, direction, code, licence or circular is tried, so no Act's path moves.
             clauses = clause_outline.split(text)
             if clauses:
                 return [(pos, pos, label, False) for pos, label in clauses]
+        if economy != Economy.MY and family in _OUTLINED:
+            paragraphs = paragraph_outline.split(text)
+            if paragraphs:
+                return [(pos, pos, label, False) for pos, label in paragraphs]
         out = [(m.start(), m.end(), m.group(1), False) for m in _NUMBERED_RE.finditer(text)]
         if len(out) < 3:
             # A regulator's GUIDELINE numbers its headings without a dot ("4 Conditions for
@@ -1612,6 +1624,25 @@ def source_view(doc: DiscoveredDoc, raw_text: str) -> str:
 
 
 def extract_provisions(doc: DiscoveredDoc, raw_text: str, ocr: OCRMetrics) -> list[Provision]:
+    """The document's citable units, and on the document itself HOW they were cut
+    (`DiscoveredDoc.split_state`), so that a text nothing could be cut from is seen as one."""
+    provisions = _split(doc, raw_text, ocr)
+    first = provisions[0].article_section if provisions else ""
+    doc.split_state = ("empty" if not provisions else "whole" if first == "(document)"
+                       else "passages" if first.startswith("(passage ") else "units")
+    return provisions
+
+
+def split_note(doc: DiscoveredDoc) -> str:
+    """What to add to a log line about a document that has no units of its own ("" when it has)."""
+    kind = document_family.LABEL.get(doc.document_family or "", "document").lower()
+    return {"whole": f" — NOT SPLIT: one short {kind} with nothing numbered in it",
+            "passages": f" — NOT SPLIT: nothing in this {kind} is numbered the way its family "
+                        f"numbers; cut by length, so a citation names a position only",
+            }.get(doc.split_state or "", "")
+
+
+def _split(doc: DiscoveredDoc, raw_text: str, ocr: OCRMetrics) -> list[Provision]:
     text = raw_text or ""
     # A dead/redirected portal URL (e.g. an uncommenced act whose PDF 404s) yields a short
     # "Page Not Found" HTML page — never a law. Drop it instead of emitting one bogus provision.
@@ -1628,7 +1659,7 @@ def extract_provisions(doc: DiscoveredDoc, raw_text: str, ocr: OCRMetrics) -> li
     text, law_name = _prepare(doc, text)
     schedules = _schedule_starts(text) if doc.economy != Economy.AU else []   # AU: "Schedule 1—…"
     total = len(text)
-    bounds = _boundaries(text, doc.economy)
+    bounds = _boundaries(text, doc.economy, doc.document_family)
     provisions: list[Provision] = []
 
     if not bounds:
@@ -1759,7 +1790,7 @@ _ABBR = [(re.compile(r"^sec\.?(?=\s|\d|$)", re.I), "Section"), (re.compile(r"^s\
 
 
 #: Labels `clause_outline` builds itself; its bracketed Part must survive the trailing-bracket trim.
-_CLAUSE_LABEL_RE = re.compile(r"^Clause \d+(?:\.\d+)*(?: \(\w+ \w+\))?$|, (?:clause|paragraph) \d")
+_CLAUSE_LABEL_RE = re.compile(r"^(?:Clause|Paragraph) \d+(?:\.\d+)*(?: \(\w+ \w+\))?$|, (?:clause|paragraph) \d")
 
 
 def _normalise_label(label: str, marked: bool = False) -> str:
@@ -1804,7 +1835,17 @@ _SUBSIDIARY_UNIT = [
 ]
 
 
-def _unit_label(label: str, law_name: str) -> str:
+#: Families whose own numbering is an outline ("4.2.1"), not a statute's margin numbers.
+_OUTLINED = {document_family.GUIDELINE, document_family.DIRECTION, document_family.CODE,
+             document_family.LICENCE, document_family.CIRCULAR, document_family.POLICY}
+#: What a bare number is called in each of them.
+_FAMILY_UNIT = {document_family.GUIDELINE: "Paragraph", document_family.DIRECTION: "Paragraph",
+                document_family.CIRCULAR: "Paragraph", document_family.POLICY: "Paragraph",
+                document_family.CODE: "Clause", document_family.LICENCE: "Condition"}
+_PRINT_NOTE = re.compile(r"[\s,(\[]*\b(?:as\s+)?amended\s+(?:as on|up\s*to|upto|till)\b.*$", re.I)
+
+
+def _unit_label(label: str, law_name: str, doc: DiscoveredDoc | None = None) -> str:
     """Re-title a `Section N` label when the instrument does not have sections.
 
     The Digital Personal Data Protection Rules, 2025 is India's operative cross-border
@@ -1815,12 +1856,19 @@ def _unit_label(label: str, law_name: str) -> str:
     Deliberately narrow: it fires only on a bare `Section N` produced by the default numbering
     rule, never on a label the document itself spelled out.
     """
-    m = re.fullmatch(r"Section (\d+[A-Za-z]{0,2})", label or "")
+    if doc is not None and doc.economy in (Economy.IN, Economy.SG) \
+            and doc.document_family in _FAMILY_UNIT:
+        # In India and Singapore the outline of a guideline, direction or licence is called what
+        # that family calls it; a code or standard keeps its clauses.
+        return re.sub(r"^(?:Section|Clause|Paragraph)(?= \d)", _FAMILY_UNIT[doc.document_family],
+                      label or "")
+    m = re.fullmatch(r"Section (\d+[A-Za-z]{0,2})((?: \(part \d+ of \d+\))?)", label or "")
     if not m:
         return label
+    name = _PRINT_NOTE.sub("", law_name or "")        # "… Regulations, 2022, as amended up to …"
     for rx, unit in _SUBSIDIARY_UNIT:
-        if rx.search(law_name or ""):
-            return f"{unit} {m.group(1)}"
+        if rx.search(name):
+            return f"{unit} {m.group(1)}{m.group(2)}"
     return label
 
 
@@ -1832,7 +1880,7 @@ def _mk(doc: DiscoveredDoc, label: str, snippet: str, span, location_ref: str, o
         economy=doc.economy,
         law_name=law_name,
         law_number=doc.law_number,
-        article_section=_unit_label(label, law_name),
+        article_section=_unit_label(label, law_name, doc),
         verbatim_snippet=snippet,
         source_url=doc.source_url,
         amendment_date=doc.amendment_date,
