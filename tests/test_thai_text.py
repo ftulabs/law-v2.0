@@ -40,8 +40,8 @@ def test_the_gazettes_page_heading_is_dropped_even_when_printed_once():
 
 def test_only_thai_documents_are_read_again():
     v = ocr.EXTRACT_FORMAT_VERSION
-    assert ocr._extract_cache_path("k", "mock", "TH").name != ocr._extract_cache_path("k", "mock", "AU").name
-    assert ocr._extract_cache_path("k", "mock", "AU").name == f"k_mock_{v}.json"
+    assert ocr._extract_cache_path("k", "mock", "TH").name != ocr._extract_cache_path("k", "mock", "MY").name
+    assert ocr._extract_cache_path("k", "mock", "MY").name == f"k_mock_{v}.json"
 
 
 def test_native_digits_and_a_lost_ring_are_the_same_words():
