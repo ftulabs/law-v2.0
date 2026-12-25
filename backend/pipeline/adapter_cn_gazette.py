@@ -75,7 +75,10 @@ INDEX_URL = "https://www.gov.cn/gongbao/gbgl.json"
 #: Issue pages in the layout this module reads. Pre-2000 issues live under another path and
 #: another layout; they are not read (the data-protection instruments the indicators ask about
 #: are all later than that).
-_ISSUE_URL_RE = re.compile(r"^https://www\.gov\.cn/gongbao/(\d{4})/issue_\d+/$")
+#: Mostly /gongbao/<year>/issue_<n>/; the whole of 2007 is filed under /gongbao/201701/ and ten
+#: other issues under /gongbao/<year>/<n>/. Asked for in the usual form only, those 45 issues
+#: were left out of every run without a word (found 2026-12-25).
+_ISSUE_URL_RE = re.compile(r"^https://www\.gov\.cn/gongbao/(\d{4})\d*/(?:issue_)?\d+/$")
 _CONTENT_HREF_RE = re.compile(r"content_\d+\.html?$")
 
 #: Bump when `screen`'s rules change: every cached count is then re-screened.
@@ -199,7 +202,8 @@ def parse_index(raw: str) -> list[tuple[int, str]]:
             if not m:
                 continue
             num = re.search(r"\d+", issue_label or "")
-            out.append((int(m.group(1)), int(num.group()) if num else 0, url))
+            year = re.search(r"(?:19|20)\d{2}", str(year_label)) or m   # the index's own year
+            out.append((int(year.group(year.re.groups)), int(num.group()) if num else 0, url))
     out.sort(key=lambda t: (t[0], t[1]), reverse=True)
     return [(y, u) for y, _, u in out]
 

@@ -304,6 +304,8 @@ sources:
         - 反恐怖主义                   # counter-terrorism and counter-espionage: the two fields
         - 反间谍                       # whose statutes let an agency call for data
         - 提供必要的技术支持
+        # 2026-12-25: the duty to assist an INSPECTION, as service rules word it.
+        - 监督检查 提供必要的技术、数据支持和协助
     # Notices of issuance (关于印发《X》的通知) are opened and kept under X's own name when the
     # page prints X's text — adapter_china._resolve_issuance_notices; at most this many per call.
     issuance_notice_checks: 15

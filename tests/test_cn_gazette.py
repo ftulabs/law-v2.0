@@ -785,3 +785,12 @@ def test_a_record_cached_before_the_split_is_rescreened_once_for_returned_rows(m
     gov2 = FakeGov()
     _run(gov2, pillar=7)
     assert not [u for u in gov2.requests if u in CONTENT]               # kept in the cache
+
+
+def test_an_issue_filed_under_an_unusual_address_is_still_an_issue():
+    raw = json.dumps([{"values": {
+        "2007年": {"第35号": {"gname": "https://www.gov.cn/gongbao/201701/issue_1275/"}},
+        "2014年": {"第34号": {"gname": "https://www.gov.cn/gongbao/2014/2012/"}},
+        "2015年": {"第1号": {"gname": "https://example.org/gongbao/2015/issue_1/"}}}}])
+    assert G.parse_index(raw) == [(2014, "https://www.gov.cn/gongbao/2014/2012/"),
+                                  (2007, "https://www.gov.cn/gongbao/201701/issue_1275/")]
