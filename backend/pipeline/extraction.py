@@ -1709,6 +1709,52 @@ def _schedule_starts(text: str) -> list[tuple[int, str]]:
             if m.start() >= floor]
 
 
+# ── the Gazette of India prints the Hindi text first, the English one after it ───────────────────
+_ENGLISH_WORDS = {"the", "of", "and", "to", "in", "a", "or", "for", "by", "shall", "be", "as", "is",
+                  "under", "any"}
+_NOTIFICATION_RE = re.compile(
+    r"(?m)^[^\na-zऀ-ॿ]*\b(?:MINISTRY|NOTIFICATION|AUTHORITY|BOARD|DEPARTMENT|COMMISSION)\b[^\na-zऀ-ॿ]*$")
+
+
+def _reads_as_english(page: str) -> bool | None:
+    """None for a page with too little on it to say."""
+    words = re.findall(r"[A-Za-z]+", page.lower())
+    hindi = len(re.findall(r"[ऀ-ॿ]", page))
+    if hindi > 150 and hindi > sum(map(len, words)):
+        return False
+    if len(words) < 30:
+        return False if len(re.sub(r"\s", "", page)) > 300 else None
+    return sum(w in _ENGLISH_WORDS for w in words) > 0.15 * len(words)
+
+
+def _english_half_start_in(text: str) -> int | None:
+    """Where the English text of a bilingual gazette starts, or None when Hindi does not come first.
+
+    Both halves carry the same numbers, so a regulation cited as "Regulation 8" stood in the output
+    twice, once in Hindi — or, where the PDF's Hindi font has no map, in letters that say nothing.
+    Only a document whose first pages are ALL something other than English, and whose later pages are
+    English for at least a third of it, is cut."""
+    pages = _pages(text)[1:]
+    kinds = [_reads_as_english(p) for p in pages]
+    first = next((i for i, k in enumerate(kinds) if k), None)
+    if not first or first < len(pages) / 4 or sum(k is False for k in kinds[:first]) < 2:
+        return None
+    rest = [k for k in kinds[first:] if k is not None]
+    if sum(rest) < max(2, 0.6 * len(rest)) or len(rest) < len(pages) / 3:
+        return None
+    start = len(text) - sum(map(len, pages[first:]))
+    # the English notification may open on the foot of the last Hindi page
+    foot = start - len(pages[first - 1])
+    head = _NOTIFICATION_RE.search(text, foot, start)
+    if head and _reads_as_english(text[head.start():start]):
+        return head.start()
+    # … or the Hindi text ends at the top of the first English one
+    head = _NOTIFICATION_RE.search(text, start, start + len(pages[first]))
+    if head and len(re.findall(r"[ऀ-ॿ]", text[start:head.start()])) > 50:
+        return head.start()
+    return start
+
+
 def _prepare(doc: DiscoveredDoc, raw_text: str) -> tuple[str, str]:
     """(the document's text without page furniture, contents list and annexed history; its law
     name). Every provision is a contiguous span of this text."""
@@ -1758,6 +1804,14 @@ def _prepare(doc: DiscoveredDoc, raw_text: str) -> tuple[str, str]:
             elu = _elucidation_start_id(text)
             if elu:
                 text = text[:elu]
+        if doc.economy == Economy.IN:
+            half = _english_half_start_in(text)
+            if half:
+                log = getattr(doc, "_log", None)
+                if callable(log):
+                    log(f"[extract] bilingual gazette: the Hindi text ({half} characters) is not cut "
+                        f"into units, the English one is: {law_name[:60]}")
+                text = text[half:]
         if doc.economy == Economy.CN:
             cut = _second_instrument_cut_cn(text)
             if cut:

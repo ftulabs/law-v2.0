@@ -43,3 +43,26 @@ def test_an_amendment_mark_does_not_hide_the_number():
 def test_the_mark_is_read_in_india_only():
     text = f"1. Title\n{RULE}\n2. Terms\n{RULE}\n3. Pilots\n{RULE}\n43[4. Tugs.\n{RULE}\n"
     assert "Section 4" not in _split(text, title="Harbour Act 1990", economy=Economy.MY)
+
+
+HINDI = "बंदरगाह इकाई प्रत्येक पायलट का अभिलेख आठ वर्ष की अवधि तक रखेगी और प्राधिकरण को प्रस्तुत करेगी। "
+
+
+def _page(n, body):
+    return f"\x0c{n}\x0c\n{body}\n"
+
+
+def test_a_bilingual_gazette_is_cut_in_its_english_text_only():
+    hindi = [_page(p, f"{2 * p}. (1) {HINDI * 4}\n{2 * p + 1}. (1) {HINDI * 4}") for p in range(1, 4)]
+    english = ("HARBOUR AUTHORITY\nNOTIFICATION\nNew Delhi, the 3rd May, 2022\n", "", "")
+    pages = [_page(4 + p, head + "\n".join(f"{n}. Duty.—(1) {RULE * 3}" for n in (2 * p + 1, 2 * p + 2)))
+             for p, head in enumerate(english)]
+    got = _split("".join(hindi + pages))
+    assert list(got) == [f"Regulation {n}" for n in range(1, 7)]
+    assert not any("बंदरगाह" in s for s in got.values())
+
+
+def test_an_english_text_with_a_hindi_annex_loses_nothing():
+    pages = [_page(p, f"{p}. Duty.—(1) {RULE * 3}") for p in range(1, 5)] + [_page(5, HINDI * 6)]
+    got = _split("".join(pages))
+    assert len(got) == 4 and "बंदरगाह" in got["Regulation 4"]
