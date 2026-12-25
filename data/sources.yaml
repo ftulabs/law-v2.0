@@ -69,6 +69,59 @@ sources:
       session — it returned 0 while throttled, which is correct behaviour for a blocked run,
       not evidence of a broken adapter.
 
+  # ── Singapore: what the two regulators publish on their own sites ──────────────────────
+  # Until 2026-12-25 both hosts stood only under `regulators:` below, which the corpus tool
+  # reads and a live run does not. Both are drawn by one government publishing system: a page's
+  # body, links to its PDFs included, is an escaped string in a script (`escaped_links`), and
+  # the sitemap robots.txt names is the site's complete list of pages. Which documents come out
+  # is decided by their full text, as for every regulator_listing source.
+  - economy: SG
+    name: Personal Data Protection Commission (guidelines and guides)
+    base_url: https://www.pdpc.gov.sg
+    adapter: regulator_listing
+    language: en
+    terms_from: in_dspace
+    listings:
+      - kind: sitemap
+        url: https://www.pdpc.gov.sg/sitemap.xml
+        link_pattern: '/(?:regulatory-guidance|guidance-by-topic)/[^/?]*(?:guid|code|clauses|framework)[^/?]*$'
+        document_pattern: '/assets/[0-9a-f-]{36}(?:\.pdf)?$'
+        family: guideline
+    max_screen: 60
+    budget_s: 420
+    max_docs: 16                     # short documents, one per duty or sector
+    adds_docs: 16
+    probed: "2026-12-25: robots Allow: /; sitemap.xml 200, 90 guidance pages; each page links its PDF under /assets/<id> (application/pdf)"
+  - economy: SG
+    name: Infocomm Media Development Authority (licences, service conditions, codes)
+    base_url: https://www.imda.gov.sg
+    adapter: regulator_listing
+    language: en
+    terms_from: in_dspace
+    listings:
+      - kind: sitemap
+        url: https://www.imda.gov.sg/sitemap.xml
+        # Pages by KIND of instrument; `page_skip` drops the authority's other remits (radio
+        # spectrum, equipment dealers, broadcasting and film classification, post, cabling).
+        page_pattern: '/regulations-and-licensing-listing/.*(?:licen[cs]e|framework|service|code-of-practice|guideline|cyber|data|cloud|telecommunications-act)'
+        page_skip: 'it-standards|media-cyber|committees|dealer|equipment|spectrum|content|postal|letter|broadband|interconnection|competition|station|satellite|vsat|arts|film|video|games|tv-|television|broadcast|printing|publication|numbering|wiring|cable|class--?licence|display|committee|consultation|comments|information-papers|controller-of|audio|newspaper|news-|ducts|radio'
+        pages: 45
+        escaped_links: true
+        link_pattern: 'imda\.gov\.sg/(?:assets/[0-9a-f-]{36}(?:\.pdf)?|-/media/.+\.pdf)$'
+      # The register of carriers holding a facilities-based licence; each name opens the licence.
+      - kind: html
+        url: https://www.imda.gov.sg/regulations-and-licences/licensing/list-of-telecommunication-and-postal-service-licensees/list-of-facilities-based-operators
+        escaped_links: true
+        link_pattern: 'imda\.gov\.sg/(?:assets/[0-9a-f-]{36}(?:\.pdf)?|-/media/.+\.pdf)$'
+        title_template: "Licence to provide facilities-based operations: {title}"
+        family: licence
+        keep_longest: 2              # one form of licence, about ninety holders
+    max_screen: 150                  # about 90 of the rows are licences; read once, then cached
+    budget_s: 600
+    max_docs: 8
+    adds_docs: 8
+    probed: "2026-12-25: robots refuses /search only; sitemap.xml 200 (11,381 addresses); licences and conditions are PDFs under /assets/<id> and /-/media/"
+
   - economy: AU
     name: Federal Register of Legislation
     base_url: https://www.legislation.gov.au

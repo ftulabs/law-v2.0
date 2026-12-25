@@ -13,7 +13,7 @@ background knowledge only: the regulator's official host and WHERE ON IT instrum
 REST collection), plus the URL SHAPE of a listing row's link. Never an instrument's URL, title,
 number or abbreviation. Which documents come out is decided here, the way `cn_gazette` decides:
 
-  1. WALK the listing, bounded (`pages`, `max_rows`), newest first where the site orders so;
+  1. WALK the listing (or the site's own sitemap, `kind: sitemap`), bounded (`pages`, `max_rows`), newest first where the site orders so;
      an optional date floor (`min_year`) drops rows older than it.
   2. PRE-RANK each row by its TITLE against the run's per-indicator vocabulary (the source's
      own `queries_by_indicator:` or `terms_from:` another source's, plus every indicator's
@@ -210,6 +210,49 @@ def parse_html_listing(html: str, page_url: str, link_pattern: str,
                 break
         out.append(Row(url=url, title=title[:400], date=date))
     return out
+
+
+_SCRIPT_TAG = re.compile(r"</?script\b[^>]*>", re.I)
+
+
+def unescape_page(html: str) -> str:
+    """A page whose content stands in it as an escaped string inside a script, with that string
+    read as markup. Singapore's agencies publish through one such publishing system: the body
+    of a page, links to its PDFs included, is only in the script, so the page looked empty."""
+    out = html or ""
+    for _ in range(4):                         # the string is escaped once or twice over
+        was = out
+        for code, ch in (("003c", "<"), ("003e", ">"), ("0026", "&")):
+            out = re.sub(r"\\+u" + code, ch, out, flags=re.I)
+        out = re.sub(r'\\+"', '"', out)
+        out = re.sub(r"\\+(?:[nrt]|u00a0)", " ", out)
+        if out == was:
+            break
+    return _SCRIPT_TAG.sub(" ", out)
+
+
+def _title_of_address(url: str) -> str:
+    slug = urllib.parse.unquote(urllib.parse.urlsplit(url).path.rstrip("/").rsplit("/", 1)[-1])
+    return _clean(re.sub(r"[-_]+", " ", slug)).capitalize()
+
+
+def parse_sitemap(xml: str, link_pattern: str) -> list[Row]:
+    """Rows of a site's own sitemap: every address of the given SHAPE, named by its last part
+    until the page itself is read."""
+    rx = re.compile(link_pattern, re.I)
+    out, seen = [], set()
+    for loc in re.findall(r"<loc>\s*([^<\s]+)\s*</loc>", xml or ""):
+        url = _html.unescape(loc)
+        if url not in seen and rx.search(url):
+            seen.add(url)
+            out.append(Row(url=url, title=_title_of_address(url)))
+    return out
+
+
+def page_title(html: str) -> str:
+    """The page's own title without the site's name ("PDPC | Guide to …" -> "Guide to …")."""
+    m = re.search(r"<title[^>]*>(.*?)</title>", html or "", re.I | re.S)
+    return max(_clean(m.group(1)).split(" | "), key=len).strip() if m else ""
 
 
 def follow_links(html: str, page_url: str, follow_pattern: str) -> list[str]:
@@ -734,6 +777,29 @@ def _pdf_text(data: bytes) -> str:
         return ""
 
 
+def _pages(data: bytes) -> int:
+    try:
+        import fitz
+        return fitz.open(stream=data, filetype="pdf").page_count
+    except Exception:                          # noqa: BLE001
+        return 0
+
+
+def longest_of_a_register(kept: list, length_of: Callable) -> list:
+    """`kept` with only the longest `keep_longest` documents of a listing that sets it. A
+    register of licences holds one form ninety times over; the longest are those of the
+    operators that carry the most conditions, and the others only repeat what stands in them."""
+    out, held = [], {}
+    for k in sorted(kept, key=lambda k: -length_of(k[1])):
+        spec = k[1].extra.get("spec") or {}
+        limit = int(spec.get("keep_longest") or 0)
+        held[id(spec)] = held.get(id(spec), 0) + 1
+        if not limit or held[id(spec)] <= limit:
+            out.append(k)
+    keep = {id(k) for k in out}
+    return [k for k in kept if id(k) in keep]
+
+
 def _html_text(body: str) -> str:
     try:
         from .ocr import _html_to_text      # the SAME text the extraction stage will read
@@ -819,12 +885,16 @@ def walk_listing(client, spec: dict, base_url: str, pacer: _Pacer, log: Log,
             n += 1
             if resp is None:
                 continue
+            page = unescape_page(resp.text) if spec.get("escaped_links") else resp.text
             if spec.get("link_attr"):
                 got = parse_attr_listing(resp.text, u, spec["link_pattern"], spec["link_attr"],
                                          spec.get("heading_attr"))
             else:
-                got = parse_html_listing(resp.text, u, spec["link_pattern"],
+                got = parse_html_listing(page, u, spec["link_pattern"],
                                          spec.get("title_from", "anchor"))
+                if spec.get("title_template"):       # a register of licences lists its holders
+                    for r in got:
+                        r.title = spec["title_template"].replace("{title}", r.title)[:400]
             added = _take(got)
             if spec.get("follow_pattern") and followed < int(spec.get("follow_max") or 10):
                 for f in follow_links(resp.text, u, spec["follow_pattern"]):
@@ -833,6 +903,29 @@ def walk_listing(client, spec: dict, base_url: str, pacer: _Pacer, log: Log,
                         followed += 1
             if "{page}" in spec["url"] and not added:
                 queue = [q for q in queue if not q.startswith(spec["url"].split("{page}")[0])]
+    elif kind == "sitemap":
+        resp = pacer.get(client, spec["url"], log, tries=2, memo=True)
+        n += 1
+        pages = parse_sitemap(resp.text, spec["page_pattern" if spec.get("page_pattern")
+                                              else "link_pattern"]) if resp is not None else []
+        if not spec.get("page_pattern"):
+            _take(pages)
+        else:                                        # the pages list the documents, not the map
+            skip = re.compile(spec["page_skip"], re.I) if spec.get("page_skip") else None
+            pages = [r for r in pages if not (skip and skip.search(r.url))]
+            silent = 0
+            for r in pages[: int(spec.get("pages") or _DEFAULT_PAGES)]:
+                if out_of_time() or silent >= MAX_REFUSALS:
+                    break
+                resp = pacer.get(client, r.url, log, tries=2, memo=True)
+                n += 1
+                silent = silent + 1 if resp is None else 0
+                if resp is not None:
+                    page = unescape_page(resp.text) if spec.get("escaped_links") else resp.text
+                    got = parse_html_listing(page, r.url, spec["link_pattern"])
+                    for g in got:
+                        g.extra["section"] = page_title(resp.text) or r.title
+                    _take(got)
     elif kind == "json":
         for p in range(int(spec.get("start_page", 1)),
                        int(spec.get("start_page", 1)) + int(spec.get("pages") or _DEFAULT_PAGES)):
@@ -1044,6 +1137,11 @@ def search_regulator_listing(client, src: dict, query: str, economy: Economy, in
             results.append((r, rec.get("ind") or {}, rec.get("mode", "text"), pre))
             if rec.get("doc_url"):
                 r.extra["doc_url"] = rec["doc_url"]
+            if rec.get("title"):
+                r.title = rec["title"]
+            if "is_pdf" in rec:
+                r.extra["is_pdf"] = rec["is_pdf"]
+            r.extra["pages"] = rec.get("pages", 0)
             continue
         if title_only:
             results.append((r, screen_title(r.title, terms), "title", pre))
@@ -1066,13 +1164,24 @@ def search_regulator_listing(client, src: dict, query: str, economy: Economy, in
             failed += 1
             continue
         text = _pdf_text(resp.content) if _is_pdf(resp) else _html_text(resp.text)
-        if not _is_pdf(resp) and len(text) < 3000:
+        linked = (r.extra.get("spec") or {}).get("document_pattern")
+        if not _is_pdf(resp) and (linked or len(text) < 3000):
             inner = embedded_document(resp.text, url)
+            if linked:                         # the page only introduces its document
+                r.title = page_title(resp.text) or r.title
+                own = parse_html_listing(unescape_page(resp.text), url, linked)
+                inner = own[0].url if own else None
+                if inner is None and len(text) < 3000:      # and here there is none
+                    failed += 1
+                    continue
             if inner and _robots_ok(inner):
                 r2 = pacer.get(client, inner, log, tries=2)
                 requests += 1
                 if r2 is not None and _is_pdf(r2):
                     url, resp, text = inner, r2, _pdf_text(r2.content)
+                elif linked:                   # its document did not come: not the page instead
+                    failed += 1
+                    continue
         if readable(text, language):
             ind_hits, mode = screen_text(text, terms), "text"
             # A document's own title is part of it; a cover-page-only PDF still names itself.
@@ -1085,15 +1194,18 @@ def search_regulator_listing(client, src: dict, query: str, economy: Economy, in
         _seed(url, resp, log)
         r.extra["doc_url"] = url
         r.extra["is_pdf"] = _is_pdf(resp)
+        r.extra["pages"] = _pages(resp.content) if _is_pdf(resp) else 0
         cache[r.url] = {"v": SCREEN_VERSION, "terms": tkey, "ind": ind_hits, "mode": mode,
-                        "doc_url": url}
+                        "doc_url": url, "title": r.title, "is_pdf": _is_pdf(resp),
+                        "pages": r.extra["pages"]}
         screened_now += 1
         results.append((r, ind_hits, mode, pre))
     if screened_now:
         _save(cache)
 
     # 4. keep, rank, attribute
-    kept = one_print_each(rank_screened(results, run_inds))
+    kept = longest_of_a_register(one_print_each(rank_screened(results, run_inds)),
+                                 lambda r: r.extra.get("pages", 0))
     max_docs = int(src.get("max_docs") or _DEFAULT_MAX_DOCS)
     docs: list[DiscoveredDoc] = []
     shown: list[str] = []

@@ -320,7 +320,7 @@ def test_configured_listings_name_no_instrument():
         for spec in s.get("listings") or []:
             loc = spec.get("url") or spec.get("api_root")
             assert loc and not re.search(r"\.(pdf|docx?)$", loc, re.I), loc
-            assert spec.get("kind") in ("html", "json", "wp")
+            assert spec.get("kind") in ("html", "json", "wp", "sitemap")
         assert not any(k in s for k in ("titles", "documents", "urls", "law_names"))
 
 
@@ -474,3 +474,104 @@ def test_rules_on_an_authoritys_own_posts_are_told_apart():
     assert R._STAFF_RULES.search("Recruitment Rules for Group A and Group B posts of an Agency")
     assert not R._STAFF_RULES.search("The Post Office Regulations, 2024")
     assert R.is_noise("Port Authority (Employees’ Service) Regulations, 2001")
+
+
+# ─────────────────── a site drawn by a script: sitemap + escaped links (2026-12-25) ───────────
+A1, A2, A3 = (f"/assets/{c * 8}-0000-4000-8000-{c * 12}" for c in "abc")
+
+
+def _drawn(title: str, body: str) -> str:
+    """The SHAPE of a page whose content is only an escaped string inside a script."""
+    esc = body.replace('"', '\\\\\\"').replace("<", "\\\\u003c").replace(">", "\\\\u003e")
+    return (f"<html><head><title>EXA | {title}</title></head><body><h1>{title}</h1>"
+            f'<script>self.__f.push([1,"{esc}"])</script></body></html>')
+
+
+SITEMAP = "<urlset>" + "".join(f"<url><loc>https://reg.example.gov{p}</loc></url>" for p in (
+    "/guides/guide-to-breach-reports", "/guides/guide-without-a-document", "/news/a-party",
+    "/rules/call-service-framework", "/rules/ship-station-licence")) + "</urlset>"
+
+
+def test_links_inside_an_escaped_string_are_read():
+    html = _drawn("X", f'<p>See <a href="{A1}.pdf">Conditions for call services</a></p>')
+    assert R.parse_html_listing(html, "https://reg.example.gov/x", r"/assets/[0-9a-f-]{36}") == []
+    rows = R.parse_html_listing(R.unescape_page(html), "https://reg.example.gov/x",
+                                r"/assets/[0-9a-f-]{36}")
+    assert [(r.url, r.title) for r in rows] == [
+        (f"https://reg.example.gov{A1}.pdf", "Conditions for call services")]
+
+
+def _pages(monkeypatch, pages):
+    asked = []
+
+    def get(client, url, log, tries=4, memo=False, **kw):
+        asked.append(url)
+        body = pages.get(url)
+        return (_Resp(content=body, ctype="application/pdf") if isinstance(body, bytes)
+                else _Resp(body) if body else None)
+    monkeypatch.setattr(portal, "portal_get", get)
+    return asked
+
+
+def _pdf(text: str) -> bytes:
+    import fitz
+    doc = fitz.open()
+    doc.new_page().insert_textbox(fitz.Rect(40, 40, 560, 800), text, fontsize=8)
+    return doc.tobytes()
+
+
+def test_a_sitemap_lists_pages_and_each_page_leads_to_its_document(fake_site, monkeypatch):
+    base = "https://reg.example.gov"
+    asked = _pages(monkeypatch, {
+        f"{base}/sitemap.xml": SITEMAP,
+        f"{base}/guides/guide-to-breach-reports": _drawn(
+            "Guide to Cybersecurity Breach Reports", f'<a href="{A2}">here</a>'),
+        f"{base}/guides/guide-without-a-document": _drawn("Guide without one", "<p>soon</p>"),
+        f"{base}{A2}": _pdf(DOC_104)})
+    src = _src(listings=[{"kind": "sitemap", "url": f"{base}/sitemap.xml",
+                          "link_pattern": "/guides/", "document_pattern": r"/assets/[0-9a-f-]{36}",
+                          "family": "guideline"}])
+    for _ in range(2):                                      # the second time from the cache
+        docs = R.search_regulator_listing(None, src, "", Economy.SG, get_indicators(7),
+                                          lambda _m: None)
+        assert [(d.source_url, d.title, d.document_family) for d in docs] == [
+            (f"{base}{A2}", "Guide to Cybersecurity Breach Reports", "guideline")]
+    assert not any("/news/" in u for u in asked)
+
+
+def test_pages_of_a_sitemap_can_themselves_list_the_documents(fake_site, monkeypatch):
+    base = "https://reg.example.gov"
+    asked = _pages(monkeypatch, {
+        f"{base}/sitemap.xml": SITEMAP,
+        f"{base}/rules/call-service-framework": _drawn(
+            "Call services", f'<a href="{A3}.pdf">\\n Specific Conditions for Call Services</a>'),
+        f"{base}/holders": _drawn("Holders", f'<ul><li><a href="{A1}">Big Carrier Pte Ltd</a>'
+                                             f'</li></ul>')})
+    walk = lambda spec: R.walk_listing(None, spec, base, R._Pacer(0), lambda _m: None,  # noqa: E731
+                                       lambda: False)[0]
+    rows = walk({"kind": "sitemap", "url": f"{base}/sitemap.xml", "page_pattern": "/rules/",
+                 "page_skip": "station", "link_pattern": "/assets/", "escaped_links": True})
+    assert [(r.title, r.extra["section"]) for r in rows] == [
+        ("Specific Conditions for Call Services", "Call services")]
+    assert f"{base}/rules/ship-station-licence" not in asked
+    rows = walk({"kind": "html", "url": f"{base}/holders", "link_pattern": "/assets/",
+                 "escaped_links": True, "title_template": "Carrier licence: {title}"})
+    assert [r.title for r in rows] == ["Carrier licence: Big Carrier Pte Ltd"]
+
+
+def test_a_register_of_one_form_gives_its_longest_documents_only():
+    form, other = {"keep_longest": 1}, {}
+    rows = [R.Row(url=u, title=u, extra={"spec": sp, "pages": n})
+            for u, sp, n in (("a", form, 5), ("b", form, 50), ("c", other, 3), ("d", other, 2))]
+    kept = [(1.0, r, {}, "text") for r in rows]
+    got = R.longest_of_a_register(kept, lambda r: r.extra["pages"])
+    assert [k[1].url for k in got] == ["b", "c", "d"]
+
+
+def test_singapore_reads_its_regulators_live_on_their_own_places():
+    srcs = {s["name"]: s for s in discovery.load_sources() if s["economy"] == "SG"
+            and s.get("adapter") == "regulator_listing"}
+    assert {s["base_url"] for s in srcs.values()} == {"https://www.pdpc.gov.sg",
+                                                      "https://www.imda.gov.sg"}
+    for s in srcs.values():
+        assert 0 < s["max_docs"] == s["adds_docs"] <= 16

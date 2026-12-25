@@ -1979,6 +1979,8 @@ def discover_live(economy: Economy, pillar: int | None = None,
                 # then outscored the statutes — so the run's result swung with the budget
                 # (9 -> 4 -> 12 gold at 22/40/80). Each lane now gets its own `max_docs * 3`.
                 lane_urls: set[str] = set()
+                # The same holds wherever lanes own their places: Singapore's 524 Acts filled the
+                # shared cut and the regulators after them were admitted one row each.
                 for rank in range(max((len(b) for b in buckets), default=0)):
                     for bucket in buckets:
                         if rank >= len(bucket):
@@ -1986,7 +1988,8 @@ def discover_live(economy: Economy, pillar: int | None = None,
                         _admit(bucket[rank])
                         lane_urls.add(bucket[rank].source_url)
                     spent = (_budget_used((by_url[u] for u in lane_urls), section_unit)
-                             if per_ind else _budget_used(by_url.values(), section_unit))
+                             if per_ind or lane_quotas
+                             else _budget_used(by_url.values(), section_unit))
                     if spent >= max_docs * 3:
                         break
                 if per_ind:
