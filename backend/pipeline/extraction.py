@@ -14,7 +14,7 @@ import re
 
 from ..rdtii import document_family
 from ..schemas import DiscoveredDoc, Economy, OCRMetrics, Provision
-from . import clause_outline, page_frame, paragraph_outline, thai_outline
+from . import annex_outline, clause_outline, page_frame, paragraph_outline, thai_outline
 
 HEADING_MARK = "\x1e"   # font-detected heading sentinel emitted by ocr._pdf_text_layer
 PAGE_MARK = "\x0c"      # page sentinel emitted by ocr._join_pages, as "\x0c<page>\x0c"
@@ -1587,6 +1587,8 @@ def _boundaries(text: str, economy=None, family: str | None = None) -> list[tupl
         # the text; letting that force the AU font-marked path below finds only the structural
         # Schedule/Part dividers and loses all 300+ numbered sections (s82 'Duty to keep records'
         # etc.). So SG/MY ALWAYS use the numbered path, ignoring marks.
+        annexes = (annex_outline.headings(text, forms_alone=family not in _OUTLINED)
+                   if economy == Economy.IN else [])
         if economy == Economy.MY or family in _OUTLINED:
             # A code of practice, a guideline or a standard numbers clauses "3.1.4", not
             # sections. None for everything drafted like an Act — see clause_outline. Malaysia's
@@ -1594,11 +1596,12 @@ def _boundaries(text: str, economy=None, family: str | None = None) -> list[tupl
             # a guideline, direction, code, licence or circular is tried, so no Act's path moves.
             clauses = clause_outline.split(text)
             if clauses:
-                return [(pos, pos, label, False) for pos, label in clauses]
+                return annex_outline.merge(text, [(pos, pos, label, False) for pos, label in clauses], annexes)
         if economy != Economy.MY and family in _OUTLINED:
             paragraphs = paragraph_outline.split(text)
             if paragraphs:
-                return [(pos, pos, label, False) for pos, label in paragraphs]
+                return annex_outline.merge(text, [(pos, pos, label, False) for pos, label in paragraphs],
+                                           annexes)
         numbered = _NUMBERED_RE_IN if economy == Economy.IN else _NUMBERED_RE
         out = [(m.start(), m.end(), m.group(1), False) for m in numbered.finditer(text)
                if not _is_cited_unit(text, m, economy)]
@@ -1614,6 +1617,8 @@ def _boundaries(text: str, economy=None, family: str | None = None) -> list[tupl
         if len(out) < 3:                       # sparse → a keyword-style doc; use the full regex
             out = [(m.start(), m.end(), m.group(2) or m.group(1), bool(m.group(1)))
                    for m in SECTION_RE.finditer(text)]
+        if annexes and len(out) >= 3:
+            out = annex_outline.merge(text, out, annexes)
     elif HEADING_MARK in text:
         struct = _STRUCT_RE_AU if economy == Economy.AU else _STRUCT_RE
         out += [(m.start(), m.end(), m.group(1), True) for m in _MARK_RE.finditer(text)]
@@ -1865,7 +1870,8 @@ def _split(doc: DiscoveredDoc, raw_text: str, ocr: OCRMetrics) -> list[Provision
         if stated:
             doc = doc.model_copy(update={"amendment_date": stated})
     text, law_name = _prepare(doc, text)
-    schedules = _schedule_starts(text) if doc.economy != Economy.AU else []   # AU: "Schedule 1—…"
+    schedules = (_schedule_starts(text) if doc.economy not in (Economy.AU, Economy.IN)
+                 else [])                                # AU: "Schedule 1—…"; IN: annex_outline
     total = len(text)
     bounds = _boundaries(text, doc.economy, doc.document_family)
     provisions: list[Provision] = []
