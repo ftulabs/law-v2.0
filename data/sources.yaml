@@ -872,6 +872,8 @@ sources:
     name: Thailand Central Law Database (law.go.th) — REST API
     base_url: https://www.law.go.th
     adapter: th_law_api
+    max_docs: 32                     # laws read per pillar, half of them held for the best law on
+    adds_docs: 32                    # each search term (adapter_thailand.with_term_floor); was 22
     api_base: https://apig.law.go.th
     # PUBLIC bundle constant, not a credential issued to anyone: compiled into
     # https://www.law.go.th/static/js/main.7a41c7a0.js (src/configs/axios.js per its
@@ -949,8 +951,8 @@ sources:
         title_field: doctitle
         url_field: doclink
     max_screen: 30
-    max_docs: 22                     # was 8: 25 of the 28 rows match pillar 7 and all are binding;
-    adds_docs: 22                    # notices printed as pictures match by title only and came last
+    max_docs: 28                     # was 8, then 22: 25 of the 28 rows match pillar 7 and all are binding;
+    adds_docs: 28                    # notices printed as pictures match by title only and came last
     probed: "2026-12-19: the site's own listing JSON answers 200 (standardlaw.json 24 KB, 67 links)"
   - economy: TH
     name: Bank of Thailand — payment-systems notifications & circulars
@@ -961,9 +963,9 @@ sources:
       - kind: html
         url: https://www.bot.or.th/th/our-roles/payment-systems/payment-act-oversight/Notification-and-Circulars-under-Payment-Systems-Act-BE-2560.html
         link_pattern: '/content/dam/bot/fipcs/documents/.+\.pdf$'
-    max_screen: 25
-    max_docs: 4
-    adds_docs: 4
+    max_screen: 60                   # the whole index (51 rows); 25 of them until 2026-12-25
+    max_docs: 12                     # was 4
+    adds_docs: 12
     probed: "2026-12-19: server-rendered, 64 PDF links (notifications/circulars under the Payment Systems Act)"
   - economy: TH
     name: MDES (Ministry of Digital Economy and Society) — law index

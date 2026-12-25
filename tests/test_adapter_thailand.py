@@ -356,3 +356,11 @@ def test_the_adapter_is_registered_as_a_portal_enumerator():
     from backend.pipeline import portal
     assert portal.get_adapter("th_law_api") is not None
     assert portal.enumerates_portal("th_law_api")
+
+
+def test_each_search_term_keeps_a_place_for_the_best_law_about_it():
+    laws = [(f"act{i}", f"พระราชบัญญัติโทรคมนาคม {i}") for i in range(9)]
+    laws += [("card", "ประกาศ เรื่อง บัตรเดบิต")]
+    got = A.with_term_floor(laws, ["โทรคมนาคม", "บัตรเดบิต"], 4)
+    assert got == ["act0", "act1", "act2", "card"]          # rank order, the floor's law included
+    assert A.with_term_floor(laws, ["ไม่มี"], 3) == ["act0", "act1", "act2"]
