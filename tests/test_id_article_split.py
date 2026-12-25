@@ -98,3 +98,17 @@ def test_an_amending_instruments_roman_article_is_not_article_1():
     text = ("Pasal I\nBeberapa ketentuan dalam Peraturan Menteri diubah sebagai berikut:\n"
             "Pasal 5\n" + FILL * 2 + "Pasal 9A\n" + FILL * 2 + "Pasal 12\n" + FILL * 2)
     assert "Pasal 1" not in [p.article_section for p in _split(text)]
+
+
+def test_a_cited_article_alone_on_its_line_is_not_a_heading():
+    text = (_body(96) + "Pasal 97\nPelindungan dilakukan terhadap Sistem Elektronik yang dikelolanya "
+            "sebagaimana dimaksud dalam\nPasal 64\n.\n" + FILL + "Pasal 98\n" + FILL * 2)
+    ps = _split(text)
+    assert [p.article_section for p in ps] == [f"Pasal {i}" for i in range(1, 99)]
+    assert "Pasal 64" in ps[96].verbatim_snippet and FILL.strip() in ps[96].verbatim_snippet
+
+
+def test_a_catchword_followed_by_dots_still_opens_its_article():
+    # PP 71/2019 art. 75: the real heading is misread, the page's catchword is what is left
+    text = _body(16) + "Pasal 17\n. .\n" + FILL * 2 + "Pasal 18\n" + FILL * 2
+    assert [p.article_section for p in _split(text)][-2:] == ["Pasal 17", "Pasal 18"]

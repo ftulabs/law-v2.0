@@ -218,20 +218,31 @@ _LOOSE_RE_ID = re.compile(
     rf"(?P<stain>[.,'`][ \t]*)?Pasa[l1Iit|J7][ \t]*(?P<below>\n[ \t]*)?(?P<num>{_DIGITLIKE_ID})(?P<suf>[A-H]?)"
     rf"(?P<dots>[ \t]*[.…'][ \t.…]*)?$)")
 _READ_DIGITS_ID = str.maketrans("OolIiL|TS", "001111175")
+# "… sebagaimana dimaksud dalam ⏎ Pasal 64 ⏎ ." — the text layer gives the cited article a line of its
+# own. The line ABOVE tells: a heading never follows a preposition or a conjunction.
+_CITED_ABOVE_ID = re.compile(
+    r"(?i)(?:\b(?:dalam|dimaksud|pada|dan|atau|dengan|dari|oleh|ke|menurut|berdasarkan|ketentuan|"
+    r"melanggar|jo\.?|juncto)|,)[ \t]*$")
 
 
 def _headings_id(text: str) -> list[tuple]:
     """Article headings in document order: every well-printed one that is not a cross-reference,
     and a misread one where the number it can be read as is missing between its neighbours."""
+    def cited(pos: int) -> bool:
+        above = PAGE_MARK_RE.sub("", text[max(0, pos - 300):pos]).rstrip()
+        return bool(_CITED_ABOVE_ID.search(above[-60:]))
+
     def number(label: str) -> int:
         return int(re.search(r"\d+", label).group())
 
     at: dict[int, list] = {}
     for m in _ARTICLE_RE_ID.finditer(text):
-        if not _NOT_A_HEADING_ID.match(text, m.end()):
+        if not _NOT_A_HEADING_ID.match(text, m.end()) and not cited(m.start()):
             at[m.start()] = [(m.start(), m.end(), _id_label(m.group(1).strip()), False), None]
     strict = sorted((pos, number(b[0][2])) for pos, b in at.items())
     for m in _LOOSE_RE_ID.finditer(text):
+        if cited(m.start()):
+            continue
         n = int(re.sub(r"[ \t]", "", m.group("above") or m.group("num")).translate(_READ_DIGITS_ID))
         # one full stop ends a sentence; dots in a row are the page's catchword
         only_next = bool(m.group("above") or m.group("below") or m.group("stain")
