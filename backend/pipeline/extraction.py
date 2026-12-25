@@ -404,6 +404,11 @@ _TO_THAI_DIGITS = str.maketrans("0123456789ด", "๐๑๒๓๔๕๖๗๘๙
 _ANNEX_HEAD_TH = re.compile(r"(ภาคผนวก|เอกสารแนบท้าย|บัญชีท้าย|แนบท้าย)")
 
 
+def _is_thai(text: str) -> bool:
+    letters = re.findall(r"[^\W\d_]", text)
+    return bool(letters) and sum("ก" <= c <= "๛" for c in letters) > 0.2 * len(letters)
+
+
 def _clauses_th(text: str) -> list[tuple]:
     """ข้อ clauses in 1, 2, 3 … runs; a run that restarts at ๑ after a real run is an annex,
     labelled with the annex heading found just before it ("ภาคผนวก, ข้อ ๑").
@@ -1562,6 +1567,11 @@ def _boundaries(text: str, economy=None, family: str | None = None) -> list[tupl
                 items = _in_sequence(_INLINE_ITEM_TH.finditer(text), lambda m: m.group(1))
                 if len(items) >= 3:
                     out = [(m.start(), m.start(), f"ข้อ {m.group(1)}", False) for m in items]
+            if len(out) < 3 and _is_thai(text):
+                # Not numbered in a way we know: it stays whole or in passages. The
+                # English patterns below are not for Thai text — they found "Section 9" in a
+                # bibliography and kept 0.1% of a 545,000-character guideline.
+                return []
         if economy == Economy.RU and len(out) < 3:
             pts = _points_ru(text)
             if len(pts) >= 3:
