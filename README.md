@@ -280,7 +280,7 @@ Built in and on by default — nothing to configure.
 
 - A skipped URL is logged with its reason, never dropped silently.
 - A robots.txt that answers with a server error is treated as *disallowed*, except for hosts
-  listed in [`UNREACHABLE_OVERRIDE`](backend/pipeline/robots.py#L265) (RFC 9309 §2.3.1.4: a
+  listed in [`UNREACHABLE_OVERRIDE`](backend/pipeline/robots.py#L267) (RFC 9309 §2.3.1.4: a
   server error is not a refusal). Each use is logged.
 - Where a portal gates pages behind a JavaScript challenge (Indonesia), a real browser runs the
   challenge as a visitor's browser would; robots.txt still decides which paths are fetched.
@@ -406,7 +406,7 @@ are in [`data/sources.yaml`](data/sources.yaml).
 
 Fourteen columns in this exact order: the thirteen Round 1 columns unchanged, plus **Language of
 Source**. The source of truth is `SUBMISSION_COLUMNS` in
-[`backend/schemas.py`](backend/schemas.py#L409); the order below was checked by hand against the
+[`backend/schemas.py`](backend/schemas.py#L413); the order below was checked by hand against the
 *Output Data* sheet of `OUTPUT_TEMPLATE_FINAL_ROUND.xlsx` on 2026-09-29, and the exporter's
 header row is pinned by `tests/test_output.py` and `tests/test_final_round.py`.
 

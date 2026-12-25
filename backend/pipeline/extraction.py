@@ -56,7 +56,9 @@ SECTION_RE = re.compile(
 # font-marked (so _MARK_RE catches them, relabelled to "APP N" in extract_provisions), while
 # the keyword form ONLY ever appears as a cross-reference ("…Australian Privacy Principle 8.3
 # prescribing a country") or a page running-header — both of which it would wrongly split on.
-_MARK_RE = re.compile(r"(?im)^[ \t]*\x1e[ \t]*(\d{1,3}[A-Za-z]{0,2})\b")
+_MARK_RE = re.compile(r"(?im)^[ \t]*\x1e[ \t]*(\d{1,4}[A-Za-z]{0,3}(?:\.\d{1,3}[A-Za-z]{0,2})?)(?![\w.])")
+#: Heading numbers only Australia writes: "1041E", "1317AAA", "477.1" (see `ocr._HEADING_NUM_RE`).
+_AU_ONLY_MARK_RE = re.compile(r"(?m)^\x1e(?=\s*(?:\d{4}|\d{1,3}[A-Za-z]{3}|\d{1,3}[A-Za-z]{0,3}\.\d))")
 _STRUCT_RE = re.compile(
     r"(?im)^[ \t]*("
     r"(?:schedule|sch\.?)\s+\d+[A-Za-z]{0,2}"
@@ -1846,6 +1848,8 @@ def _prepare(doc: DiscoveredDoc, raw_text: str) -> tuple[str, str]:
     """(the document's text without page furniture, contents list and annexed history; its law
     name). Every provision is a contiguous span of this text."""
     text = raw_text or ""
+    if doc.economy != Economy.AU:
+        text = _AU_ONLY_MARK_RE.sub("", text)
     text = _strip_page_chrome(text, doc.economy)        # drop SSO running headers/footers
     if doc.economy == Economy.AU:                        # AU PDFs: a dotted-leader "Contents" TOC
         # ("Schedule 1……… 5"), dropped so its entries aren't boundaries. Only ahead of the first

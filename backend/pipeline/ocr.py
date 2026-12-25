@@ -176,7 +176,11 @@ def _page_count(path: str) -> int:
 # split on them; SG/MY PDFs don't bold their headings, so nothing is marked and they fall
 # back to the regex path unchanged.
 HEADING_MARK = "\x1e"
-_HEADING_NUM_RE = re.compile(r"^\s*\d{1,3}[A-Za-z]{0,2}\s+[A-Za-z]")
+# The Corporations Act numbers up to 1691 and inserts "1317AAA"; the Criminal Code numbers by
+# Division, "477.1". Held to three digits, two letters and no point, those headings were not
+# marked, and the sections ran on inside the one before (found 2026-12-25). `extraction._prepare`
+# takes the marks of these forms off again for every economy but Australia.
+_HEADING_NUM_RE = re.compile(r"^\s*\d{1,4}[A-Za-z]{0,3}(?:\.\d{1,3}[A-Za-z]{0,2})?\s+[A-Za-z]")
 
 # Page-boundary sentinel. The submission template's "Location Reference" column is a page
 # number, and it used to be INTERPOLATED from the character offset (offset/total * pages) —
@@ -370,7 +374,8 @@ EXTRACT_FORMAT_VERSION = "v6"
 # every document again. v7 (2026-12-23): `thai_text` (the vowel am, private code points, marks on
 # their own letter, the Royal Gazette's page heading).
 # India v7: `_drop_watermark`; other economies' files carry no slanted text in the texts checked.
-_FORMAT_BY_ECONOMY = {"TH": "v7", "IN": "v7"}
+# Australia v7: `_HEADING_NUM_RE` marks "1041E" and "477.1".
+_FORMAT_BY_ECONOMY = {"TH": "v7", "IN": "v7", "AU": "v7"}
 
 
 def _extract_cache_path(key: str, provider_name: str, economy: str = "") -> Path:

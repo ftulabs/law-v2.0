@@ -1867,7 +1867,9 @@ def discover_live(economy: Economy, pillar: int | None = None,
             for src in api_sources:
                 lane_id = next((k for k in adds if sources[int(k.split(":", 1)[0])] is src),
                                PI.BASE_LANE)
-                portal.ledger().in_main_lane = lane_id == PI.BASE_LANE
+                # `main_lane:` marks an economy's own statute portal that also has places of its own
+                # (Thailand): its lost searches must still say the run is incomplete.
+                portal.ledger().in_main_lane = lane_id == PI.BASE_LANE or bool(src.get("main_lane"))
                 log(f"[discovery] portal lane: {src.get('name', '?')} "
                     f"(adapter {src.get('adapter')})")
                 searcher = (_ADAPTERS.get(src.get("adapter"))
