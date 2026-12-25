@@ -265,12 +265,12 @@ Priority order. `[ ]` not started · `[~]` in progress · `[x]` done (move to §
   | SG | 11 of 21 | 12 | 6 | 3 | 4 | 6 |
   | CN | 19 of 47 | 26 | 16 | 7 | 7 | 8 |
   | AU | 7 of 21 | 9 | 5 | 3 | 7 | 7 |
-  | MY | 14 of 38 | 14 | 4 | 5 | 15 | 14 |
+  | MY | 14 of 38 | 14 | 7 | 4 | 12 | 15 |
   | RU | not run | 10 of 28 | | 4 | | 6 |
-  | all but RU | 113 of 327 | 129 | 70 | 50 | 102 | 104 |
+  | all but RU | 113 of 327 | 129 | 73 | 49 | 99 | 105 |
 
-  Twenty more items have their law and sixteen more are hit; the larger loss is now after
-  splitting, at selection. Of the 54 items still without their law, 3 were in fact read under
+  Twenty-four more items have their law and sixteen more are hit; the larger loss is now after
+  splitting, at selection. Of the 54 items whose law is not among the documents read (Russia included), 3 were in fact read under
   another title or edition, 12 cite an amending Act whose principal Act was read (whether the
   amended words stand in it was not checked), 23 have an official copy that opens, and 16 have none
   a crawler may use. Thailand lost one absence item. Rows with evidence: ID 286 to
