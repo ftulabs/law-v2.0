@@ -84,8 +84,8 @@ def _fetch_one(law: dict, log: Log) -> tuple[dict, dict | None]:
 
 def _process_one(law: dict, fetched: dict, ocr_provider, log: Log) -> dict:
     """L2 + L3 — extract text (OCR if needed) and split into provisions."""
-    from ..pipeline.extraction import extract_provisions, split_note
-    from ..pipeline.ocr import get_document_text
+    from ..pipeline.extraction import split_note
+    from ..pipeline.volumes import read_document
 
     vkey, amendment_date = versioning.version_signal(law)
     vid = store.version_id(law["law_id"], vkey, fetched["sha256"])
@@ -106,31 +106,13 @@ def _process_one(law: dict, fetched: dict, ocr_provider, log: Log) -> dict:
         pass
     store.save_version(base)
 
-    # Multi-part law (AU multi-volume compilation): extract AND SPLIT each volume separately,
-    # then merge. Concatenating the volumes first loses law text: each volume is a self-
-    # contained PDF with its own contents table and page numbering, so the splitter treated
-    # volume 2's opening body as a table of contents and dropped it — measured on the
-    # Telecommunications (Interception and Access) Act 1979, whose data-retention Part 5-1A
-    # (ss 187A-187N, the RDTII 7.3 answer) vanished entirely. Splitting per volume keeps it.
-    # A section straddling the volume boundary is cut in two; that is rare and visible, where
-    # the previous failure was silent.
-    parts = fetched.get("parts") or [{"local_path": fetched["local_path"], "fmt": fetched["fmt"]}]
-    provisions, metrics, total_chars = [], None, 0
-    for n, part in enumerate(parts):
-        doc.local_path, doc.fmt = part["local_path"], part["fmt"]
-        text, m = get_document_text(doc, ocr_provider=ocr_provider)
-        total_chars += len(text)
-        provs = extract_provisions(doc, text, m)
-        for p in provs:                                   # keep ids unique across volumes
-            if len(parts) > 1:
-                p.provision_id = f"{p.provision_id}v{n}"
-        provisions.extend(provs)
-        if metrics is None:
-            metrics = m
-        else:
-            metrics.pages += m.pages
-            metrics.used = metrics.used or m.used
-    doc.local_path, doc.fmt = fetched["local_path"], fetched["fmt"]
+    # A law printed in several volumes is split volume by volume, never joined first (the reason
+    # and the measurement stand in `pipeline/volumes.py`).
+    parts = fetched.get("parts") or []
+    if len(parts) > 1:
+        doc.volumes = [part["local_path"] for part in parts]
+    text, metrics, provisions = read_document(doc, ocr_provider=ocr_provider)
+    total_chars = len(text)
     store.set_state(vid, "extracted", chars=total_chars, pages=metrics.pages,
                     ocr_used=int(bool(metrics.used)), ocr_provider=metrics.provider,
                     cer=metrics.cer)
