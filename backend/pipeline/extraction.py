@@ -754,6 +754,20 @@ _NUMBERED_RE = re.compile(
     r"|\d+[A-Za-z]{0,2}\.\s+(?=[A-Z])"                           # "26. Foo" bare numbered clause
     r")")
 
+# India prints an amended instrument with the amendment's footnote mark and bracket on the face of the
+# text: "43[32. Doing of act …", "9. 33[***] The certificate …", "26. 77[(1) The governing board …".
+# Sixteen rules and regulations of the 2026-12-24 run lost those regulations into the one before.
+# The mark stays in the snippet (it is on the page) and out of the label.
+_NOTE_IN = r"(?:\d{0,3}\[[ \t]*)"
+_NUMBERED_RE_IN = re.compile(
+    rf"(?im)^[ \t]*{_NOTE_IN}*("
+    r"(?:schedule|sch\.?)[ \t]+\d+[A-Za-z]{0,2}"
+    r"|(?:part|division)[ \t]+\d+[A-Za-z]{0,2}(?=\s|$)"
+    r"|(?:principle)[ \t]+\d+[A-Za-z]?"
+    rf"|\d{{1,4}}[A-Za-z]{{0,2}}\.(?=\s*(?:[‐-―]?\s*\(\d+[A-Za-z]?\)|{_NOTE_IN}+[A-Z(*]))"
+    r"|\d+[A-Za-z]{0,2}\.(?=\s+[A-Z])"
+    r")")
+
 # A guideline heading: "N Title" on its own line (no dot after the number, no sentence end),
 # CONFIRMED by the next line opening paragraph "N.1" — the pair, not the heading alone, is the
 # signal, because a bare "3 months" can start a wrapped line anywhere. A page sentinel may sit
@@ -1544,7 +1558,8 @@ def _boundaries(text: str, economy=None, family: str | None = None) -> list[tupl
             paragraphs = paragraph_outline.split(text)
             if paragraphs:
                 return [(pos, pos, label, False) for pos, label in paragraphs]
-        out = [(m.start(), m.end(), m.group(1), False) for m in _NUMBERED_RE.finditer(text)]
+        numbered = _NUMBERED_RE_IN if economy == Economy.IN else _NUMBERED_RE
+        out = [(m.start(), m.end(), m.group(1), False) for m in numbered.finditer(text)]
         if len(out) < 3:
             # A regulator's GUIDELINE numbers its headings without a dot ("4 Conditions for
             # the Appointment of Data Protection Officer") and its paragraphs "4.1", "4.2" —

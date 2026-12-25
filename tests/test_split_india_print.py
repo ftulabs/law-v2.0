@@ -29,3 +29,17 @@ def test_a_year_that_opens_a_wrapped_line_is_not_a_number(economy):
     # and the regulation it stands in is whole
     third = list(got.values())[2]
     assert "2008." in third and "hold a licence" in third
+
+
+def test_an_amendment_mark_does_not_hide_the_number():
+    text = (f"1. Title\n{RULE}\n2. 33[Terms\n{RULE}]\n25[3. Pilots\n{RULE}]\n"
+            f"4. 47[(1) If the Authority so directs, {RULE}]\n43[4A. Tugs.—(1) {RULE}]\n"
+            f"5. 26[***] The certificate granted to a pilot shall be shown on demand.\n[6. Fees\n{RULE}]\n")
+    got = _split(text)
+    assert list(got) == [f"Regulation {n}" for n in ("1", "2", "3", "4", "4A", "5", "6")]
+    assert got["Regulation 4A"].startswith("43[4A. Tugs")      # as printed
+
+
+def test_the_mark_is_read_in_india_only():
+    text = f"1. Title\n{RULE}\n2. Terms\n{RULE}\n3. Pilots\n{RULE}\n43[4. Tugs.\n{RULE}\n"
+    assert "Section 4" not in _split(text, title="Harbour Act 1990", economy=Economy.MY)
