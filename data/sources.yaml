@@ -144,6 +144,36 @@ sources:
     verified: true
     probed: "2026-12-25: 970 Regulations and 321 Rules in force, listed in three requests"
 
+  - economy: AU
+    name: Department of Home Affairs (cyber security strategy and policy papers)
+    base_url: https://www.homeaffairs.gov.au
+    adapter: regulator_listing
+    language: en
+    terms_from: in_dspace
+    listings:
+      - kind: html
+        url: https://www.homeaffairs.gov.au/about-us/our-portfolios/cyber-security/strategy
+        link_pattern: '/our-portfolios/cyber-security/strategy/[^/?#]+$'
+        document_pattern: '\.pdf$'
+        family: policy
+    max_screen: 10
+    max_docs: 2
+    adds_docs: 2
+    probed: "2026-12-25: robots refuses /sitesearch and single pages only; section page 200; each paper's page links its PDF"
+
+  - economy: AU
+    name: Federal Register of Legislation (regulations and rules)
+    base_url: https://www.legislation.gov.au
+    adapter: au_instruments
+    api_base: https://api.prod.legislation.gov.au/v1/titles
+    detail_url_template: https://www.legislation.gov.au/{id}
+    kinds: [Regulations, Rules]           # the register's own subCollection field
+    max_volumes: 2                        # the Corporations Regulations alone are seven volumes
+    max_docs: 12
+    adds_docs: 12
+    verified: true
+    probed: "2026-12-25: 970 Regulations and 321 Rules in force, listed in three requests"
+
       owns Acts) are skipped; the rest are ranked by instrument kind and pillar vocabulary.
 
   - economy: MY
