@@ -131,6 +131,19 @@ sources:
       per instrument per language) plus media attachments — read through the site's REST API,
       so the guidelines, codes of practice, standards, circulars and regulations the panel
       cites are reached without a search engine. Consultation drafts and Acts (the AGC lane
+  - economy: AU
+    name: Federal Register of Legislation (regulations and rules)
+    base_url: https://www.legislation.gov.au
+    adapter: au_instruments
+    api_base: https://api.prod.legislation.gov.au/v1/titles
+    detail_url_template: https://www.legislation.gov.au/{id}
+    kinds: [Regulations, Rules]           # the register's own subCollection field
+    max_volumes: 2                        # the Corporations Regulations alone are seven volumes
+    max_docs: 12
+    adds_docs: 12
+    verified: true
+    probed: "2026-12-25: 970 Regulations and 321 Rules in force, listed in three requests"
+
       owns Acts) are skipped; the rest are ranked by instrument kind and pillar vocabulary.
 
   - economy: MY

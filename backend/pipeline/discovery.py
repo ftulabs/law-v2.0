@@ -1069,7 +1069,9 @@ def _au_title_id(url: str) -> str | None:
     if not m:
         return None
     tid = m.group(1).upper()
-    return None if re.match(r"^[CF]\d{4}B", tid) else tid   # B = Bill id
+    # C…B is a Bill. F…B is an instrument made before 2005 and entered later (the Corporations
+    # Regulations 2001 are F2001B00274).
+    return None if re.match(r"^C\d{4}B", tid) else tid
 
 
 _au_inforce_cache: dict[str, bool] = {}
@@ -1762,7 +1764,8 @@ def discover_live(economy: Economy, pillar: int | None = None,
     _reg_off = (not settings.discovery_regulator_lanes)
     adds = {f"{n}:{s.get('name') or s.get('adapter')}": int(s.get("adds_docs") or 0)
             for n, s in enumerate(sources) if int(s.get("adds_docs") or 0) > 0
-            and not (_reg_off and s.get("adapter") in ("regulator_listing", "in_subordinate"))}
+            and not (_reg_off and s.get("adapter") in ("regulator_listing", "in_subordinate",
+                                                   "au_instruments"))}
     if not explicit_budget:
         max_docs += sum(adds.values())
 
@@ -1858,6 +1861,7 @@ def discover_live(economy: Economy, pillar: int | None = None,
                             adapter_russia, adapter_singapore, adapter_thailand,
                             adapter_timor, adapter_wp_regulator)
             # regulator_listing + in_subordinate (regulators' own publication listings).
+            from . import adapter_au_instruments  # noqa: F401
             from . import adapter_regulator_listing  # noqa: F401
             for src in api_sources:
                 lane_id = next((k for k in adds if sources[int(k.split(":", 1)[0])] is src),
