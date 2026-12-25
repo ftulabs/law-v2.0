@@ -587,6 +587,28 @@ def _same_law_key(title: str) -> str:
     return re.sub(r"\s+", "", title.translate(_THAI_DIGITS))
 
 
+def with_term_floor(laws: list[tuple[str, str]], terms, limit: int) -> list[str]:
+    """Which of the ranked laws [(key, title)] to read: the best `limit`, after up to half the
+    places went, a law at a time, to the best law DIRECTLY about each search term.
+
+    The instrument type is a prior in the score, so a term answered only by notifications lost
+    every place to Acts that share a commoner word: on pillar 6 the central bank's notification
+    on processing card payments at home stood 36th of 61, behind insurers' solvency rules, with
+    22 read (2026-12-25). Rank order is kept in the result. Pure."""
+    about = [[k for k, title in laws if _direct(t, title)] for t in terms]
+    kept: list[str] = []
+    for n in range(max((len(a) for a in about), default=0)):
+        for a in about:
+            if n < len(a) and a[n] not in kept and len(kept) < limit // 2:
+                kept.append(a[n])
+    for k, _ in laws:
+        if len(kept) >= limit:
+            break
+        if k not in kept:
+            kept.append(k)
+    return [k for k, _ in laws if k in kept]
+
+
 def search_th_law(client, src: dict, query: str, economy: Economy, indicators: list,
                   log: Log) -> list[DiscoveredDoc]:
     """Adapter entry point (`PortalEnumerator` signature). `query` is unused: this adapter
@@ -660,11 +682,11 @@ def search_th_law(client, src: dict, query: str, economy: Economy, indicators: l
     for score, fam in rank_families(rows, title_terms, body_hits):
         laws.setdefault(_same_law_key(_title(_principal(fam))), []).append((score, fam))
 
-    budget = settings.discovery_max_docs
+    budget = int(src.get("max_docs") or settings.discovery_max_docs)
     out: list[DiscoveredDoc] = []
-    for group in laws.values():
-        if len(out) >= budget:
-            break
+    for key in with_term_floor([(k, _title(_principal(g[0][1]))) for k, g in laws.items()],
+                               title_terms, budget):
+        group = laws[key]
         score = group[0][0]
         pick, text, n = None, "", 0
         for _s, fam in group:

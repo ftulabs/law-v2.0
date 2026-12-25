@@ -72,6 +72,9 @@ _CACHE_FILE = "screen.json"
 _DEFAULT_PAGES = 5            # listing pages walked per listing spec
 _DEFAULT_MAX_ROWS = 600       # rows kept from one source's listings
 _DEFAULT_MAX_SCREEN = 25      # rows whose full text is read per call
+#: Added to an instrument whose own title is about one of the source's subjects, so that among
+#: texts matching about equally the one ABOUT the subject is kept.
+_TOPIC_BONUS = 0.08
 _DEFAULT_MAX_DOCS = 6         # documents returned per source
 _DEFAULT_MIN_INTERVAL = 1.0   # seconds between two requests to one regulator
 _DEFAULT_BUDGET_S = 300.0     # wall clock for one call (listing + screening)
@@ -174,12 +177,16 @@ def parse_attr_listing(html: str, page_url: str, link_pattern: str, link_attr: s
 
 
 def parse_html_listing(html: str, page_url: str, link_pattern: str,
-                       title_from: str = "anchor") -> list[Row]:
+                       title_from: str = "anchor", title_cell: int | None = None,
+                       url_template: str | None = None) -> list[Row]:
     """Rows of a server-rendered listing: every link whose absolute URL matches
     `link_pattern` (a URL SHAPE, e.g. a detail-page route or a document path).
 
     The title is the anchor's text; when that is too short to be a name (an icon, "PDF",
     "View"), or `title_from: row`, it is the text of the enclosing table row / list item.
+    `title_cell` (0-based) names the table cell that holds the subject, where the link is a
+    circular's number. `url_template` is the site's own address of the full page, filled from
+    the named groups of `link_pattern`.
     """
     from bs4 import BeautifulSoup
     rx = re.compile(link_pattern, re.I)
@@ -191,7 +198,10 @@ def parse_html_listing(html: str, page_url: str, link_pattern: str,
         if not href or href.startswith(("javascript:", "mailto:", "#")):
             continue
         url = urllib.parse.urljoin(page_url, href)
-        if not rx.search(url) or url in seen:
+        m_url = rx.search(url)
+        if m_url and url_template:
+            url = url_template.format_map(_SafeDict(m_url.groupdict()))
+        if not m_url or url in seen:
             continue
         anchor = _clean(a.get_text(" "))
         row_el = a.find_parent(["tr", "li"]) or a.parent
@@ -199,6 +209,9 @@ def parse_html_listing(html: str, page_url: str, link_pattern: str,
         title = anchor
         if title_from == "row" or len(anchor) < 12:
             title = row_text or anchor
+        if title_cell is not None and row_el is not None:
+            cells = row_el.find_all("td", recursive=False)
+            title = _clean(cells[title_cell].get_text(" ")) if len(cells) > title_cell else ""
         if not title:
             continue
         seen.add(url)
@@ -598,6 +611,27 @@ def prerank(rows: Sequence[Row], terms: Sequence[IndTerm], run_inds: Sequence[st
         [s for s in scored if amends_only(s[1].title)]
 
 
+def topic_count(title: str, topics: Sequence[str]) -> int:
+    """How many of the source's general subject words (`title_topics:`) the title is about.
+    Whole words only: matching parts of words ("account" in "accounting") put bond auctions above
+    a rule on where payment data is kept. In "(Payments Banks – Branch Authorisation)" the class
+    of institution is not the subject, so only what follows the dash is read. Pure."""
+    about = _subject_in_brackets(title) or title or ""
+    return sum(1 for t in topics if re.search(r"\b" + re.escape(t) + r"\b", about, re.I))
+
+
+def by_topic(ranked: Sequence[tuple[float, Row]], topics: Sequence[str]
+             ) -> list[tuple[float, Row]]:
+    """`ranked` ordered by `topic_count`, the pre-rank deciding among equals; what only amends
+    another instrument, or is a further copy of one, stays behind the rest. Nothing is dropped:
+    this decides which full texts are read first. Pure."""
+    def weight(s) -> int:
+        return -topic_count(s[1].title, topics)
+    whole = sorted((s for s in ranked if not amends_only(s[1].title)), key=weight)
+    return diversify(whole, key=lambda s: s[1].title) + \
+        sorted((s for s in ranked if amends_only(s[1].title)), key=weight)
+
+
 _TITLE_TOKEN = re.compile(r"[^\W\d_]{3,}", re.U)
 
 
@@ -631,6 +665,16 @@ def boilerplate(titles: Sequence[str]) -> frozenset[str]:
     return frozenset(w for w, n in df.items() if n * 3 > len(titles))
 
 
+#: "<Issuer> (Local Area Banks – Credit Information Reporting) Directions": one text issued per
+#: class of institution, its subject after the dash.
+_ENTITY_SUBJECT = re.compile(r"[(\[]([^()\[\]]*?\w)\s+[–—-]\s+([^()\[\]]{4,})[)\]]")
+
+
+def _subject_in_brackets(title: str) -> str | None:
+    m = _ENTITY_SUBJECT.search(title or "")
+    return _norm_title(m.group(2)) if m else None
+
+
 def near_duplicate(a: str, b: str, threshold: float = 0.7,
                    ignore: frozenset[str] = frozenset()) -> bool:
     """Two listing titles that are one instrument issued per entity type (a regulator that
@@ -640,6 +684,9 @@ def near_duplicate(a: str, b: str, threshold: float = 0.7,
     instruments, however alike they read. Pure."""
     if _sections_named(a) != _sections_named(b):
         return False
+    sa, sb = _subject_in_brackets(a), _subject_in_brackets(b)
+    if sa and sb:
+        return sa == sb
     ta, tb = _title_tokens(a), _title_tokens(b)
     ta, tb = (ta - ignore) or ta, (tb - ignore) or tb
     if not ta or not tb:
@@ -719,6 +766,33 @@ class _Pacer:
         finally:
             self._done = time.monotonic()
 
+    def post(self, client, url: str, data: dict, log: Log):
+        """A listing page the site serves to a form (robots.txt honoured, kept as `memo=True`
+        keeps a GET: the second pillar reads the same years). None when it did not arrive."""
+        key = url + "#" + urllib.parse.urlencode({k: v for k, v in data.items()
+                                                  if not k.startswith("__")})
+        if portal.memoized(key):
+            return portal._MEMO[key][1]
+        if not portal._allowed(url, log):
+            return None
+        if self._done is not None:
+            time.sleep(max(0.0, self.interval - (time.monotonic() - self._done)))
+
+        def _read():
+            r = portal.not_a_challenge(client.post(url, data=data))
+            if r.status_code != 200:
+                raise portal.Unanswered(f"HTTP {r.status_code}")
+            return r
+        try:
+            out = portal.counted(url, _read)
+        except Exception as exc:               # noqa: BLE001 — one year lost, said in the log
+            log(f"{TAG}: {url[:80]} did not answer its form ({type(exc).__name__}: {exc})")
+            return None
+        finally:
+            self._done = time.monotonic()
+        portal._MEMO[key] = (time.monotonic(), out)
+        return out
+
 
 def _is_pdf(resp) -> bool:
     ct = (resp.headers.get("content-type") or "").lower()
@@ -792,6 +866,27 @@ def _page_urls(spec: dict) -> list[str]:
                                                                           or _DEFAULT_PAGES))]
 
 
+def _form_pages(client, spec: dict, pacer: _Pacer, log: Log, out_of_time: Callable[[], bool]):
+    """The pages of a listing the site serves through its own form, one per year, newest first
+    (`form: {year_field, first_year, fields}`): the form's hidden fields are read off the page
+    and sent back with the year filled in, which is what the page's year menu does."""
+    from bs4 import BeautifulSoup
+    form = spec["form"]
+    url = spec["url"]
+    first = pacer.get(client, url, log, tries=2, memo=True)
+    if first is None:
+        yield url, None
+        return
+    el = BeautifulSoup(first.text, "html.parser").find("form")
+    hidden = {i["name"]: i.get("value", "") for i in (el.find_all("input") if el else [])
+              if i.get("name") and (i.get("type") or "").lower() == "hidden"}
+    for year in range(time.localtime().tm_year, int(form["first_year"]) - 1, -1):
+        if out_of_time():
+            return
+        yield url, pacer.post(client, url, {**hidden, **(form.get("fields") or {}),
+                                            form["year_field"]: str(year)}, log)
+
+
 def walk_listing(client, spec: dict, base_url: str, pacer: _Pacer, log: Log,
                  out_of_time: Callable[[], bool]) -> tuple[list[Row], int]:
     """(rows, requests) for one listing spec, bounded by `pages`. Stops early on a page that
@@ -810,7 +905,14 @@ def walk_listing(client, spec: dict, base_url: str, pacer: _Pacer, log: Log,
                 added += 1
         return added
 
-    if kind == "html":
+    if kind == "html" and spec.get("form"):
+        for u, resp in _form_pages(client, spec, pacer, log, out_of_time):
+            n += 1
+            if resp is not None:
+                _take(parse_html_listing(resp.text, u, spec["link_pattern"],
+                                         spec.get("title_from", "anchor"),
+                                         spec.get("title_cell"), spec.get("url_template")))
+    elif kind == "html":
         queue = _page_urls(spec)
         followed = 0
         while queue and not out_of_time():
@@ -824,7 +926,8 @@ def walk_listing(client, spec: dict, base_url: str, pacer: _Pacer, log: Log,
                                          spec.get("heading_attr"))
             else:
                 got = parse_html_listing(resp.text, u, spec["link_pattern"],
-                                         spec.get("title_from", "anchor"))
+                                         spec.get("title_from", "anchor"),
+                                         spec.get("title_cell"), spec.get("url_template"))
             added = _take(got)
             if spec.get("follow_pattern") and followed < int(spec.get("follow_max") or 10):
                 for f in follow_links(resp.text, u, spec["follow_pattern"]):
@@ -999,17 +1102,26 @@ def search_regulator_listing(client, src: dict, query: str, economy: Economy, in
 
     # 1. walk
     rows: list[Row] = []
+    withdrawn: set[str] = set()                # rows the regulator lists as no longer in force
     requests = 0
     for spec in src.get("listings") or []:
         got, n = walk_listing(client, spec, base, pacer, log, out_of_time)
         requests += n
+        if spec.get("withdrawn"):
+            if not got:
+                log(f"{TAG}: {name}: the list of withdrawn instruments did not arrive — "
+                    f"a withdrawn one may be returned")
+            withdrawn |= {r.url for r in got}
+            continue
         for r in got:
             r.extra["spec"] = spec
         rows.extend(got)
     by_url: dict[str, Row] = {}
     for r in rows:
         by_url.setdefault(r.url, r)
-    rows = list(by_url.values())[: int(src.get("max_rows") or _DEFAULT_MAX_ROWS)]
+    gone = sum(1 for u in by_url if u in withdrawn)
+    rows = [r for r in by_url.values() if r.url not in withdrawn]
+    rows = rows[: int(src.get("max_rows") or _DEFAULT_MAX_ROWS)]
     walked = len(rows)
     min_year = src.get("min_year")
     if min_year:
@@ -1025,6 +1137,9 @@ def search_regulator_listing(client, src: dict, query: str, economy: Economy, in
 
     # 2. pre-rank by title
     ranked = prerank(rows, terms, run_inds, economy=economy.value, indicators=indicators)
+
+    if src.get("title_topics"):
+        ranked = by_topic(ranked, src["title_topics"])
 
     # 3. screen the best by full text (cached by URL)
     cache = _load()
@@ -1098,6 +1213,10 @@ def search_regulator_listing(client, src: dict, query: str, economy: Economy, in
     docs: list[DiscoveredDoc] = []
     shown: list[str] = []
     common = boilerplate([r.title for _, r in ranked])
+    if src.get("title_topics"):
+        kept = [(s + _TOPIC_BONUS * bool(topic_count(r.title, src["title_topics"])), r, m, mode)
+                for s, r, m, mode in kept]
+        kept.sort(key=lambda k: -k[0])
     # Consolidated prints first among equals, so the copy that is demoted is the bare one.
     kept.sort(key=lambda k: not _CONSOLIDATED.search(k[1].title))
     for score, r, mine, mode in kept:
@@ -1128,6 +1247,7 @@ def search_regulator_listing(client, src: dict, query: str, economy: Economy, in
     host = urllib.parse.urlsplit(base).netloc
     log(f"{TAG} {host}: walked {walked} row(s) in {requests} request(s)"
         + (f", {len(blocked)} refused by robots.txt" if blocked else "")
+        + (f", {gone} withdrawn by the regulator" if gone else "")
         + (f", {noise} not an instrument (news/tender/consultation)" if noise else "")
         + f"; screened {screened_now} now + {cached_hits} cached"
         + (f" ({unreadable} unreadable -> title only)" if unreadable else "")
@@ -1144,6 +1264,10 @@ def search_regulator_listing(client, src: dict, query: str, economy: Economy, in
 #: its own collection, with the PDF and DSpace's extracted text as bitstreams. Its search index
 #: covers that text, so "this Act's Rules that say X" is ONE query on the publisher's own index.
 _SUB_COLLECTIONS = ("RULE", "REGULATION")
+
+
+#: What a word in the instrument's own title is worth against the same word in its text.
+_OWN_TITLE_WEIGHT = 3.0
 
 
 def _sub_query(acts: Sequence[str], phrase: str, collections: Sequence[str]) -> str:
@@ -1242,6 +1366,9 @@ def search_in_subordinate(client, src: dict, query: str, economy: Economy, indic
       * across the whole Rule/Regulation index (a rare phrase — "transfer of personal data" —
         finds its Rules even when the run's Act ranking put their parent Act ninth).
 
+    and once by the instruments' OWN titles (`title_topics_by_indicator`): a Rule about keeping
+    records is one search away whatever its parent Act ranked and however common its wording.
+
     Each hit is weighted by the phrase's rarity (`adapter_india.phrase_weight`), with a bonus
     when its parent Act is one the statute lane scored. Must be listed AFTER the `in_dspace`
     source (it reads that lane's per-run state); alone it returns nothing and says why."""
@@ -1274,8 +1401,11 @@ def search_in_subordinate(client, src: dict, query: str, economy: Economy, indic
     found: dict[str, dict] = {}       # handle -> {item, weight, ind: {term: 1}}
     requests = 0
     scopes = (acts, []) if src.get("whole_index", True) else (acts,)
-    for t, scope in ((t, sc) for t in order for sc in scopes):
-        phrase = A.as_phrase(t.text)
+    asks = [(t, sc, A.as_phrase(t.text), 1.0) for t in order for sc in scopes]
+    asks += [(IndTerm(ind, topic), [], f'dc.title:("{topic}")', _OWN_TITLE_WEIGHT)
+             for ind in run_inds
+             for topic in (src.get("title_topics_by_indicator") or {}).get(ind) or ()]
+    for t, scope, phrase, worth in asks:
         try:
             total, items = A._objects(A._get(client, "/discover/search/objects",
                                              query=_sub_query(scope, phrase, colls),
@@ -1285,7 +1415,7 @@ def search_in_subordinate(client, src: dict, query: str, economy: Economy, indic
             log(f"[discovery] in_subordinate: query failed ({type(exc).__name__}) "
                 f"for {phrase[:60]!r}")
             continue
-        w = A.phrase_weight(total)
+        w = A.phrase_weight(total) * worth
         for it in items:
             if A._md(it, "dc.identifier.collection") not in colls:
                 continue
@@ -1327,7 +1457,8 @@ def search_in_subordinate(client, src: dict, query: str, economy: Economy, indic
                 PI.attribute(d, PI.Term(term, (ind,)))
         docs.append(d)
     log(f"[discovery] in_subordinate: India Code Rules/Regulations, {len(acts)} found Act(s) "
-        f"({'; '.join(a[:40] for a in acts[:3])}…) + whole index: {len(order)} phrase(s), "
+        f"({'; '.join(a[:40] for a in acts[:3])}…) + whole index: {len(order)} phrase(s) and "
+        f"{len(asks) - len(order) * len(scopes)} title subject(s), "
         f"{requests} "
         f"request(s), {len(found)} Rule/Regulation item(s) matched; returning {len(docs)}: "
         + "; ".join(d.title[:50] for d in docs[:4]))

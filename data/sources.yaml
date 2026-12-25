@@ -304,6 +304,8 @@ sources:
         - 反恐怖主义                   # counter-terrorism and counter-espionage: the two fields
         - 反间谍                       # whose statutes let an agency call for data
         - 提供必要的技术支持
+        # 2026-12-25: the duty to assist an INSPECTION, as service rules word it.
+        - 监督检查 提供必要的技术、数据支持和协助
     # Notices of issuance (关于印发《X》的通知) are opened and kept under X's own name when the
     # page prints X's text — adapter_china._resolve_issuance_notices; at most this many per call.
     issuance_notice_checks: 15
@@ -365,6 +367,38 @@ sources:
       cached by page URL because gazette pages never change.
     screen_budget_s: 600
     adds_docs: 30                     # screened lane brings its own slots (discovery.discover_live)
+
+  # Two official LISTINGS read page by page (backend/pipeline/adapter_cn_listing.py). Configured:
+  # where the list is, its paging rule and the shape of a row's address. Never a document.
+  # The rows and the screen of each text are kept on disk, so a cold cache is filled over runs
+  # (the two budgets below), or ahead: python -m backend.pipeline.adapter_cn_listing --warm
+  - economy: CN
+    name: State Council policy library — ministries' documents (国务院部门文件)
+    base_url: https://www.gov.cn/zhengce/zhengceku/bmwj/
+    adapter: cn_listing
+    site: www.gov.cn
+    verified: true
+    listing_url: https://www.gov.cn/zhengce/zhengceku/bmwj/
+    page_url: https://www.gov.cn/zhengce/zhengceku/bmwj/home_{page}.htm
+    link_pattern: '^https?://www\.gov\.cn/zhengce/zhengceku/.*content_\d+\.html?$'
+    title_filter: true                # 12,570 rows; only titles on data, networks, records … are read
+    max_screen: 900
+    max_docs: 14
+    adds_docs: 14
+    probed: "2026-12-25: 629 server-rendered pages of 20 rows, 2015-10 to 2026-02 (the list has not grown since); robots.txt of www.gov.cn does not disallow the path. The library's search (sousuo.www.gov.cn) is disallowed to all and not used"
+  - economy: CN
+    name: National People's Congress — enacted texts (法律文件)
+    base_url: http://www.npc.gov.cn/npc/c2/c12435/c12488/
+    adapter: cn_listing
+    site: www.npc.gov.cn
+    verified: true
+    listing_url: http://www.npc.gov.cn/npc/c2/c12435/c12488/      # https does not answer
+    page_url: http://www.npc.gov.cn/npc/c2/c12435/c12488/index_{page}.html
+    link_pattern: '^http://www\.npc\.gov\.cn/npc/.*/t\d{8}_\d+\.html$'
+    title_filter: false               # statutes only, each read: their names seldom say "data"
+    max_docs: 18
+    adds_docs: 18
+    probed: "2026-12-25: 50 server-rendered pages of 30 rows, back to 2012-12 (the site shows no more than 50); robots.txt disallows one named spider only. flk.npc.gov.cn is another host and is not asked"
 
   - economy: CN
     name: National Laws and Regulations Database (NPC)
@@ -597,12 +631,24 @@ sources:
     base_url: https://indiacode.gov.in
     adapter: in_subordinate          # must stay AFTER the in_dspace entry (reads its per-run Acts)
     terms_from: in_dspace
-    max_acts: 8                      # follow the 8 best-scoring Acts the statute lane found
-    max_queries: 20                  # phrases, round-robin across indicators; each is asked twice:
+    max_acts: 25                     # follow the best-scoring Acts the statute lane found (8 until
+                                     # 2026-12-25)
+    max_queries: 40                  # phrases, round-robin across indicators; each is asked twice:
                                      # under the found Acts, and across the whole Rule index
     whole_index: true
-    max_docs: 24                     # 8 until 2026-12-23: Rules the search had found were cut
-    adds_docs: 24
+    max_docs: 40                     # 8 until 2026-12-23, 24 until 2026-12-25
+    adds_docs: 40
+    # Subjects a Rule's or Regulation's OWN title is searched for, one request each.
+    title_topics_by_indicator:
+      P6-I1: [data, outsourcing]
+      P6-I2: [records, maintenance of records, preservation]
+      P6-I3: [electronic]
+      P6-I4: ["sharing of information", confidential, outsourcing]
+      P7-I1: [data, confidential, "sharing of information", privacy]
+      P7-I2: [cyber security, security practices]
+      P7-I3: [records, maintenance of records, preservation]
+      P7-I4: [data security]
+      P7-I5: [interception, monitoring, inspection]
     unit_note: >-
       India Code files each Rule/Regulation under its parent Act (dc.identifier.act_name), in
       collection RULE / REGULATION, with the PDF and DSpace's extracted text as bitstreams; its
@@ -680,11 +726,45 @@ sources:
         url: https://www.rbi.org.in/Scripts/BS_ViewMasterDirections.aspx
         link_pattern: 'BS_ViewMasDirections\.aspx\?id=\d+'
         default_family: direction
+    # Subjects, in a banking regulator's own words, that the pillars ask about: the title order
+    # reads these first (adapter_regulator_listing.by_topic). No instrument is named by one.
+    title_topics: &rbi_topics [data, information, cyber, security, privacy, confidentiality, secrecy,
+                               technology, digital, electronic, outsourcing, cloud, storage, records,
+                               record, retention, preservation, customer, payment, payments,
+                               "money laundering", audit]
     max_screen: 110                  # 30 of 367 rows until 2026-12-23; read once, then cached
     budget_s: 480
     max_docs: 14
     adds_docs: 14
     probed: "2026-12-19: one server-rendered page, 367 Master Direction rows (detail pages are full-text HTML); robots.txt answers 418, a 4xx = no rules (RFC 9309), so no override is used"
+  - economy: IN
+    name: Reserve Bank of India (circulars, by year)
+    base_url: https://www.rbi.org.in
+    adapter: regulator_listing
+    language: en
+    terms_from: in_dspace
+    listings:
+      # The index's year menu submits the page's own form; one request per year.
+      - kind: html
+        url: https://www.rbi.org.in/Scripts/BS_CircularIndexDisplay.aspx
+        form: {year_field: hdnYear, first_year: 2015, fields: {hdnMonth: "0"}}
+        link_pattern: 'BS_CircularIndexDisplay\.aspx\?Id=(?P<id>\d+)'
+        url_template: "https://www.rbi.org.in/Scripts/NotificationUser.aspx?Id={id}&Mode=0"
+        title_cell: 3                # number, date, department, SUBJECT, addressees
+        default_family: circular
+      # What the Bank itself lists as withdrawn is taken out of the rows above.
+      - kind: html
+        withdrawn: true
+        url: https://www.rbi.org.in/Scripts/NotificationUserWithdrawnCircular.aspx
+        link_pattern: 'NotificationUser\.aspx\?Id=(?P<id>\d+)'
+        url_template: "https://www.rbi.org.in/Scripts/NotificationUser.aspx?Id={id}&Mode=0"
+    title_topics: *rbi_topics
+    max_rows: 4000
+    max_screen: 120
+    budget_s: 480
+    max_docs: 10
+    adds_docs: 10
+    probed: "2026-12-25: the circular index answers its form with 195 (2018) and 261 (2019) rows; the withdrawn list is one page of 3,426 rows. The shorter 'Notifications' list by month leaves out circulars that are still served and not withdrawn, so it is not the one read"
   - economy: IN
     name: SEBI (Regulations listing)
     base_url: https://www.sebi.gov.in
@@ -824,6 +904,8 @@ sources:
     name: Thailand Central Law Database (law.go.th) — REST API
     base_url: https://www.law.go.th
     adapter: th_law_api
+    max_docs: 32                     # laws read per pillar, half of them held for the best law on
+    adds_docs: 32                    # each search term (adapter_thailand.with_term_floor); was 22
     api_base: https://apig.law.go.th
     # PUBLIC bundle constant, not a credential issued to anyone: compiled into
     # https://www.law.go.th/static/js/main.7a41c7a0.js (src/configs/axios.js per its
@@ -901,8 +983,8 @@ sources:
         title_field: doctitle
         url_field: doclink
     max_screen: 30
-    max_docs: 22                     # was 8: 25 of the 28 rows match pillar 7 and all are binding;
-    adds_docs: 22                    # notices printed as pictures match by title only and came last
+    max_docs: 28                     # was 8, then 22: 25 of the 28 rows match pillar 7 and all are binding;
+    adds_docs: 28                    # notices printed as pictures match by title only and came last
     probed: "2026-12-19: the site's own listing JSON answers 200 (standardlaw.json 24 KB, 67 links)"
   - economy: TH
     name: Bank of Thailand — payment-systems notifications & circulars
@@ -913,9 +995,9 @@ sources:
       - kind: html
         url: https://www.bot.or.th/th/our-roles/payment-systems/payment-act-oversight/Notification-and-Circulars-under-Payment-Systems-Act-BE-2560.html
         link_pattern: '/content/dam/bot/fipcs/documents/.+\.pdf$'
-    max_screen: 25
-    max_docs: 4
-    adds_docs: 4
+    max_screen: 60                   # the whole index (51 rows); 25 of them until 2026-12-25
+    max_docs: 12                     # was 4
+    adds_docs: 12
     probed: "2026-12-19: server-rendered, 64 PDF links (notifications/circulars under the Payment Systems Act)"
   - economy: TH
     name: MDES (Ministry of Digital Economy and Society) — law index
@@ -1135,7 +1217,7 @@ sources:
     # One portal, every family of instrument (statutes, government, presidential, ministerial and
     # agency regulations): of the instruments its search returned that a measurement on 2026-12-23
     # looked for, most stood between places 25 and 46 of a list cut at 22.
-    base_docs: 50
+    base_docs: 65                    # was 50; the statutes pass below brings more
     search_depth:
       pages: 3
       max_rank: 2
@@ -1145,8 +1227,13 @@ sources:
       groups:
         - label: financial regulators
           jenis: [78, 79, 80, 212]
+          max_rank: 99                  # record-keeping duties are mostly theirs
+        - label: statutes               # 8 = undang-undang, 9 = perpu
+          jenis: [8, 9]
+          max_rank: 99                  # every term, not only the leading ones
         - label: government and presidential regulations
           jenis: [10, 11]
+          max_rank: 99
         - label: ministerial and agency regulations
           jenis: [15, 106, 278, 182, 42, 54, 40]
     type_weights:
@@ -1196,10 +1283,13 @@ sources:
       agreement_cap: 0
       issuer_free: 5
       issuer_decay: 0.01
+      issuer_exempt: [undang-undang, peraturan pemerintah, peraturan presiden]
+      amendment_follows: true
       housekeeping_penalty: 0.25
       housekeeping: [pelatihan, kompetensi, kualifikasi nasional, jabatan fungsional, penghargaan,
                      tunjangan, kode etik, statuta, sekolah tinggi, universitas, organisasi dan tata
-                     kerja, kearsipan, literasi, rumah sakit khusus, sumber daya manusia]
+                     kerja, penyertaan modal, perusahaan perseroan, penyehatan perbankan,
+                     restrukturisasi, kearsipan, literasi, rumah sakit khusus, sumber daya manusia]
       reissued_penalty: 0.20
     queries_p6:
       - pelindungan data pribadi

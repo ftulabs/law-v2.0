@@ -1853,7 +1853,7 @@ def discover_live(economy: Economy, pillar: int | None = None,
             # to `_ADAPTERS` by hand — importing them here is what runs those registrations,
             # kept inside discover_live (not module import time) for the same reason
             # adapter_india's and adapter_mongolia's lazy imports already are.
-            from . import (adapter_china, adapter_cn_gazette,  # noqa: F401
+            from . import (adapter_china, adapter_cn_gazette, adapter_cn_listing,  # noqa: F401
                             adapter_indonesia, adapter_laos,
                             adapter_russia, adapter_singapore, adapter_thailand,
                             adapter_timor, adapter_wp_regulator)

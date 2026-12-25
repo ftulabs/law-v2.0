@@ -474,3 +474,117 @@ def test_rules_on_an_authoritys_own_posts_are_told_apart():
     assert R._STAFF_RULES.search("Recruitment Rules for Group A and Group B posts of an Agency")
     assert not R._STAFF_RULES.search("The Post Office Regulations, 2024")
     assert R.is_noise("Port Authority (Employees’ Service) Regulations, 2001")
+
+
+# ── a listing the site serves through its own form; subjects; withdrawn instruments ──────────
+FORM_PAGE = """<form id="f" method="post"><input type="hidden" name="__STATE" value="abc"/>
+<input type="hidden" name="yr" value=""/><input type="text" name="q" value="x"/></form>"""
+
+
+def _year_page(rows):
+    return "<table>" + "".join(
+        f'<tr><td><a href="Index.aspx?Id={i}">REF/{i}</a></td><td>1.4.{y}</td><td>Dept</td>'
+        f"<td>{t}</td><td>All operators</td></tr>" for i, y, t in rows) + "</table>"
+
+
+def test_a_form_listing_is_read_year_by_year_with_the_pages_own_fields(monkeypatch):
+    sent = []
+
+    class Pacer:
+        def get(self, client, url, log, **kw):
+            return _Resp(FORM_PAGE)
+
+        def post(self, client, url, data, log):
+            sent.append(data)
+            y = data["yr"]
+            return _Resp(_year_page([(int(y), y, f"Records of {y}")])) if y != "2024" else None
+
+    monkeypatch.setattr(R.time, "localtime", lambda: type("T", (), {"tm_year": 2025})())
+    spec = {"kind": "html", "url": "https://reg.example.gov/Index.aspx",
+            "form": {"year_field": "yr", "first_year": 2023, "fields": {"mo": "0"}},
+            "link_pattern": r"Index\.aspx\?Id=(?P<id>\d+)", "title_cell": 3,
+            "url_template": "https://reg.example.gov/Text.aspx?Id={id}"}
+    rows, _ = R.walk_listing(None, spec, "https://reg.example.gov", Pacer(), lambda m: None,
+                             lambda: False)
+    assert [d["yr"] for d in sent] == ["2025", "2024", "2023"]
+    assert sent[0] == {"__STATE": "abc", "yr": "2025", "mo": "0"}      # hidden fields only
+    # the subject cell names the row, the site's full-text address replaces the index one, and
+    # a year that did not answer loses that year only
+    assert [(r.title, r.url) for r in rows] == [
+        ("Records of 2025", "https://reg.example.gov/Text.aspx?Id=2025"),
+        ("Records of 2023", "https://reg.example.gov/Text.aspx?Id=2023")]
+
+
+def test_copies_issued_per_class_of_institution_are_one_subject():
+    a = "Example Bank (Small Lenders – Outsourcing of Services) Directions, 2025"
+    b = "Example Bank (Rural Lenders - Outsourcing of Services) Directions, 2025 (Updated)"
+    c = "Example Bank (Small Lenders – Record Keeping) Directions, 2025"
+    assert R.near_duplicate(a, b) and not R.near_duplicate(a, c)
+
+
+def test_title_topics_count_whole_words_of_the_subject():
+    topics = ["records", "payments"]
+    assert R.topic_count("Keeping of Records by Payments Operators", topics) == 2
+    assert R.topic_count("Recordsmanship", topics) == 0
+    assert R.topic_count("Example (Payments Banks – Branch Opening) Directions", topics) == 0
+
+
+def test_by_topic_puts_subjects_first_and_amendments_and_copies_last():
+    rows = [R.Row(url=str(i), title=t) for i, t in enumerate([
+        "Holiday schedule", "Records (Amendment) Directions, 2024",
+        "Example (Small Lenders – Records) Directions", "Example (Rural Lenders – Records) Directions",
+        "Payment of fees"])]
+    got = [r.title for _, r in R.by_topic([(0.5, r) for r in rows], ["records", "payment"])]
+    assert sorted(got) == sorted(r.title for r in rows)
+    assert got[:2] == ["Example (Small Lenders – Records) Directions", "Payment of fees"]
+    assert got[-1] == "Records (Amendment) Directions, 2024"
+
+
+def test_what_the_regulator_lists_as_withdrawn_is_not_returned(monkeypatch):
+    def walk(client, spec, *a, **k):
+        ids = (101,) if spec.get("withdrawn") else (101, 104)
+        return [R.Row(url=f"https://reg.example.gov/{i}",
+                      title=f"Cybersecurity Framework Directions {i}") for i in ids], 1
+
+    monkeypatch.setattr(R, "walk_listing", walk)
+    monkeypatch.setattr(R, "_robots_ok", lambda u: True)
+    monkeypatch.setattr(R, "_load", dict)
+    monkeypatch.setattr(R, "_save", lambda d: None)
+    said = []
+    docs = R.search_regulator_listing(
+        None, {"name": "reg", "base_url": "https://reg.example.gov", "terms_from": "in_dspace",
+               "screen": "title", "listings": [{}, {"withdrawn": True}]},
+        "", Economy.IN, get_indicators(7), said.append)
+    assert [d.source_url for d in docs] == ["https://reg.example.gov/104"]
+    assert "1 withdrawn by the regulator" in said[-1]
+
+
+def test_a_rule_is_found_by_its_own_title_whatever_its_parent_act(monkeypatch):
+    from backend.pipeline import adapter_india as A
+
+    def item(n, title):
+        return {"handle": f"h{n}", "uuid": str(n), "metadata": {
+            "dc.title": [{"value": title}], "dc.identifier.collection": [{"value": "RULE"}]}}
+    asked = []
+
+    def get(client, path, query="", **_):
+        asked.append(query)
+        return {"q": query}
+
+    def objects(data):
+        if 'dc.title:("records")' in data["q"]:
+            return 1, [item(1, "The Operators (Keeping of Records) Rules, 2005")]
+        return 1, [item(2, "The Holiday Rules, 1999")]
+    monkeypatch.setattr(A, "_get", get)
+    monkeypatch.setattr(A, "_objects", objects)
+    monkeypatch.setattr(A, "is_central", lambda it: True)
+    monkeypatch.setattr(A, "_run_state",
+                        lambda c: {"score": __import__("collections").Counter({"Some Act": 1.0})})
+    monkeypatch.setattr(R, "_bitstream_pdf", lambda c, it: f"https://x.example/{it['uuid']}.pdf")
+    src = {"name": "sub", "terms_from": "in_dspace", "max_queries": 1, "max_docs": 5,
+           "title_topics_by_indicator": {"P7-I3": ["records"]}}
+    inds = [i for i in get_indicators(7) if i.indicator_id == "P7-I3"]
+    docs = R.search_in_subordinate(object(), src, "", Economy.IN, inds, lambda m: None)
+    assert docs[0].title == "The Operators (Keeping of Records) Rules, 2005"
+    assert docs[0].found_by_indicators == ["P7-I3"]
+    assert sum("dc.title" in q for q in asked) == 1

@@ -365,6 +365,17 @@ def _year(title: str) -> int:
     return int(ys[-1]) if ys else 0
 
 
+#: "Perubahan (Kedua) atas <instrument> Nomor N Tahun Y …"
+_AMENDS = re.compile(r"^Perubahan\s+(?:\w+\s+)?atas\s+(.*)$", re.I)
+_NUMBER = re.compile(r"\b(?:nomor|no\.?)\s*(\S+)\s+tahun\s+(\d{4})", re.I)
+
+
+def _number_key(name: str) -> tuple:
+    """(type and issuer, number, year) of the first instrument a title names."""
+    m = _NUMBER.search(name or "")
+    return (_issuer_key(name[:m.start()] + "nomor"), m.group(1).lower(), m.group(2)) if m else ()
+
+
 def _rerank(docs: list[DiscoveredDoc], cfg: dict,
             best_pos: dict[str, int] | None = None) -> None:
     """Title-free corrections to the title score, in place (`ranking:` on the source; part of
@@ -382,10 +393,15 @@ def _rerank(docs: list[DiscoveredDoc], cfg: dict,
                  measured 2026-12-19, pillar 7 at budget 22: seventeen rules of the cyber agency
                  (training, competence dictionaries, staff awards), every title carrying
                  "siber", above PP 71/2019. Past an issuer's first `issuer_free` rows, each
-                 further row loses `issuer_decay` more than the one before it.
+                 further row loses `issuer_decay` more than the one before it. `issuer_exempt`
+                 names the types no agency issues (statutes, government regulations): each is on
+                 a subject of its own, and the penalty cut an Act that had been found.
       HOUSEKEEPING  a rule about an agency's own staff (training, competences, allowances, code
                  of ethics: the source's `housekeeping:` words, read in the SUBJECT) binds nobody
                  outside it: - `housekeeping_penalty`.
+      AMENDMENT  `amendment_follows`: "Amendment to Regulation 5 of 2020" names the regulation by
+                 its number, not its subject, and scored as if about nothing; where that
+                 regulation is among the rows, the amendment ranks just behind it.
       REISSUED   of rows with one type, issuer and subject, every one but the newest
                  - `reissued_penalty`: a rule issued anew under its old name replaces the old one.
     """
@@ -393,6 +409,7 @@ def _rerank(docs: list[DiscoveredDoc], cfg: dict,
     cap = float(cfg.get("agreement_cap") or 0)
     free = int(cfg.get("issuer_free") or 0)
     decay = float(cfg.get("issuer_decay") or 0)
+    exempt = set(cfg.get("issuer_exempt") or ())
     pbonus = float(cfg.get("position_bonus") or 0)
     span = max(1, int(cfg.get("position_span") or 10))
     if pbonus and best_pos:
@@ -424,10 +441,21 @@ def _rerank(docs: list[DiscoveredDoc], cfg: dict,
         seen: dict[str, int] = {}
         for d in sorted(docs, key=lambda d: d.relevance_score, reverse=True):
             k = _issuer_key(d.title)
+            # … when its title carries a term that found it: a bare-word search also returns
+            # sixty-year-old Acts that share one word with the term.
+            if k in exempt and any(t.casefold() in d.title.casefold() for t in d.found_by_terms):
+                continue
             n = seen.get(k, 0)
             seen[k] = n + 1
             if n >= free:
                 d.relevance_score = round(max(0.05, d.relevance_score - decay * (n - free + 1)), 4)
+    if cfg.get("amendment_follows"):
+        base = {_number_key(d.title): d.relevance_score for d in docs}
+        for d in docs:
+            m = _AMENDS.search(d.title.partition(" — ")[2])
+            score = base.get(_number_key(m.group(1))) if m else None
+            if score is not None and score > d.relevance_score:
+                d.relevance_score = round(max(d.relevance_score, score - 0.01), 4)
 
 
 def _term_ranks(src: dict) -> dict[str, int]:
@@ -603,10 +631,14 @@ def search_id_bpk(client, src: dict, query: str, economy: Economy, indicators: l
         per_indicator.log_term_yield(log, "id_bpk", i + 1, len(terms), term, len(rows), added)
 
     if groups:
-        topic = [t for t in terms if _rank(t) < type_rank]
-        n = len(topic) * len(groups)
+        # A group may go further down the term lists than the rest (`max_rank` of its own):
+        # there are few statutes, and a word that returns ten regional rules unfiltered
+        # returns the Act when only Acts are asked for.
+        topics = [[t for t in terms if _rank(t) < int(g.get("max_rank") or type_rank)]
+                  for g in groups]
+        n = sum(map(len, topics))
         k = 0
-        for g in groups:
+        for g, topic in zip(groups, topics):
             jenis = tuple(g.get("jenis") or ())
             label = g.get("label") or ",".join(map(str, jenis))
             for term in topic:
