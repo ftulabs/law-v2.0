@@ -36,7 +36,7 @@ from backend.rdtii import get_indicator                            # noqa: E402
 from bench import corpus                                           # noqa: E402
 from bench.tasks.retrieval import TOKENISERS, _query_text          # noqa: E402
 
-OUT_DIR = ROOT / "paper" / "cases"
+OUT_DIR = ROOT / "research" / "paper" / "cases"
 
 # Fonts that cover the scripts the case studies use. Chosen by coverage, not by
 # taste: a font without the glyph renders a tofu box, which would be worse than
@@ -192,7 +192,10 @@ def build(out_dir: Path = OUT_DIR) -> Path:
 
         lines += [
             "\\vspace{2pt}",
-            "\\noindent\\begin{tabular}{@{}p{3.5cm}p{3.6cm}p{3.4cm}r@{}}",
+            # Column-relative widths: the ACM sigconf column is ~8.5cm, and the
+            # fixed 3.5/3.6/3.4cm widths of the single-column layout overran it.
+            "{\\small\\setlength{\\tabcolsep}{4pt}%",
+            "\\noindent\\begin{tabular}{@{}p{0.24\\linewidth}p{0.29\\linewidth}p{0.18\\linewidth}r@{}}",
             "\\toprule",
             "Condition & Query tokens & Title tokens & Overlap \\\\",
             "\\midrule",
@@ -211,7 +214,7 @@ def build(out_dir: Path = OUT_DIR) -> Path:
             ))
         lines += [
             "\\bottomrule",
-            "\\end{tabular}",
+            "\\end{tabular}}",
             "",
         ]
 

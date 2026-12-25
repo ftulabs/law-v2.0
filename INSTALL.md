@@ -177,7 +177,7 @@ Ledger is not published to PyPI and its repository is not public yet, so the
 install above points at a sibling checkout — clone it next to this one. When the
 repository lands, that line becomes an ordinary `pip install`.
 
-`verify` is the point of the exercise. It walks `paper/paper.tex`, resolves every
+`verify` is the point of the exercise. It walks `research/paper/paper.tex`, resolves every
 `\lnum{}` and `\claim{}` back through `bench/out/metrics.json` to the records in
 `bench/out/runs/`, and exits non-zero on anything it cannot ground.
 

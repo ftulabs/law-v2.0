@@ -40,15 +40,15 @@ matrix:
 
 seed_axes: [seed]
 
-# ICLR 2027. Author kit dropped in unmodified under paper/style/iclr2027.
+# The manuscript lives in a private workspace; this file only names where it is built.
 paper:
-  dir: paper
+  dir: research/paper
   main: paper.tex
-  generated: paper/generated
-  style: paper/style/iclr2027
+  generated: research/paper/generated
+  style: research/paper/style/acmart
   engine: auto
   pdf: bench/out/paper.pdf
-  page_limit: 9        # main text; references and appendix excluded
+  page_limit: 10       # whole paper, references and appendix INCLUDED
   anonymous: true      # double-blind -- identity anywhere is a desk reject
   strict_environments: [abstract]
   # Nomenclature, not measurement. Both of these are names that happen to
