@@ -50,6 +50,7 @@ import html as _html
 import json
 import os
 import re
+import threading
 import time
 import urllib.parse
 from dataclasses import dataclass, field
@@ -842,19 +843,27 @@ def _is_pdf(resp) -> bool:
     return "pdf" in ct or resp.content[:5] == b"%PDF-"
 
 
+#: PDFium is not thread-safe.
+_PDFIUM = threading.Lock()
+
+
 def _pdf_text(data: bytes) -> str:
     try:
-        import fitz
-        doc = fitz.open(stream=data, filetype="pdf")
-        return "\n".join(doc[i].get_text() for i in range(min(doc.page_count, _MAX_PDF_PAGES)))
+        import pypdfium2
+        with _PDFIUM:
+            doc = pypdfium2.PdfDocument(data)
+            pages = [doc[i].get_textpage().get_text_bounded()
+                     for i in range(min(len(doc), _MAX_PDF_PAGES))]
+        return "\n".join(pages).replace("\r\n", "\n")
     except Exception:                          # noqa: BLE001 — unreadable = screened by title
         return ""
 
 
 def _pages(data: bytes) -> int:
     try:
-        import fitz
-        return fitz.open(stream=data, filetype="pdf").page_count
+        import pypdfium2
+        with _PDFIUM:
+            return len(pypdfium2.PdfDocument(data))
     except Exception:                          # noqa: BLE001
         return 0
 

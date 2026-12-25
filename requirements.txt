@@ -41,6 +41,8 @@ rank-bm25>=0.2.2
 # built against the NumPy 1.x ABI. NumPy 2.x breaks `import torch` at runtime ("PyTorch was
 # not found" → NameError in transformers), which fails the model-bake step in the arm64 build.
 numpy>=1.26,<2
+pyarrow<26                 # Streamlit needs it; 26 refuses numpy 1.x
+psutil>=5.9                # memory limit of tools/measured_run.py
 # Dense/semantic stage (Zone 1). 'dense_retrieval=auto' uses it IF importable, else
 # falls back to BM25. Pulls torch (~2-3GB); on Jetson use the NVIDIA L4T PyTorch wheel.
 # Multilingual model handles Malay/Thai/etc.
@@ -88,7 +90,7 @@ Pillow>=10.0              # image handling; also used by tools/make_scanned_pdf.
 # azure-ai-vision-imageanalysis>=1.0  # best on noisy real-world scans; needs endpoint + key
 
 # --- LLM providers ---
-openai>=1.30               # also used for OpenRouter (OpenAI-compatible endpoint)
+openai>=1.30,<3               # also used for OpenRouter (OpenAI-compatible endpoint)
 # anthropic>=0.39          # optional: only if LLM_PROVIDER=anthropic
 
 # --- Tests ---

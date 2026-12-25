@@ -628,10 +628,25 @@ def _pages(monkeypatch, pages):
 
 
 def _pdf(text: str) -> bytes:
-    import fitz
-    doc = fitz.open()
-    doc.new_page().insert_textbox(fitz.Rect(40, 40, 560, 800), text, fontsize=8)
-    return doc.tobytes()
+    """One page of text, written by hand: no PDF writer is among the requirements."""
+    import textwrap
+    lines = [x for row in text.splitlines() for x in (textwrap.wrap(row, 100) or [""])]
+    shown = " ".join("(%s) Tj T*" % x.replace("\\", "").replace("(", r"\(").replace(")", r"\)")
+                     for x in lines)
+    body = f"BT /F1 8 Tf 10 TL 40 800 Td {shown} ET".encode("latin-1", "replace")
+    objects = [b"<< /Type /Catalog /Pages 2 0 R >>",
+               b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+               b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Contents 4 0 R "
+               b"/Resources << /Font << /F1 5 0 R >> >> >>",
+               b"<< /Length %d >>\nstream\n%s\nendstream" % (len(body), body),
+               b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"]
+    out, at = b"%PDF-1.4\n", []
+    for n, o in enumerate(objects, 1):
+        at.append(len(out))
+        out += b"%d 0 obj\n%s\nendobj\n" % (n, o)
+    table = b"".join(b"%010d 00000 n \n" % a for a in at)
+    return out + (b"xref\n0 6\n0000000000 65535 f \n%strailer\n<< /Size 6 /Root 1 0 R >>\n"
+                  b"startxref\n%d\n%%%%EOF" % (table, len(out)))
 
 
 def test_a_sitemap_lists_pages_and_each_page_leads_to_its_document(fake_site, monkeypatch):
