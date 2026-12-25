@@ -1217,7 +1217,7 @@ sources:
     # One portal, every family of instrument (statutes, government, presidential, ministerial and
     # agency regulations): of the instruments its search returned that a measurement on 2026-12-23
     # looked for, most stood between places 25 and 46 of a list cut at 22.
-    base_docs: 50
+    base_docs: 65                    # was 50; the statutes pass below brings more
     search_depth:
       pages: 3
       max_rank: 2
@@ -1227,8 +1227,13 @@ sources:
       groups:
         - label: financial regulators
           jenis: [78, 79, 80, 212]
+          max_rank: 99                  # record-keeping duties are mostly theirs
+        - label: statutes               # 8 = undang-undang, 9 = perpu
+          jenis: [8, 9]
+          max_rank: 99                  # every term, not only the leading ones
         - label: government and presidential regulations
           jenis: [10, 11]
+          max_rank: 99
         - label: ministerial and agency regulations
           jenis: [15, 106, 278, 182, 42, 54, 40]
     type_weights:
@@ -1278,10 +1283,13 @@ sources:
       agreement_cap: 0
       issuer_free: 5
       issuer_decay: 0.01
+      issuer_exempt: [undang-undang, peraturan pemerintah, peraturan presiden]
+      amendment_follows: true
       housekeeping_penalty: 0.25
       housekeeping: [pelatihan, kompetensi, kualifikasi nasional, jabatan fungsional, penghargaan,
                      tunjangan, kode etik, statuta, sekolah tinggi, universitas, organisasi dan tata
-                     kerja, kearsipan, literasi, rumah sakit khusus, sumber daya manusia]
+                     kerja, penyertaan modal, perusahaan perseroan, penyehatan perbankan,
+                     restrukturisasi, kearsipan, literasi, rumah sakit khusus, sumber daya manusia]
       reissued_penalty: 0.20
     queries_p6:
       - pelindungan data pribadi

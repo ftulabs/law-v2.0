@@ -287,3 +287,40 @@ def test_issuance_checks_are_bounded(on):
     adapter_china._resolve_issuance_notices(
         None, docs, {**SRC_CN, "issuance_notice_checks": 1}, lambda *_: None)
     assert len(asked) == 1
+
+
+def test_a_type_group_may_run_further_down_the_term_lists(on, bpk):
+    groups = [{"label": "statutes", "jenis": [8], "max_rank": 99},
+              {"label": "regulator", "jenis": [80]}]
+    _run(_src(type_passes={**TYPES, "groups": groups}))
+    assert any("jenis=8" in u.split("&") and "frasa" in u for u in bpk)
+    assert not any("jenis=80" in u.split("&") and "frasa" in u for u in bpk)
+
+
+def _row(title, score, terms=()):
+    d = adapter_indonesia.portal.make_doc(Economy.ID, f"{BASE}/Details/{abs(hash(title))}", title,
+                                          "x", score=score)
+    d.found_by_terms = list(terms)
+    return d
+
+
+def test_statutes_about_a_term_are_not_one_issuers_rows():
+    docs = [_row(f"{t} Nomor {n} Tahun 2020 — Hal rekaan {n}", 0.6, ["hal rekaan"])
+            for t in ("Undang-undang", "Peraturan Badan Contoh") for n in range(3)]
+    docs += [_row(f"Undang-undang Nomor {n} Tahun 1950 — Lain {n}", 0.6, ["hal rekaan"])
+             for n in range(2)]
+    adapter_indonesia._rerank(docs, {"issuer_free": 1, "issuer_decay": 0.05,
+                                     "issuer_exempt": ["undang-undang"]}, {})
+    assert [d.relevance_score for d in docs[:3]] == [0.6, 0.6, 0.6]
+    assert sorted(d.relevance_score for d in docs[3:6]) == [0.5, 0.55, 0.6]
+    assert sorted(d.relevance_score for d in docs[6:]) == [0.55, 0.6]
+
+
+def test_an_amendment_ranks_behind_the_regulation_it_amends():
+    base = _row("Peraturan Menteri Contoh Nomor 5 Tahun 2020 — Sistem Rekaan", 0.66)
+    amend = _row("Peraturan Menteri Contoh Nomor 9 Tahun 2021 — Perubahan atas Peraturan Menteri "
+                 "Contoh Nomor 5 Tahun 2020", 0.4)
+    other = _row("Peraturan Menteri Contoh Nomor 8 Tahun 2021 — Perubahan atas Peraturan Menteri "
+                 "Lain Nomor 5 Tahun 2020", 0.4)
+    adapter_indonesia._rerank([base, amend, other], {"amendment_follows": True}, {})
+    assert (amend.relevance_score, other.relevance_score) == (0.65, 0.4)
