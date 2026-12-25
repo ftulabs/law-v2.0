@@ -754,6 +754,30 @@ _NUMBERED_RE = re.compile(
     r"|\d+[A-Za-z]{0,2}\.\s+(?=[A-Z])"                           # "26. Foo" bare numbered clause
     r")")
 
+# "Accounting Standards Committee under ⏎ Part 3 of the Accounting Standards Act 2007": a wrapped
+# cross-reference opens its line with the same words as a heading. In the 2026-12-23 Singapore run it
+# cut sections short in 10 of 29 Acts (62 false units); Companies Act s 4 kept 964 characters of its
+# definitions and the rest was "Part 3" and "Division 2". What follows the number tells: a heading
+# has nothing there, or a dash and its title. Singapore sets a Part heading in capitals and a
+# Division heading with a dash, so there a sentence-case one that continues an open line is cited too.
+_UNIT_WORD_RE = re.compile(r"(?i)(?:part|division|sch(?:edule)?\b\.?)")
+
+
+def _is_cited_unit(text: str, m: re.Match, economy) -> bool:
+    """A Part, Division or Schedule that a sentence refers to, not one that starts here."""
+    label = m.group(1)
+    if not _UNIT_WORD_RE.match(label):
+        return False
+    eol = text.find("\n", m.end())
+    rest = text[m.end():eol if eol >= 0 else len(text)].strip()
+    if rest[:1].islower() or rest[:1] in tuple(",;.)"):
+        return True
+    if economy != Economy.SG or label[:4].isupper() or rest[:1] in tuple("—–-‑"):
+        return False
+    above = PAGE_MARK_RE.sub("", text[max(0, m.start() - 300):m.start()]).rstrip()
+    return bool(above) and above[-1] not in ".;:])”—" and not above.rsplit("\n", 1)[-1].isupper()
+
+
 # India prints an amended instrument with the amendment's footnote mark and bracket on the face of the
 # text: "43[32. Doing of act …", "9. 33[***] The certificate …", "26. 77[(1) The governing board …".
 # Sixteen rules and regulations of the 2026-12-24 run lost those regulations into the one before.
@@ -1559,7 +1583,8 @@ def _boundaries(text: str, economy=None, family: str | None = None) -> list[tupl
             if paragraphs:
                 return [(pos, pos, label, False) for pos, label in paragraphs]
         numbered = _NUMBERED_RE_IN if economy == Economy.IN else _NUMBERED_RE
-        out = [(m.start(), m.end(), m.group(1), False) for m in numbered.finditer(text)]
+        out = [(m.start(), m.end(), m.group(1), False) for m in numbered.finditer(text)
+               if not _is_cited_unit(text, m, economy)]
         if len(out) < 3:
             # A regulator's GUIDELINE numbers its headings without a dot ("4 Conditions for
             # the Appointment of Data Protection Officer") and its paragraphs "4.1", "4.2" —
