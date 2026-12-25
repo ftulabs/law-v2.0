@@ -927,6 +927,9 @@ _ARRANGEMENT_HDR_RE = re.compile(
     rf"(?im)^[ \t{HEADING_MARK}]*(?:SUSUNAN[ \t]+(?:SEKSYEN|PERATURAN|PERENGGAN)|"   # Malay Acts
     r"ARRANGEMENT[ \t]+OF[ \t]+(?:SECTIONS?|PROVISIONS?|CLAUSES?|ARTICLES?|"
     r"REGULATIONS?|RULES?|PARAGRAPHS?|BY-?LAWS?|PARTS?|CHAPTERS?|ORDERS?))\b")
+_SECTION_ONE_RE = re.compile(r"(?m)^[ \t]*(1)\.[ \t]+(?=\S)")
+_NAMES_ITSELF_RE = re.compile(r"\b(?:This|These)\s+[^.;]{0,60}?(?:\bis\s+the\b|\bare\s+the\b|"
+                              r"\bmay\s+be\s+(?:cited|called)\b)")
 _ENACTING_RE = re.compile(r"\b(?:DIPERBUAT oleh|ENACTED by|Be it enacted|enacts as follows|hereby enact)", re.I)
 
 
@@ -946,7 +949,16 @@ def _strip_arrangement_toc(text: str) -> str:
         cands.append(mark)
     if not cands:
         return text
-    return text[:hdr.start()] + "\n" + text[min(cands):]
+    # A section 1 of one sentence ("1. This Act is the Telecommunications Act 1999.") carries no
+    # "(1)", and neither may section 2: the cut then ran on to the first section that does and took
+    # them with the contents. Measured 2026-12-25 on Singapore: 24 of 29 Acts lost section 1 and eleven
+    # of those more, the Telecommunications Act its whole section of definitions. The contents list
+    # has its own "1." first; the second one, naming the instrument, is the law.
+    ones = list(_SECTION_ONE_RE.finditer(text, hdr.end(), min(cands)))
+    titled = next((m for m in ones[1:] if _NAMES_ITSELF_RE.search(text, m.start(), m.start() + 300)),
+                  None)
+    start = _heading_start(text, titled.start(1)) if titled else min(cands)
+    return text[:hdr.start()] + "\n" + text[start:]
 
 
 # ── "Table of Contents" with page numbers (guidelines, codes of practice) ───────────────────
