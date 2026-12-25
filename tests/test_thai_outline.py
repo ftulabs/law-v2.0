@@ -43,3 +43,23 @@ def test_an_attachment_that_counts_from_1_again_is_labelled_as_one():
 def test_a_list_of_names_is_left_whole():
     text = "ให้แต่งตั้งบุคคลดังต่อไปนี้\n" + "".join(f"{n}. นายสมชาย ใจดี\n" for n in range(1, 20))
     assert _split(text)[0] == ["(document)"]
+
+
+CLAUSES = "".join(f"ข้อ {n} {RULE * 2}\n" for n in "๑๒๓๔")
+CLOSING = "ประกาศ ณ วันที่ ๔ สิงหาคม พ.ศ. ๒๕๖๕\nสมชาย ใจดี\nผู้อำนวยการท่าเรือ\n\n\x0c3\x0c\n"
+
+
+def test_what_follows_the_signature_is_an_attachment():
+    labels, kept, _ = _split(CLAUSES + CLOSING + "แบบคำขอจดทะเบียนเรือ\n" + (RULE + "\n") * 12)
+    assert labels == ["ข้อ ๑", "ข้อ ๒", "ข้อ ๓", "ข้อ ๔", "ภาคผนวก"]
+
+
+def test_an_attachment_with_headings_and_an_outline_is_cut_at_them():
+    text = (CLAUSES + CLOSING + f"ภาคผนวก ก\n{RULE * 6}\nภาคผนวก ข\n"
+            + "".join(f"{n} หัวข้อ\n{RULE}\n" for n in ("๑.", "๑.๑", "๑.๒", "๒.", "๒.๑")))
+    assert _split(text)[0][4:] == ["ภาคผนวก ก", "ภาคผนวก ข", "ภาคผนวก ข, ข้อ ๑",
+                                   "ภาคผนวก ข, ข้อ ๑.๑", "ภาคผนวก ข, ข้อ ๑.๒", "ภาคผนวก ข, ข้อ ๒", "ภาคผนวก ข, ข้อ ๒.๑"]
+
+
+def test_a_signature_with_nothing_after_it_stays_in_the_last_clause():
+    assert _split(CLAUSES + CLOSING)[0] == ["ข้อ ๑", "ข้อ ๒", "ข้อ ๓", "ข้อ ๔"]

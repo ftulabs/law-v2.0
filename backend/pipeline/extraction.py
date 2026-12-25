@@ -450,6 +450,42 @@ _TO_THAI_DIGITS = str.maketrans("0123456789ด", "๐๑๒๓๔๕๖๗๘๙
 _ANNEX_HEAD_TH = re.compile(r"(ภาคผนวก|เอกสารแนบท้าย|บัญชีท้าย|แนบท้าย)")
 
 
+# "ประกาศ ณ วันที่ …" and a signature close a notification. What follows is its attachment, which opens
+# on a page of its own under "ภาคผนวก ก", "เอกสารแนบ ๒ ท้ายประกาศ …" or its own title.
+_CLOSING_TH = re.compile(r"(?m)^[ \t]*ประกาศ[ \t]*ณ[ \t]*วันที่[^\n]*\n")
+_ATTACHED_TH = re.compile(r"(?m)^[ \t]*((?:ภาคผนวก|เอกสารแนบ)(?:[ \t]+(?:[ก-ฮ]|[๐-๙\d]{1,2})(?=[ \t.\n]))?)"
+                          r"[ \t.]*(?:(?:แนบ)?ท้าย[^\n]*)?$")
+_ATTACHED_MIN_TH = 1000
+
+
+def _attachments_th(text: str, clauses: list[tuple]) -> list[tuple]:
+    """The clauses, plus the attachment that used to run on inside the last of them: one boundary per
+    attachment heading, and the attachment's own outline where it has one."""
+    out = list(clauses)
+    for i, c in enumerate(clauses):
+        end = clauses[i + 1][0] if i + 1 < len(clauses) else len(text)
+        closing = _CLOSING_TH.search(text, c[0], end)
+        if not closing:
+            continue
+        gap = re.compile(r"\n[ \t]*\n|\x0c").search(text, closing.end(), min(end, closing.end() + 400))
+        if not gap or end - gap.end() < _ATTACHED_MIN_TH:
+            continue
+        start = gap.start()
+        heads = [(m.start(), m.group(1).strip()) for m in _ATTACHED_TH.finditer(text, start, end)]
+        heads = [h for k, h in enumerate(heads) if h[1] not in {n for _, n in heads[:k]}]
+        if not heads or heads[0][0] - start > 100:
+            taken = any(n == "ภาคผนวก" for _, n in heads)
+            heads.insert(0, (start, "เอกสารแนบท้าย" if taken else "ภาคผนวก"))
+        for k, (pos, name) in enumerate(heads):
+            stop = heads[k + 1][0] if k + 1 < len(heads) else end
+            out.append((pos, pos, name, False))
+            own = thai_outline.split(text[pos:stop]) or []
+            if any("." in label for _, label in own):
+                out += [(pos + p, pos + p, f"{name}, {label.rpartition(', ')[2]}", False)
+                        for p, label in own if p]
+    return sorted(out, key=lambda b: b[0])
+
+
 def _clauses_th(text: str) -> list[tuple]:
     """ข้อ clauses in 1, 2, 3 … runs; a run that restarts at ๑ after a real run is an annex,
     labelled with the annex heading found just before it ("ภาคผนวก, ข้อ ๑").
@@ -1603,7 +1639,7 @@ def _boundaries(text: str, economy=None, family: str | None = None) -> list[tupl
             # they form a longer 1, 2, 3 … run than the article markers do.
             clauses = _clauses_th(text)
             if len(clauses) >= 3 and len(clauses) > len(out):
-                out = clauses
+                out = _attachments_th(text, clauses)
             if len(out) < 3 and "\n" not in text.strip()[:4000]:
                 items = _in_sequence(_INLINE_ITEM_TH.finditer(text), lambda m: m.group(1))
                 if len(items) >= 3:
