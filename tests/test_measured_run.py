@@ -52,13 +52,20 @@ def test_nothing_is_sent_once_the_window_has_closed():
     with pytest.raises(LLMTerminalError):
         g.wrap(lambda *_: pytest.fail("sent"))("G", "u")
     assert g.halted == "window" and not g.sent
-    assert [mr.window_open(h) for h in (17, 18, 23, 0, 6, 7)] == [False, True, True, True, True, False]
+    assert [mr.window_open(h, day=4) for h in (17, 18, 23, 0, 6, 7)] == [False, True, True, True, True, False]
 
 
 def test_no_economy_starts_too_late():
     at = lambda h, m: time.struct_time((2026, 1, 1, h, m, 0, 0, 0, 0))  # noqa: E731
     assert mr.may_start("05:30", at(18, 0)) and mr.may_start("05:30", at(5, 29))
     assert not mr.may_start("05:30", at(5, 30)) and not mr.may_start("05:30", at(12, 0))
+
+
+def test_the_host_is_open_all_weekend():
+    assert all(mr.window_open(12, day=d) for d in (5, 6)) and not mr.window_open(12, day=0)
+    on = lambda d, h: time.struct_time((2026, 1, 1, h, 0, 0, d, 0, 0))  # noqa: E731
+    assert mr.may_start("05:30", on(5, 12)) and mr.may_start("05:30", on(6, 12))
+    assert not mr.may_start("05:30", on(0, 6))
 
 
 def _night(codes, up=True):

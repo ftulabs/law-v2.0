@@ -10,7 +10,8 @@ things added, none of which changes a parameter of the pipeline:
 
   · the paid providers cannot be reached: their keys are blanked in THIS process (environment
     variables win over `.env`), and the run refuses to start unless the grader is `local`;
-  · HOST RULES, enforced per request, not per run: only 18:00-07:00 local time, at most 16
+  · HOST RULES, enforced per request, not per run: Monday to Friday only 18:00-07:00 local time,
+    Saturday and Sunday all day, at most 16
     requests in flight, no client-side retry, and the first connection error halts the run;
   · a halted run EXPORTS NOTHING. The pipeline would finish and write "Not assessed" rows; that
     file looks like a result and is not one;
@@ -62,8 +63,16 @@ PAID_KEYS = ("OPENROUTER_API_KEY", "VLM_OCR_API_KEY", "OPENAI_API_KEY", "ANTHROP
              "GEMINI_API_KEY", "SERPER_API_KEY")
 
 
-def window_open(hour: int | None = None) -> bool:
-    h = time.localtime().tm_hour if hour is None else hour
+def weekend(day: int) -> bool:
+    """`tm_wday`: Saturday and Sunday the host is ours all day (its owner, 2026-12-26)."""
+    return day >= 5
+
+
+def window_open(hour: int | None = None, day: int | None = None) -> bool:
+    now = time.localtime()
+    h = now.tm_hour if hour is None else hour
+    if weekend(now.tm_wday if day is None else day):
+        return True
     return h >= OPEN_HOUR or h < CLOSE_HOUR
 
 
@@ -304,6 +313,8 @@ def may_start(last_start: str, now=None) -> bool:
     now = now or time.localtime()
     h, m = map(int, last_start.split(":"))
     t = now.tm_hour * 60 + now.tm_min
+    if now.tm_wday == 5 or (now.tm_wday == 6 and t < OPEN_HOUR * 60):
+        return True                                     # the window stays open past midnight
     return t >= OPEN_HOUR * 60 or t < h * 60 + m
 
 
