@@ -1855,6 +1855,9 @@ def split_note(doc: DiscoveredDoc) -> str:
             }.get(doc.split_state or "", "")
 
 
+_ONE_SECTION_TITLE_IN = re.compile(r" — (Section \d+[A-Z]*(?:-[A-Z]{1,3})?):")
+
+
 def _split(doc: DiscoveredDoc, raw_text: str, ocr: OCRMetrics) -> list[Provision]:
     text = raw_text or ""
     # A dead/redirected portal URL (e.g. an uncommenced act whose PDF 404s) yields a short
@@ -1874,6 +1877,11 @@ def _split(doc: DiscoveredDoc, raw_text: str, ocr: OCRMetrics) -> list[Provision
                  else [])                                # AU: "Schedule 1—…"; IN: annex_outline
     total = len(text)
     bounds = _boundaries(text, doc.economy, doc.document_family)
+    page = _ONE_SECTION_TITLE_IN.search(doc.title or "") if doc.economy == Economy.IN else None
+    if not bounds and page and text.strip():
+        # India Code serves an Act one section to a page and names the section in the page's title;
+        # amendment marks can hide the number in the text ("153. 1 153. Modes for service").
+        bounds = [(0, 0, page.group(1), False)]
     provisions: list[Provision] = []
 
     if not bounds:

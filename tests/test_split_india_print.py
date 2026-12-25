@@ -66,3 +66,12 @@ def test_an_english_text_with_a_hindi_annex_loses_nothing():
     pages = [_page(p, f"{p}. Duty.—(1) {RULE * 3}") for p in range(1, 5)] + [_page(5, HINDI * 6)]
     got = _split("".join(pages))
     assert len(got) == 4 and "बंदरगाह" in got["Regulation 4"]
+
+
+def test_a_one_section_page_takes_its_number_from_its_title():
+    title = "The Harbour Act, 1962 — Section 45-O: Modes of service."
+    doc = DiscoveredDoc(doc_id="d", title=title, economy=Economy.IN, portal="Example",
+                        source_url="https://e.example/d", fmt=DocFormat.HTML, law_name="The Harbour Act, 1962")
+    ps = extraction.extract_provisions(doc, f"Modes of service.\n45-O. 1 45-O. Modes of service. -- {RULE}",
+                                       OCRMetrics())
+    assert [p.article_section for p in ps] == ["Section 45-O"] and doc.split_state == "units"
