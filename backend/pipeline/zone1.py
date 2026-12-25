@@ -18,7 +18,7 @@ from ..config import settings
 from ..providers import get_ocr_provider
 from ..rdtii import get_indicators
 from ..schemas import DiscoveredDoc, Economy, Provision
-from . import discovery, extraction, retrieval
+from . import discovery, retrieval, volumes
 
 
 @dataclass
