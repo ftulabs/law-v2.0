@@ -254,6 +254,23 @@ Priority order. `[ ]` not started · `[~]` in progress · `[x]` done (move to §
     OCR (unchecked, not wrong), 1 is unexplained.**
   - **Gaps:** `dg.th` (2 files) and `www.ratchakitcha.soc.go.th` (1) answered 403 and were not
     asked again; one MeitY record answers 401.
+- **THE GAPS BELOW, FIXED 2026-12-25 (ungraded: live discovery, download and splitting only).**
+  Missed documents now found: CN 3 to 7 of 14 · IN 0 to 3 of 22 · TH 0 to 2 of 5 · ID 0 to 4 of 6 ·
+  SG 3 of 6 items · AU 2 of 5 items · RU 24 of 28 items.
+  - New sources: the State Council policy library and the NPC's enacted texts (CN), RBI circulars by
+    year and rules under 25 Acts (IN), PDPC and IMDA (SG), regulations and Home Affairs (AU),
+    kremlin.ru when pravo.gov.ru is silent (RU). Every volume of an Australian Act is read by the
+    live run (`backend/pipeline/volumes.py`).
+  - Splitting, same stored documents before and after: ID articles missed 237 to 7, false headings
+    13 to 0; IN paragraph number alone on its line 10 to 0 documents, amendment bracket 34 to 1,
+    Hindi half 12 to 1, fused annexes 41 to 8; TH dotted outlines 8 to 0, annexes 11 to 0. SG: 24 of
+    29 Acts had lost section 1 with the contents list. AU: sections numbered 1041E, 1317AAA and
+    477.1 ran on inside the one before; the Criminal Code's computer offences are units now.
+  - Not fixed: Corporations Regulations (AU) skipped; SG carrier licences not returned; TH gazette
+    index behind a bot check; broken fonts (TH 6, IN 8) and 15 Bank of Thailand PDFs; three IN
+    telecom Rules in Hindi only; a run served by kremlin.ru lacks ministry instruments and can still
+    read as complete.
+  - For whoever builds the benchmark: `python tools/collect_laws.py`, `docs/COLLECTING_LAWS.md`.
 - **WHAT DISCOVERY AND SPLITTING STILL MISS, 2026-12-25 (diagnosis only, no code changed; detail
   in the private `research/experiments/2026-12-25-missed-sources/`).** Latest valid run of eight
   economies, dev split: 76 measure items have no document in the run (62 documents: IN 22, CN 14,
