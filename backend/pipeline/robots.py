@@ -142,7 +142,7 @@ def parse(text: str) -> Robots:
     """Parse a robots.txt body. Tolerant by design: an unreadable line is skipped, never fatal."""
     robots, group, expecting_agent = Robots(), None, False
     # A byte-order mark hides the first "User-agent" line, and every rule under it with it: read
-    # that way www.gov.cn's 60 Disallow lines granted everything (2026-12-25).
+    # that way www.gov.cn's 22 Disallow lines were ignored (2026-12-25).
     for raw in text.lstrip("\ufeff").splitlines():
         line = raw.split("#", 1)[0].strip()
         if not line or ":" not in line:
