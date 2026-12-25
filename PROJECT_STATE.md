@@ -254,6 +254,36 @@ Priority order. `[ ]` not started · `[~]` in progress · `[x]` done (move to §
     OCR (unchecked, not wrong), 1 is unexplained.**
   - **Gaps:** `dg.th` (2 files) and `www.ratchakitcha.soc.go.th` (1) answered 403 and were not
     asked again; one MeitY record answers 401.
+- **WHAT DISCOVERY AND SPLITTING STILL MISS, 2026-12-25 (diagnosis only, no code changed; detail
+  in the private `research/experiments/2026-12-25-missed-sources/`).** Latest valid run of eight
+  economies, dev split: 76 measure items have no document in the run (62 documents: IN 22, CN 14,
+  ID 6, TH 5, SG 5, AU 5, MY 3, MN 2), 103 have the document but not the cited article, Russia's
+  28 are unrun. Official links were opened for 58 of the 71 distinct documents (incl. Russia).
+  - Of the 103, the cited article IS a unit for 95: that loss is after splitting. 2 are Singapore
+    units cut short by a wrapped cross-reference read as a Part heading (10 of 29 SG documents
+    carry it); 3 are text never fetched; 3 are citation or ledger artefacts.
+  - **The live run reads only volume 1 of a multi-volume Australian Act** (4 of 21 documents:
+    Corporations, Criminal Code, Telecommunications 1997, TIA 1979). `_au_compilation_pdf_urls`
+    is called from `backend/corpus/build.py` only. Also `collection eq 'Act'` in the AU listing
+    means instruments are never listed, and amending Acts are dropped by design (4 of AU's 5).
+  - Sources not reached, by cause: section of a known host not walked (www.gov.cn
+    `/zhengce/zhengceku/` 4 documents and `/yaowen/`; RBI circulars under `NotificationUser.aspx`
+    2; SSO `Acts-Supp`; gazette `ratchakitcha.soc.go.th/documents/` for NBTC); host has no live
+    lane (pdpc.gov.sg, imda.gov.sg, homeaffairs.gov.au: listed under `regulators:` which only the
+    corpus tool reads; dot.gov.in licences; openstd.samr.gov.cn and cfstc.pbc.gov.cn standards,
+    text behind a preview); found but cut by cap or ranking (MY 3, ID 6, RBI master directions 3,
+    CAC 3, India Code rules whose parent Act was not among the 8 followed); host refuses
+    (creditinfocommittee.or.th, moph.go.th, ojk.go.id, cert-in.org.in; robots forbids data.gov.in
+    and irdai.gov.in). Russia: all 13 documents open on kremlin.ru/acts/bank, a possible second
+    lane. Mongolia's 2 are ledger name-matching errors, both documents were fetched.
+  - Splitting of the new families, documents with no error found: TH 18 of 52, ID 37 of 73,
+    IN 210 of 329 (IN and ID flags are rule-computed and spot-read). Errors that make a correct
+    article number impossible: ID "Pasal22"/"Pasa1 3" headings missed (13 documents, 196
+    articles) and a wrapped "Pasal 64" cross-reference taken as a heading (12); IN an RBI
+    paragraph number alone on its line (10 directions, 237 paragraphs), an amendment bracket
+    before the number (16), the Hindi half cut as units (12), a year read as the number (8);
+    TH dotted outlines "3.1" not split (8), garbled font (6), English fallback rules applied to
+    Thai text (4). Annexes fused into the last article or kept as one block: TH 11, ID 17, IN 41.
 - **GRADED 2026-12-24 after the discovery widening (`outputs/rt_1224`, grader Qwen on `ml`, same
   grader as the December rows; all three runs `complete`, 0 calls lost).** Measure hits, December →
   now: **ID 13 → 21 of 74, IN 13 → 24 of 60, TH 10 → 17 of 66** (three together 36 → 62 of 200).
