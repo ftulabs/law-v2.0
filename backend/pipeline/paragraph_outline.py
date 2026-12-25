@@ -21,7 +21,12 @@ MIN_UNITS = 3
 #: Mean length under which numbered items are a list (characters).
 _LIST_ITEM = 200
 
-_NUMBER = re.compile(r"(?m)^[^\S\n]*(\d{1,3})([.)])(?![\d.])[^\S\n]*(?=[A-Z“\"‘'(\[])")
+# A Reserve Bank direction prints some numbers alone on their line, the text under them ("18." ⏎
+# "Data formats"). Unseen, they broke the count: after four in a row no later number continued it,
+# and paragraphs 15 to 49 of the Credit Information Companies direction were all "Paragraph 14".
+# A footnote mark may stand between the two lines; "lssue" is a scan's "Issue".
+_NUMBER = re.compile(r"(?m)^[^\S\n]*(\d{1,3})(?:([.)])(?![\d.])[^\S\n]*(?=[A-Z“\"‘'(\[])"
+                     r"|(\.)[^\S\n]*\n\s*(?:\d{1,2}[^\S\n]*\n\s*)?(?=[A-Z“\"‘'(\[]|l[ns][a-z]))")
 _HEAD = re.compile(
     r"(?m)^[^\S\n]*(MODULE|PART|CHAPTER|SECTION|ANNEXURE|ANNEX|APPENDIX|SCHEDULE)"
     r"(?:[^\S\n]+NO)?[^\S\n.:–-]{0,3}[.:–-]?[^\S\n]*(\d{1,2}|[IVXL]{1,6}|[A-Z])(?![A-Za-z0-9])[^\n]{0,100}$")
@@ -75,11 +80,29 @@ def _counts(cands: list[tuple[int, int]], end: int) -> list[list[tuple[int, int]
     return [*done, base]
 
 
+def _numbered_lines(text: str) -> list[tuple[int, int, str]]:
+    """[(position, number, "." or ")")] of every line that could open a paragraph. Numbers alone on
+    their line that run 1, 2, 3 … by themselves are the first column of a table ("1." ⏎ "PSUs" ⏎
+    "2." ⏎ "FIs"), and stay in the paragraph above it."""
+    out, column, seen = [], 0, False
+    for m in _NUMBER.finditer(text):
+        n = int(m.group(1))
+        if m.group(2):
+            column, seen = 0, True
+        elif seen and (n == 1 or (column and n in (column, column + 1))):
+            column = n
+            continue
+        else:
+            column = 0
+        if not _CONTENTS.search(_line(text, m.start(1))):
+            out.append((m.start(1), n, m.group(2) or m.group(3)))
+    return out
+
+
 def split(text: str) -> list[tuple[int, str]] | None:
     """[(position, "Paragraph 9 (Module 3)")] in document order; None when fewer than three
     paragraphs stand in the text."""
-    marks = [(m.start(1), int(m.group(1)), m.group(2)) for m in _NUMBER.finditer(text)
-             if not _CONTENTS.search(_line(text, m.start(1)))]
+    marks = _numbered_lines(text)
     heads = [(m.start(1), m.group(1), m.group(2)) for m in _HEAD.finditer(text)]
     last = {(w, n): p for p, w, n in heads}
     listed = [p for p, w, n in heads if last[(w, n)] != p]

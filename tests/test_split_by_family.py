@@ -168,3 +168,21 @@ def test_thai_clauses_survive_a_lost_line_and_a_misread_digit():
     assert labels(["๑", "๓", "๔"]) == ["ข้อ ๑", "ข้อ ๓", "ข้อ ๔"]           # ๒ lost by the reader
     assert labels(["๑", "๒", "๔", "๓", "๔"]) == ["ข้อ ๑", "ข้อ ๒", "ข้อ ๓", "ข้อ ๔"]
     assert labels([*"๑๒๓๔๕๖๗๘๙", "๑0", "ด๑", " ด๒"])[-3:] == ["ข้อ ๑๐", "ข้อ ๑๑", "ข้อ ๑๒"]
+
+
+def test_a_number_alone_on_its_line_numbers_the_paragraph_under_it():
+    # the Reserve Bank of India's pages: four such numbers in a row used to end the count for good
+    long = RULE * 3
+    text = "\n".join([*(f"{n}. Subject {n}\n{long}" for n in range(1, 4)),
+                      *(f"{n}.\nSubject {n}\n{long}" for n in range(4, 9)),
+                      f"9.\n16\nA footnote mark stands between the lines. {long}",
+                      *(f"{n}. Subject {n}\n{long}" for n in range(10, 13))])
+    assert [lab for _, lab in paragraph_outline.split(text)] == [f"Paragraph {n}" for n in range(1, 13)]
+
+
+def test_the_number_column_of_a_table_does_not_number_paragraphs():
+    long = RULE * 3
+    text = (f"1. Scope\n{long}\n2. Terms\n{long}\n3. Units\n{long}\n1.\nPilots\n2.\nTugs\n3.\nBuoys\n4.\n"
+            f"Lighthouses\n5.\nHarbours\n4. Fees\n{long}\n5.\nAppeals\n{long}")
+    got = paragraph_outline.split(text)
+    assert [text[p:].split("\n")[0] for p, _ in got] == ["1. Scope", "2. Terms", "3. Units", "4. Fees", "5."]
