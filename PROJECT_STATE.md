@@ -255,8 +255,7 @@ Priority order. `[ ]` not started · `[~]` in progress · `[x]` done (move to §
   - **Gaps:** `dg.th` (2 files) and `www.ratchakitcha.soc.go.th` (1) answered 403 and were not
     asked again; one MeitY record answers 401.
 - **GRADED WITH THE FIXES, 2026-12-25/26 (Qwen4-35B-A3B on `ml`, dev split, measure items; the same
-  grader before and after). Five economies of eight; CN halted, AU and MY not started, because the
-  grading host dropped the connection a second time.**
+  grader before and after). Eight economies; Mongolia was not run again.**
 
   | Economy | Hits before | after | Law not found before | after | Law found, item lost later, before | after |
   | :-- | --: | --: | --: | --: | --: | --: |
@@ -264,13 +263,25 @@ Priority order. `[ ]` not started · `[~]` in progress · `[x]` done (move to §
   | IN | 24 of 60 | 25 | 25 | 24 | 5 | 5 |
   | TH | 17 of 66 | 17 | 8 | 6 | 35 | 36 |
   | SG | 11 of 21 | 12 | 6 | 3 | 4 | 6 |
+  | CN | 19 of 47 | 26 | 16 | 7 | 7 | 8 |
+  | AU | 7 of 21 | 9 | 5 | 3 | 7 | 7 |
+  | MY | 14 of 38 | 14 | 4 | 5 | 15 | 14 |
   | RU | not run | 10 of 28 | | 4 | | 6 |
-  | the first four | 73 of 221 | 80 | 45 | 35 | 73 | 75 |
+  | all but RU | 113 of 327 | 129 | 70 | 50 | 102 | 104 |
 
-  Ten more items have their law and seven more are hit; the rest of the gain stops after
-  splitting, at selection and grading. Thailand lost one absence item. Rows with evidence: ID 286 to
+  Twenty more items have their law and sixteen more are hit; the larger loss is now after
+  splitting, at selection. Of the 54 items still without their law, 3 were in fact read under
+  another title or edition, 12 cite an amending Act whose principal Act was read (whether the
+  amended words stand in it was not checked), 23 have an official copy that opens, and 16 have none
+  a crawler may use. Thailand lost one absence item. Rows with evidence: ID 286 to
   361, TH 237 to 293, SG 161 to 175, IN 440 to 402; their precision was not checked. Runs:
   `outputs/rt_1224` (SG `rt_1222`) and `outputs/rt_1225`.
+- **SPLITTING, MEASURED ON THE PANEL'S OWN LINKS, 2026-12-26 (dev split).** The cited article is cut out
+  whole for 177 of 312 items, from 169. India 5 to 13, Indonesia 62 to 63, Thailand 28 to 27, the
+  others unchanged. Of the 135 left, 79 have no text at the link; many of the other 56 link to a
+  landing page or another document. Measured before the next fix: a reprint that heads its sections
+  "Section 129. Title" is now cut at every one (Malaysia's PDPA from a university copy, 11 blocks to
+  146 sections; the only one of 299 cached texts whose cut changes).
 - **THE GAPS BELOW, FIXED 2026-12-25 (ungraded: live discovery, download and splitting only).**
   Missed documents now found: CN 3 to 7 of 14 · IN 0 to 3 of 22 · TH 0 to 2 of 5 · ID 0 to 4 of 6 ·
   SG 3 of 6 items · AU 2 of 5 items · RU 24 of 28 items.

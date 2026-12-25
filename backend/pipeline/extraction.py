@@ -862,6 +862,27 @@ def _is_cited_unit(text: str, m: re.Match, economy) -> bool:
     return bool(above) and above[-1] not in ".;:])”—" and not above.rsplit("\n", 1)[-1].isupper()
 
 
+# A reprint outside the official gazette may head every section "Section 129. Transfer of personal data
+# to places outside Malaysia" (a Malaysian university's copy of the Personal Data Protection Act: 146
+# sections came out as 11 blocks). Taken only as one long rising run that outnumbers the margin form,
+# so a wrapped "Section 5. The …" in an Act drafted the usual way still cuts nothing.
+_WORDED_HEADING_RE = re.compile(r"(?m)^[ \t]*(Section[ \t]+(\d{1,3})[A-Z]{0,2})\.[ \t]+(?=[A-Z][^\n]{2,120}$)")
+_WORDED_MIN = 10
+
+
+def _worded_sections(text: str, numbered: int) -> list[tuple]:
+    found = list(_WORDED_HEADING_RE.finditer(text))
+    if len(found) < _WORDED_MIN or len(found) <= 2 * numbered:
+        return []
+    run, last = [], 0
+    for m in found:
+        n = int(m.group(2))
+        if last <= n <= last + 5:
+            run.append((m.start(), m.end(), m.group(1), False))
+            last = n
+    return run if len(run) >= max(_WORDED_MIN, 0.9 * len(found)) else []
+
+
 # India prints an amended instrument with the amendment's footnote mark and bracket on the face of the
 # text: "43[32. Doing of act …", "9. 33[***] The certificate …", "26. 77[(1) The governing board …".
 # Sixteen rules and regulations of the 2026-12-24 run lost those regulations into the one before.
@@ -1702,6 +1723,7 @@ def _boundaries(text: str, economy=None, family: str | None = None) -> list[tupl
         numbered = _NUMBERED_RE_IN if economy == Economy.IN else _NUMBERED_RE
         out = [(m.start(), m.end(), m.group(1), False) for m in numbered.finditer(text)
                if not _is_cited_unit(text, m, economy)]
+        out = _worded_sections(text, len(out)) or out
         if len(out) < 3:
             # A regulator's GUIDELINE numbers its headings without a dot ("4 Conditions for
             # the Appointment of Data Protection Officer") and its paragraphs "4.1", "4.2" —
