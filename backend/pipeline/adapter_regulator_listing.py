@@ -1266,6 +1266,10 @@ def search_regulator_listing(client, src: dict, query: str, economy: Economy, in
 _SUB_COLLECTIONS = ("RULE", "REGULATION")
 
 
+#: What a word in the instrument's own title is worth against the same word in its text.
+_OWN_TITLE_WEIGHT = 3.0
+
+
 def _sub_query(acts: Sequence[str], phrase: str, collections: Sequence[str]) -> str:
     """One India Code query: the phrase in the Rule/Regulation collections — under the given
     Acts, or (no Acts) across the whole subordinate index."""
@@ -1362,6 +1366,9 @@ def search_in_subordinate(client, src: dict, query: str, economy: Economy, indic
       * across the whole Rule/Regulation index (a rare phrase — "transfer of personal data" —
         finds its Rules even when the run's Act ranking put their parent Act ninth).
 
+    and once by the instruments' OWN titles (`title_topics_by_indicator`): a Rule about keeping
+    records is one search away whatever its parent Act ranked and however common its wording.
+
     Each hit is weighted by the phrase's rarity (`adapter_india.phrase_weight`), with a bonus
     when its parent Act is one the statute lane scored. Must be listed AFTER the `in_dspace`
     source (it reads that lane's per-run state); alone it returns nothing and says why."""
@@ -1394,8 +1401,11 @@ def search_in_subordinate(client, src: dict, query: str, economy: Economy, indic
     found: dict[str, dict] = {}       # handle -> {item, weight, ind: {term: 1}}
     requests = 0
     scopes = (acts, []) if src.get("whole_index", True) else (acts,)
-    for t, scope in ((t, sc) for t in order for sc in scopes):
-        phrase = A.as_phrase(t.text)
+    asks = [(t, sc, A.as_phrase(t.text), 1.0) for t in order for sc in scopes]
+    asks += [(IndTerm(ind, topic), [], f'dc.title:("{topic}")', _OWN_TITLE_WEIGHT)
+             for ind in run_inds
+             for topic in (src.get("title_topics_by_indicator") or {}).get(ind) or ()]
+    for t, scope, phrase, worth in asks:
         try:
             total, items = A._objects(A._get(client, "/discover/search/objects",
                                              query=_sub_query(scope, phrase, colls),
@@ -1405,7 +1415,7 @@ def search_in_subordinate(client, src: dict, query: str, economy: Economy, indic
             log(f"[discovery] in_subordinate: query failed ({type(exc).__name__}) "
                 f"for {phrase[:60]!r}")
             continue
-        w = A.phrase_weight(total)
+        w = A.phrase_weight(total) * worth
         for it in items:
             if A._md(it, "dc.identifier.collection") not in colls:
                 continue
@@ -1447,7 +1457,8 @@ def search_in_subordinate(client, src: dict, query: str, economy: Economy, indic
                 PI.attribute(d, PI.Term(term, (ind,)))
         docs.append(d)
     log(f"[discovery] in_subordinate: India Code Rules/Regulations, {len(acts)} found Act(s) "
-        f"({'; '.join(a[:40] for a in acts[:3])}…) + whole index: {len(order)} phrase(s), "
+        f"({'; '.join(a[:40] for a in acts[:3])}…) + whole index: {len(order)} phrase(s) and "
+        f"{len(asks) - len(order) * len(scopes)} title subject(s), "
         f"{requests} "
         f"request(s), {len(found)} Rule/Regulation item(s) matched; returning {len(docs)}: "
         + "; ".join(d.title[:50] for d in docs[:4]))

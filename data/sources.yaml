@@ -599,12 +599,24 @@ sources:
     base_url: https://indiacode.gov.in
     adapter: in_subordinate          # must stay AFTER the in_dspace entry (reads its per-run Acts)
     terms_from: in_dspace
-    max_acts: 8                      # follow the 8 best-scoring Acts the statute lane found
-    max_queries: 20                  # phrases, round-robin across indicators; each is asked twice:
+    max_acts: 25                     # follow the best-scoring Acts the statute lane found (8 until
+                                     # 2026-12-25)
+    max_queries: 40                  # phrases, round-robin across indicators; each is asked twice:
                                      # under the found Acts, and across the whole Rule index
     whole_index: true
-    max_docs: 24                     # 8 until 2026-12-23: Rules the search had found were cut
-    adds_docs: 24
+    max_docs: 40                     # 8 until 2026-12-23, 24 until 2026-12-25
+    adds_docs: 40
+    # Subjects a Rule's or Regulation's OWN title is searched for, one request each.
+    title_topics_by_indicator:
+      P6-I1: [data, outsourcing]
+      P6-I2: [records, maintenance of records, preservation]
+      P6-I3: [electronic]
+      P6-I4: ["sharing of information", confidential, outsourcing]
+      P7-I1: [data, confidential, "sharing of information", privacy]
+      P7-I2: [cyber security, security practices]
+      P7-I3: [records, maintenance of records, preservation]
+      P7-I4: [data security]
+      P7-I5: [interception, monitoring, inspection]
     unit_note: >-
       India Code files each Rule/Regulation under its parent Act (dc.identifier.act_name), in
       collection RULE / REGULATION, with the PDF and DSpace's extracted text as bitstreams; its

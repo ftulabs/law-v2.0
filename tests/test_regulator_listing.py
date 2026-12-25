@@ -557,3 +557,34 @@ def test_what_the_regulator_lists_as_withdrawn_is_not_returned(monkeypatch):
         "", Economy.IN, get_indicators(7), said.append)
     assert [d.source_url for d in docs] == ["https://reg.example.gov/104"]
     assert "1 withdrawn by the regulator" in said[-1]
+
+
+def test_a_rule_is_found_by_its_own_title_whatever_its_parent_act(monkeypatch):
+    from backend.pipeline import adapter_india as A
+
+    def item(n, title):
+        return {"handle": f"h{n}", "uuid": str(n), "metadata": {
+            "dc.title": [{"value": title}], "dc.identifier.collection": [{"value": "RULE"}]}}
+    asked = []
+
+    def get(client, path, query="", **_):
+        asked.append(query)
+        return {"q": query}
+
+    def objects(data):
+        if 'dc.title:("records")' in data["q"]:
+            return 1, [item(1, "The Operators (Keeping of Records) Rules, 2005")]
+        return 1, [item(2, "The Holiday Rules, 1999")]
+    monkeypatch.setattr(A, "_get", get)
+    monkeypatch.setattr(A, "_objects", objects)
+    monkeypatch.setattr(A, "is_central", lambda it: True)
+    monkeypatch.setattr(A, "_run_state",
+                        lambda c: {"score": __import__("collections").Counter({"Some Act": 1.0})})
+    monkeypatch.setattr(R, "_bitstream_pdf", lambda c, it: f"https://x.example/{it['uuid']}.pdf")
+    src = {"name": "sub", "terms_from": "in_dspace", "max_queries": 1, "max_docs": 5,
+           "title_topics_by_indicator": {"P7-I3": ["records"]}}
+    inds = [i for i in get_indicators(7) if i.indicator_id == "P7-I3"]
+    docs = R.search_in_subordinate(object(), src, "", Economy.IN, inds, lambda m: None)
+    assert docs[0].title == "The Operators (Keeping of Records) Rules, 2005"
+    assert docs[0].found_by_indicators == ["P7-I3"]
+    assert sum("dc.title" in q for q in asked) == 1
