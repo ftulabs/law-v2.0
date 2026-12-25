@@ -48,7 +48,8 @@ Economy codes: SG AU MY CN IN MN TH RU ID LA TL.
 Most economies take 5 to 25 minutes the first time and far less after, because downloads are kept
 in `data/cache`. Australia is longer: a large Act comes in up to seven volumes. China's two listing
 sources are read once in full (NPC about 19 minutes); fill them beforehand with
-`python -m backend.pipeline.adapter_cn_listing --warm`. Run one economy at a time.
+`python -m backend.pipeline.adapter_cn_listing --warm`. India's first search took about two hours on
+2026-12-25 and four minutes for one pillar once its texts were stored. Run one economy at a time.
 
 ## Switches, for ablations
 

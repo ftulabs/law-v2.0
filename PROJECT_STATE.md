@@ -267,7 +267,7 @@ Priority order. `[ ]` not started · `[~]` in progress · `[x]` done (move to §
   | RU | not run | 10 of 28 | | 4 | | 6 |
   | the first four | 73 of 221 | 80 | 45 | 35 | 73 | 75 |
 
-  Ten more laws are found and seven more items are hit; the rest of the gain stops after
+  Ten more items have their law and seven more are hit; the rest of the gain stops after
   splitting, at selection and grading. Thailand lost one absence item. Rows with evidence: ID 286 to
   361, TH 237 to 293, SG 161 to 175, IN 440 to 402; their precision was not checked. Runs:
   `outputs/rt_1224` (SG `rt_1222`) and `outputs/rt_1225`.
