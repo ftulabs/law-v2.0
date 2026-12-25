@@ -73,8 +73,9 @@ def _search_gaps(search) -> dict[str, str]:
         the regulators' extra listings answered beside it;
       * a fifth of the laws whose text the search itself asks for did not arrive. Those laws are
         dropped before the fetch stage, so they are in no other count."""
-    gaps = {h: "its list of laws was not received in full" for h in search.lists_lost}
-    for h in search.main - set(gaps):
+    replaced = _replaced(search)
+    gaps = {h: "its list of laws was not received in full" for h in search.lists_lost - replaced}
+    for h in search.main - set(gaps) - replaced:
         asked, lost = search.pages.get(h, (0, 0))
         if _half_lost(asked, lost):
             gaps[h] = f"{lost} of {asked} searches were not answered"
@@ -82,9 +83,18 @@ def _search_gaps(search) -> dict[str, str]:
     for url, lost in search.laws.items():
         laws.setdefault((urlsplit(url).hostname or "").lower(), []).append(lost)
     for h, ls in laws.items():
+        if h in replaced:
+            continue
         if sum(ls) and sum(ls) >= MAX_MISSING_SHARE * len(ls):
             gaps.setdefault(h, f"{sum(ls)} of the {len(ls)} laws it was asked for were not received")
     return gaps
+
+
+def _replaced(search) -> set[str]:
+    """Portals that did not answer while another official host supplied the same laws (Russia:
+    www.kremlin.ru for pravo.gov.ru). Such a run is judged by the host it read, and that host's
+    own losses still count."""
+    return {h for h, by in search.stood_in.items() if not _half_lost(*search.pages.get(by, (0, 0)))}
 
 
 def _half_lost(asked: int, lost: int) -> bool:
@@ -124,7 +134,10 @@ def assess(listed: int, read: int, provisions: int, missed=(), listing: dict | N
                                  - r.documents_unreachable)
     at = f" ({', '.join(r.hosts[:3])})" if r.hosts else ""
     lost = r.documents_refused + r.documents_unreachable + r.documents_unreadable
-    list_lost = _half_lost(r.listing_requests, r.listing_unanswered)
+    gone = _replaced(search) if search else set()
+    unheard = [listing.get(h, (0, 0)) for h in gone]
+    list_lost = _half_lost(r.listing_requests - sum(a for a, _ in unheard),
+                           r.listing_unanswered - sum(m for _, m in unheard))
     # A page or two lost among many answered ones is not why a run found nothing.
     silent = (r.search_gaps or list_lost or (r.hosts and (
         listed or r.listing_unanswered == r.listing_requests)))

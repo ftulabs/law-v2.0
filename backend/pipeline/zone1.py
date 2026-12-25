@@ -18,8 +18,7 @@ from ..config import settings
 from ..providers import get_ocr_provider
 from ..rdtii import get_indicators
 from ..schemas import DiscoveredDoc, Economy, Provision
-from . import discovery, extraction, retrieval
-from .ocr import get_document_text
+from . import discovery, retrieval, volumes
 
 
 @dataclass
@@ -78,16 +77,13 @@ def find_provisions(
                         continue
                     log(f"[zone1] MY English PDF not found ({en_url}), falling back to original")
 
-            fr = fetch_to_cache(fetch_url, log=log)
-            if fr:
-                d.local_path, d.fmt = fr.local_path, fr.fmt
+            volumes.fetch_body(d, log=log)
 
     # ③ extract provisions (verbatim, section-keyed)
     ocr = get_ocr_provider(ocr_provider) if ocr_provider else get_ocr_provider()
     provisions: list[Provision] = []
     for d in docs:
-        raw, metrics = get_document_text(d, ocr_provider=ocr)
-        provs = extraction.extract_provisions(d, raw, metrics)
+        _raw, _metrics, provs = volumes.read_document(d, ocr_provider=ocr)
         provisions.extend(provs)
         log(f"[zone1] {d.title[:48]} → {len(provs)} provisions")
 

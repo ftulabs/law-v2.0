@@ -429,7 +429,8 @@ class Settings(BaseSettings):
     # ── regulator-listing lanes (backend/pipeline/adapter_regulator_listing.py) ──
     # One switch for the whole family: `regulator_listing` (a regulator's own publication
     # listing, screened by full text) and `in_subordinate` (Rules/Regulations India Code files
-    # under an Act the statute lane found). OFF = those sources are skipped and return nothing,
+    # under an Act the statute lane found) and `au_instruments` (regulations and rules on
+    # Australia's register). OFF = those sources are skipped and return nothing,
     # so the run is the statute-only run -- the ablation the discovery measurement reports.
     discovery_regulator_lanes: bool = True
     # ── search DEPTH on a per-indicator source (each its own ablation switch) ──

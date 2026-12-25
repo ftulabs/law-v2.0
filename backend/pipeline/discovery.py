@@ -1069,7 +1069,9 @@ def _au_title_id(url: str) -> str | None:
     if not m:
         return None
     tid = m.group(1).upper()
-    return None if re.match(r"^[CF]\d{4}B", tid) else tid   # B = Bill id
+    # C…B is a Bill. F…B is an instrument made before 2005 and entered later (the Corporations
+    # Regulations 2001 are F2001B00274).
+    return None if re.match(r"^C\d{4}B", tid) else tid
 
 
 _au_inforce_cache: dict[str, bool] = {}
@@ -1762,7 +1764,8 @@ def discover_live(economy: Economy, pillar: int | None = None,
     _reg_off = (not settings.discovery_regulator_lanes)
     adds = {f"{n}:{s.get('name') or s.get('adapter')}": int(s.get("adds_docs") or 0)
             for n, s in enumerate(sources) if int(s.get("adds_docs") or 0) > 0
-            and not (_reg_off and s.get("adapter") in ("regulator_listing", "in_subordinate"))}
+            and not (_reg_off and s.get("adapter") in ("regulator_listing", "in_subordinate",
+                                                   "au_instruments"))}
     if not explicit_budget:
         max_docs += sum(adds.values())
 
@@ -1855,8 +1858,10 @@ def discover_live(economy: Economy, pillar: int | None = None,
             # adapter_india's and adapter_mongolia's lazy imports already are.
             from . import (adapter_china, adapter_cn_gazette, adapter_cn_listing,  # noqa: F401
                             adapter_indonesia, adapter_laos,
-                            adapter_russia, adapter_singapore, adapter_thailand,
+                            adapter_russia, adapter_russia_kremlin,
+                            adapter_singapore, adapter_thailand,
                             adapter_timor, adapter_wp_regulator)
+            from . import adapter_au_instruments  # noqa: F401
             # regulator_listing + in_subordinate (regulators' own publication listings).
             from . import adapter_regulator_listing  # noqa: F401
             for src in api_sources:
@@ -1974,6 +1979,8 @@ def discover_live(economy: Economy, pillar: int | None = None,
                 # gazette lane was admitted ONE row; at 40 (cut 120) it was admitted 36, which
                 # then outscored the statutes — so the run's result swung with the budget
                 # (9 -> 4 -> 12 gold at 22/40/80). Each lane now gets its own `max_docs * 3`.
+                # The same holds wherever lanes own their places: Singapore's 524 Acts filled the
+                # shared cut and the regulators after them were admitted one row each.
                 lane_urls: set[str] = set()
                 for rank in range(max((len(b) for b in buckets), default=0)):
                     for bucket in buckets:
@@ -1982,7 +1989,8 @@ def discover_live(economy: Economy, pillar: int | None = None,
                         _admit(bucket[rank])
                         lane_urls.add(bucket[rank].source_url)
                     spent = (_budget_used((by_url[u] for u in lane_urls), section_unit)
-                             if per_ind else _budget_used(by_url.values(), section_unit))
+                             if per_ind or lane_quotas
+                             else _budget_used(by_url.values(), section_unit))
                     if spent >= max_docs * 3:
                         break
                 if per_ind:

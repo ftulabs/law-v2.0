@@ -13,7 +13,8 @@ from backend.schemas import LIVE_TEST_POOL
 from backend.pipeline import (adapter_china, adapter_indonesia, adapter_laos,  # noqa: F401
                               adapter_russia, adapter_singapore, adapter_thailand,
                               adapter_timor, adapter_wp_regulator,
-                              adapter_regulator_listing)
+                              adapter_regulator_listing, adapter_cn_gazette,
+                              adapter_russia_kremlin, adapter_au_instruments)
 
 
 def _named_adapters():

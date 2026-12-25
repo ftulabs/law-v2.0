@@ -208,6 +208,8 @@ class Ledger:
     laws: dict[str, bool] = field(default_factory=dict)
     #: Hosts of the economy's own statute portals, as opposed to a regulator's extra listing.
     main: set[str] = field(default_factory=set)
+    #: A statute portal that did not answer -> the official host that supplied its laws instead.
+    stood_in: dict[str, str] = field(default_factory=dict)
     in_main_lane: bool = False                                 # set by discovery per source
     heard: set[str] = field(default_factory=set)               # see `still_missing`
 

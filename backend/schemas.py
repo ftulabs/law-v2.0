@@ -215,6 +215,10 @@ class DiscoveredDoc(BaseModel):
     # a citation can only name a position) or "empty". None = not extracted yet.
     split_state: Optional[str] = None
     local_path: Optional[str] = None            # cached file
+    # Every file of a law its portal prints in volumes, in order ("" for one that did not arrive);
+    # empty for a law held in one file. `local_path` is then the first of them that arrived
+    # (`backend/pipeline/volumes.py`).
+    volumes: list[str] = Field(default_factory=list)
     raw_text: Optional[str] = None              # filled by extraction
 
     @model_validator(mode="after")

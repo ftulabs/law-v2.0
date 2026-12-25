@@ -19,8 +19,7 @@ from ..rdtii import get_indicators
 from ..schemas import (FINDING_MEASURE, FINDING_NOT_ASSESSED, PLACEHOLDER_LAW_NAMES, Economy,
                        OCRMetrics, OCRReport, RunMeta, RunReach, RunResult)
 from ..storage import db
-from . import absence, discovery, extraction, mapping, portal, scoring, translate, websearch
-from .ocr import get_document_text
+from . import absence, discovery, extraction, mapping, portal, scoring, translate, volumes, websearch
 
 
 def _now() -> str:
@@ -611,8 +610,7 @@ def run_pipeline(
 
     def _extract_one(d):
         try:
-            raw, ocr_metrics = get_document_text(d, ocr_provider=ocr)
-            provs = extraction.extract_provisions(d, raw, ocr_metrics)
+            raw, ocr_metrics, provs = volumes.read_document(d, ocr_provider=ocr)
         except Exception as exc:          # noqa: BLE001 — one document must not end the run
             # Measured 2026-09-25: one page of a Lao gazette PDF timed out at the VLM OCR
             # endpoint, the exception left this worker, and the whole run exited with a
@@ -694,8 +692,7 @@ def run_pipeline(
     fetched = 0
     if not use_samples and not pdf_path and reuse_documents is None:
         from urllib.parse import urlsplit
-        from .fetch import UNAVAILABLE, fetch_to_cache, why_missing
-        from .discovery import _resolve_pdf_url
+        from .fetch import UNAVAILABLE, why_missing
         kept, by_content = [], {}   # sha256 -> doc already kept
         for d in docs:
             if d.local_path:
@@ -703,22 +700,21 @@ def run_pipeline(
                 _start_early(d)
                 log(f"[doc] {d.title[:80]} | {d.source_url}")
                 continue
-            fetch_url, _ = _resolve_pdf_url(d.economy, d.source_url)   # landing -> PDF body
-            fr = fetch_to_cache(fetch_url, log=log)
-            if not fr:
-                kind, _why = why_missing(fetch_url) or (UNAVAILABLE, "")
-                missed.append((kind, urlsplit(fetch_url).hostname or ""))
+            body = volumes.fetch_body(d, log=log)     # landing page -> every file of the law
+            for url in body.missing:                  # a volume that did not arrive is lost law too
+                kind, _why = why_missing(url) or (UNAVAILABLE, "")
+                missed.append((kind, urlsplit(url).hostname or ""))
+            if not body.parts:
                 continue
             # Content-level dedup: title normalisation can miss a law surfaced under two
             # very different search titles; here the fetched bytes are identical, so the
             # SHA-256 is the ground truth. Drop the duplicate so the same Act isn't
             # extracted and graded N times (the cause of the 1000+ provision blow-ups).
-            prior = by_content.get(fr.sha256)
+            prior = by_content.get(body.sha256)
             if prior is not None:
                 log(f"[fetch] skip duplicate body (same SHA as '{prior.title[:70]}'): {d.title[:70]}")
                 continue
-            by_content[fr.sha256] = d
-            d.local_path, d.fmt = fr.local_path, fr.fmt
+            by_content[body.sha256] = d
             fetched += 1
             kept.append(d)
             _start_early(d)

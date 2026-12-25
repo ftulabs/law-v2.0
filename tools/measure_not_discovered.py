@@ -121,21 +121,16 @@ _TEXT: dict[str, tuple[DiscoveredDoc, list]] = {}
 def split(d: DiscoveredDoc) -> tuple[DiscoveredDoc, list]:
     """The document's provisions, through the pipeline's own fetch, OCR and splitter."""
     if d.doc_id not in _TEXT:
-        from backend.pipeline.extraction import extract_provisions
-        from backend.pipeline.fetch import fetch_to_cache
-        from backend.pipeline.ocr import get_document_text
+        from backend.pipeline import volumes
         from backend.providers import get_ocr_provider
         provs: list = []
         if d.document_family is None:            # stored by a configuration without the field
             d = DiscoveredDoc(**d.model_dump())
-        got = fetch_to_cache(d.source_url, log=lambda m: None)
-        if got is None:
+        if not volumes.fetch_body(d, log=lambda m: None).parts:
             d.split_state = "not received"
         else:
-            d.local_path, d.fmt = got.local_path, got.fmt
-            text, metrics = get_document_text(
+            _, _, provs = volumes.read_document(
                 d, ocr_provider=get_ocr_provider(economy=d.economy.value))
-            provs = extract_provisions(d, text, metrics)
         _TEXT[d.doc_id] = (d, provs)
     return _TEXT[d.doc_id]
 
