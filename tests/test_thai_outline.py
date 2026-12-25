@@ -20,3 +20,26 @@ def test_an_english_line_in_an_unnumbered_thai_text_does_not_cut_it():
     labels, kept, state = _split(text)
     assert state == "passages" and len(kept) > 0.98 * len(text.strip())
     assert not any(label.startswith(("Section", "Part", "Rule")) for label in labels)
+
+
+NOTICE = (f"ด้วยเหตุดังต่อไปนี้ {RULE * 4}\n1. เหตุผลในการออกประกาศ\n{RULE}\n2. ขอบเขตการบังคับใช้\n{RULE}\n"
+          f"3. เนื้อหา\n3.1 คำจำกัดความ\n{RULE}\n3.2 หลักเกณฑ์\n{RULE}\n3.2.1 การเก็บบันทึก\n{RULE}\n"
+          f"1 เรือกลไฟ\n2 เรือลากจูง\n3 เรือนำร่อง\n4 เรือขุด\n90 วันนับแต่วันที่ได้รับแจ้ง\n3.2.2 การรายงาน\n{RULE}\n"
+          f"๔. วันเริ่มต้นบังคับใช้\n{RULE}\n")
+
+
+def test_a_dotted_outline_is_cut_at_its_numbers():
+    labels, kept, _ = _split(NOTICE)
+    assert labels == ["Opening text", "ข้อ 1", "ข้อ 2", "ข้อ 3", "ข้อ 3.1", "ข้อ 3.2", "ข้อ 3.2.1", "ข้อ 3.2.2", "ข้อ ๔"]
+    assert "4 เรือขุด" in kept and "90 วัน" in kept               # the list stays in 3.2.1
+
+
+def test_an_attachment_that_counts_from_1_again_is_labelled_as_one():
+    annex = f"1. กรอบ\n{RULE}\n1.1 หลัก\n{RULE}\n1.2 รอง\n{RULE}\n2. ขั้นตอน\n{RULE}\n"
+    labels, _, _ = _split(NOTICE + annex)
+    assert labels[-4:] == ["ภาคผนวก, ข้อ 1", "ภาคผนวก, ข้อ 1.1", "ภาคผนวก, ข้อ 1.2", "ภาคผนวก, ข้อ 2"]
+
+
+def test_a_list_of_names_is_left_whole():
+    text = "ให้แต่งตั้งบุคคลดังต่อไปนี้\n" + "".join(f"{n}. นายสมชาย ใจดี\n" for n in range(1, 20))
+    assert _split(text)[0] == ["(document)"]

@@ -14,7 +14,7 @@ import re
 
 from ..rdtii import document_family
 from ..schemas import DiscoveredDoc, Economy, OCRMetrics, Provision
-from . import clause_outline, page_frame, paragraph_outline
+from . import clause_outline, page_frame, paragraph_outline, thai_outline
 
 HEADING_MARK = "\x1e"   # font-detected heading sentinel emitted by ocr._pdf_text_layer
 PAGE_MARK = "\x0c"      # page sentinel emitted by ocr._join_pages, as "\x0c<page>\x0c"
@@ -402,11 +402,6 @@ _TO_THAI_DIGITS = str.maketrans("0123456789ด", "๐๑๒๓๔๕๖๗๘๙
 # Without scoping, the last body clause swallowed the whole annex: the Cybersecurity
 # Committee's threat-levels notification became ข้อ ๑–๔ plus a "ข้อ ๕" of 20,000 characters.
 _ANNEX_HEAD_TH = re.compile(r"(ภาคผนวก|เอกสารแนบท้าย|บัญชีท้าย|แนบท้าย)")
-
-
-def _is_thai(text: str) -> bool:
-    letters = re.findall(r"[^\W\d_]", text)
-    return bool(letters) and sum("ก" <= c <= "๛" for c in letters) > 0.2 * len(letters)
 
 
 def _clauses_th(text: str) -> list[tuple]:
@@ -1567,11 +1562,11 @@ def _boundaries(text: str, economy=None, family: str | None = None) -> list[tupl
                 items = _in_sequence(_INLINE_ITEM_TH.finditer(text), lambda m: m.group(1))
                 if len(items) >= 3:
                     out = [(m.start(), m.start(), f"ข้อ {m.group(1)}", False) for m in items]
-            if len(out) < 3 and _is_thai(text):
-                # Not numbered in a way we know: it stays whole or in passages. The
+            if len(out) < 3 and thai_outline.is_thai(text):
+                # Numbered as an outline, or not numbered: then it stays whole or in passages. The
                 # English patterns below are not for Thai text — they found "Section 9" in a
                 # bibliography and kept 0.1% of a 545,000-character guideline.
-                return []
+                return [(pos, pos, label, False) for pos, label in thai_outline.split(text) or ()]
         if economy == Economy.RU and len(out) < 3:
             pts = _points_ru(text)
             if len(pts) >= 3:
