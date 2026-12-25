@@ -70,3 +70,74 @@ def test_an_annex_is_split_into_its_own_entries_not_left_in_the_last_article():
     assert "Lampiran I, A.2" in ps and "paling singkat 3" in ps["Lampiran I, A.2"]
     assert "LAMPIRAN" not in ps["Pasal 8"]
     assert "Lampiran I, A.1" in ps          # the mixed-case "1. Ruang Lingkup" stays inside A.2
+
+
+# ── 2026-12-25: headings a poor text layer fuses or misreads (196 articles in 13 instruments) ──
+
+def test_fused_and_misread_headings_are_read_where_the_number_is_missing():
+    text = (_body(1) + "Pasa12\n" + FILL * 2 + "Pasa1 3\n" + FILL * 2 + "Pasal 4\n" + FILL * 2
+            + "Pasal5\n" + FILL * 2
+            + "".join(f"Pasal {i}\n{FILL * 2}" for i in range(6, 10))
+            + "Pasal lO\n" + FILL * 2 + "Pasal 1 1\n" + FILL * 2)
+    assert [p.article_section for p in _split(text)] == [f"Pasal {i}" for i in range(1, 12)]
+
+
+def test_a_digit_read_as_a_letter_fills_its_own_gap_only():
+    text = (_body(71) + "PasalT2\n" + FILL * 2 + "Pasal 73\n" + FILL * 2
+            + "Ketentuan ini berlaku pula bagi\nPasal2T\n" + FILL + "Pasal 74\n" + FILL * 2)
+    assert [p.article_section for p in _split(text)] == [f"Pasal {i}" for i in range(1, 75)]
+
+
+def test_a_number_on_the_line_beside_its_heading():
+    text = ("Pasal\n1\nDalam Peraturan Pemerintah ini yang dimaksud dengan sistem elektronik.\n" + FILL
+            + "Pasal 2\n" + FILL * 2 + "Pasal 3\n" + FILL * 2 + "4\nPasal\n(1)\n" + FILL * 2)
+    assert [p.article_section for p in _split(text)] == [f"Pasal {i}" for i in range(1, 5)]
+
+
+def test_an_amending_instruments_roman_article_is_not_article_1():
+    text = ("Pasal I\nBeberapa ketentuan dalam Peraturan Menteri diubah sebagai berikut:\n"
+            "Pasal 5\n" + FILL * 2 + "Pasal 9A\n" + FILL * 2 + "Pasal 12\n" + FILL * 2)
+    assert "Pasal 1" not in [p.article_section for p in _split(text)]
+
+
+def test_a_cited_article_alone_on_its_line_is_not_a_heading():
+    text = (_body(96) + "Pasal 97\nPelindungan dilakukan terhadap Sistem Elektronik yang dikelolanya "
+            "sebagaimana dimaksud dalam\nPasal 64\n.\n" + FILL + "Pasal 98\n" + FILL * 2)
+    ps = _split(text)
+    assert [p.article_section for p in ps] == [f"Pasal {i}" for i in range(1, 99)]
+    assert "Pasal 64" in ps[96].verbatim_snippet and FILL.strip() in ps[96].verbatim_snippet
+
+
+def test_a_catchword_followed_by_dots_still_opens_its_article():
+    # PP 71/2019 art. 75: the real heading is misread, the page's catchword is what is left
+    text = _body(16) + "Pasal 17\n. .\n" + FILL * 2 + "Pasal 18\n" + FILL * 2
+    assert [p.article_section for p in _split(text)][-2:] == ["Pasal 17", "Pasal 18"]
+
+
+ANNEX_TEXT = "Penyelenggara wajib menyimpan catatan setiap kapal yang masuk dan keluar pelabuhan. " * 14
+
+
+def _with_annex(annex: str):
+    body = "".join(f"Pasal {n}\n(1) {ANNEX_TEXT[:300]}\n" for n in range(1, 6))
+    doc = DiscoveredDoc(doc_id="d", title="Peraturan Pelabuhan", economy=Economy.ID, portal="Example",
+                        source_url="https://e.example/d", fmt=DocFormat.PDF_TEXT, law_name="Peraturan Pelabuhan")
+    return [p.article_section for p in extract_provisions(doc, body + annex, OCRMetrics())]
+
+
+def test_a_long_annex_is_cut_at_its_chapters():
+    annex = ("LAMPIRAN I\nPERATURAN MENTERI PELABUHAN\nNOMOR 5 TAHUN 2021\n"
+             + "".join(f"BAB {n}\nJUDUL\n{ANNEX_TEXT * 2}\n" for n in ("I", "II", "III")))
+    assert _with_annex(annex)[5:] == ["Lampiran I", "Lampiran I, BAB I", "Lampiran I, BAB II",
+                                      "Lampiran I, BAB III"]
+
+
+def test_an_annex_heading_fused_with_its_title_block_closes_the_last_article():
+    annex = ("LAMPIRANI PERATURANMENTERIPELABUHAN\nNOMOR 5 TAHUN 2021\n" + "Standar ini berlaku.\n"
+             + "Pasal 1\nPara pihak sepakat menyimpan catatan kapal selama lima tahun.\n")
+    assert _with_annex(annex)[5:] == ["Lampiran I"]
+
+
+def test_the_skeleton_of_a_report_form_does_not_cut_its_annex():
+    annex = ("LAMPIRAN\nPERATURAN MENTERI PELABUHAN\nNOMOR 5 TAHUN 2021\n" + ANNEX_TEXT * 4
+             + "\nBAB I PENDAHULUAN\nBAB II LAPORAN\nBAB III PENUTUP\n")
+    assert _with_annex(annex)[5:] == ["Lampiran"]

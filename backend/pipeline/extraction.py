@@ -14,7 +14,7 @@ import re
 
 from ..rdtii import document_family
 from ..schemas import DiscoveredDoc, Economy, OCRMetrics, Provision
-from . import clause_outline, page_frame, paragraph_outline
+from . import annex_outline, clause_outline, page_frame, paragraph_outline, thai_outline
 
 HEADING_MARK = "\x1e"   # font-detected heading sentinel emitted by ocr._pdf_text_layer
 PAGE_MARK = "\x0c"      # page sentinel emitted by ocr._join_pages, as "\x0c<page>\x0c"
@@ -208,6 +208,67 @@ _ARTICLE_RE_ID = re.compile(
 _NOT_A_HEADING_ID = re.compile(r"[ \t]*[a-z,;]")
 
 
+# The same heading as a poor text layer writes it, alone on its line: "Pasal22", "Pasa1 3", "PasalT2"
+# (72), "Pasal lO" (10), "Pasa1 2 1 1" (211), or the number on the line below ("Pasal ⏎ 1") or above
+# ("6l ⏎ Pasal"). Thirteen of the 82 instruments of the 2026-12-24 run lost 196 articles to these. A
+# reading this free is only ever accepted where it fills a gap in the numbering — `_headings_id`.
+_DIGITLIKE_ID = r"[0-9OolIiL|TS](?:[ \t]?[0-9OolIiL|TS]){0,3}"
+_LOOSE_RE_ID = re.compile(
+    rf"(?m)^[ \t]*(?:(?P<above>{_DIGITLIKE_ID})[ \t]*\n[ \t]*Pasa[l1Iit|J](?=[ \t]*$)|"
+    rf"(?P<stain>[.,'`][ \t]*)?Pasa[l1Iit|J7][ \t]*(?P<below>\n[ \t]*)?(?P<num>{_DIGITLIKE_ID})(?P<suf>[A-H]?)"
+    rf"(?P<dots>[ \t]*[.…'][ \t.…]*)?$)")
+_READ_DIGITS_ID = str.maketrans("OolIiL|TS", "001111175")
+# "… sebagaimana dimaksud dalam ⏎ Pasal 64 ⏎ ." — the text layer gives the cited article a line of its
+# own. The line ABOVE tells: a heading never follows a preposition or a conjunction.
+_CITED_ABOVE_ID = re.compile(
+    r"(?i)(?:\b(?:dalam|dimaksud|pada|dan|atau|dengan|dari|oleh|ke|menurut|berdasarkan|ketentuan|"
+    r"melanggar|jo\.?|juncto)|,)[ \t]*$")
+
+
+def _headings_id(text: str) -> list[tuple]:
+    """Article headings in document order: every well-printed one that is not a cross-reference,
+    and a misread one where the number it can be read as is missing between its neighbours."""
+    def cited(pos: int) -> bool:
+        above = PAGE_MARK_RE.sub("", text[max(0, pos - 300):pos]).rstrip()
+        return bool(_CITED_ABOVE_ID.search(above[-60:]))
+
+    def number(label: str) -> int:
+        return int(re.search(r"\d+", label).group())
+
+    at: dict[int, list] = {}
+    for m in _ARTICLE_RE_ID.finditer(text):
+        if not _NOT_A_HEADING_ID.match(text, m.end()) and not cited(m.start()):
+            at[m.start()] = [(m.start(), m.end(), _id_label(m.group(1).strip()), False), None]
+    strict = sorted((pos, number(b[0][2])) for pos, b in at.items())
+    for m in _LOOSE_RE_ID.finditer(text):
+        if cited(m.start()):
+            continue
+        n = int(re.sub(r"[ \t]", "", m.group("above") or m.group("num")).translate(_READ_DIGITS_ID))
+        # one full stop ends a sentence; dots in a row are the page's catchword
+        only_next = bool(m.group("above") or m.group("below") or m.group("stain")
+                         or (m.group("dots") or "").strip() == ".")
+        end = m.end() if m.group("above") or not m.group("dots") else m.start("dots")
+        at.setdefault(m.start(), [None, None])[1] = (
+            (m.start(), end, f"Pasal {n}{m.group('suf') or ''}", False), n, only_next)
+    out, prev = [], 0
+    for pos in sorted(at):
+        sure, loose = at[pos]
+        above = next((n for p, n in strict if p > pos and n > prev), None)
+        if loose:
+            b, n, only_next = loose
+            fits = prev < n < (above or prev + 6) and (n == prev + 1 or not only_next)
+            if n == 1 and re.search(r"\bdiubah\b", text[b[1]:b[1] + 400]):
+                fits = False                       # "Pasal I" of an amending instrument, not article 1
+            if fits and not (sure and prev <= number(sure[2]) < (above or prev + 6)):
+                out.append(b)
+                prev = n
+                continue
+        if sure:
+            out.append(sure)
+            prev = number(sure[2])
+    return out
+
+
 def _id_label(raw: str) -> str:
     """'Pasal 7O' → 'Pasal 70', 'Pasal 2l' → 'Pasal 21'. No real suffix is O or l."""
     raw = re.sub(r"(?<=\d)[ \t]+(?=\d)", "", raw)
@@ -222,13 +283,55 @@ def _id_label(raw: str) -> str:
 # on its own line with the instrument's title block right under it — which is what separates
 # it from a form inside an annex headed "LAMPIRAN KASUS POSISI PERKARA".
 _ANNEX_HEAD_ID = re.compile(
-    r"(?m)^[ \t]*(LAMPIRAN(?:[ \t]+[IVX]{1,5})?)[ \t]*\n(?:[^\n]*\n){0,2}?[ \t]*"
-    r"(?:PERATURAN|KEPUTUSAN|SALINAN)\b")
-# Inside it: sector letters ("A. SEKTOR POS, TELEKOMUNIKASI …") and upper-case numbered entries
-# ("12. STANDAR KEGIATAN USAHA …"). The entry's own sub-items are mixed case ("1. Ruang
-# Lingkup"), so upper case is what keeps them inside their entry.
+    r"(?m)^[ \t]*LAMPIR[ ]?AN[ \t]*([IVX]{1,5})?(?:"
+    r"[ \t]*\n(?:[^\n]*\n){0,2}?[ \t]*(?:PERATURAN|KEPUTUSAN|SALINAN)\b"
+    r"|[ \t]+PERATURAN[^\n]*\n(?:[^\n]*\n){0,2}?[ \t]*NOMOR\b"       # on one line, words fused
+    r"|[ \t]*\n[^\n]*REPUBLIK INDONESIA[ \t]*\n[ \t]*NOMOR\b)")       # the ministry's name cut short
 _ANNEX_PART_ID = re.compile(
     r"(?m)^[ \t]*(?:(?P<sec>[A-Z])|(?P<num>\d{1,3}))\.[ \t]+[A-Z][A-Z0-9 ,/()&.\-]{7,}$")
+
+
+# A long annex is a manual with chapters: "BAB II", or "II. ANALISIS …", or "B. TUJUAN". The text layer
+# may fuse "BABI" and may put the title on the next line.
+_ANNEX_LEVELS_ID = (
+    ("BAB ", re.compile(r"(?m)^[ \t\"']*BAB[ \t]*([IVXL]+)\b[^\n]*$")),
+    ("", re.compile(r"(?m)^[ \t]*([IVXL]+)\.[ \t]+[A-Z][^\n]*$")),
+    ("", re.compile(r"(?m)^[ \t]*([A-Z])\.[ \t]*(?:\n[ \t]*)?[A-Z][^\n]*$")),
+)
+#: An annex shorter than this is read whole.
+_ANNEX_LONG_ID = 5000
+
+
+def _roman(s: str) -> int:
+    v = [{"I": 1, "V": 5, "X": 10, "L": 50}[c] for c in s]
+    return sum(-a if a < b else a for a, b in zip(v, v[1:] + [0]))
+
+
+def _annex_chapters_id(text: str, start: int, end: int, name: str, levels=_ANNEX_LEVELS_ID) -> list[tuple]:
+    """[(position, "Lampiran, BAB II")] of a long annex's chapters, by the first level that counts
+    from its beginning; a chapter still too long for one unit is cut at the level below."""
+    if end - start < _ANNEX_LONG_ID:
+        return []
+    for k, (word, rx) in enumerate(levels):
+        run: list[tuple[int, str, int]] = []
+        for m in rx.finditer(text, start, end):
+            n = ord(m.group(1)) - 64 if rx is _ANNEX_LEVELS_ID[2][1] else _roman(m.group(1))
+            if n - (run[-1][2] if run else 0) == 1 or (run and word and n - run[-1][2] == 2):
+                run.append((m.start(), m.group(1), n))
+        # a contents list, or the skeleton of a report form, has its headings line under line,
+        # and one that starts near the end belongs to a form at the back.
+        if (len(run) < 2 or (end - run[0][0]) / len(run) < 800
+                or run[0][0] - start > (end - start) / 3):
+            continue
+        out: list[tuple] = []
+        for i, (pos, n, _) in enumerate(run):
+            stop = run[i + 1][0] if i + 1 < len(run) else end
+            label = f"{name}{'.' if ', ' in name else ', '}{word}{n}"
+            out.append((pos, pos, label, False))
+            if stop - pos > MAX_SNIPPET:
+                out += _annex_chapters_id(text, pos + 1, stop, label, levels[k + 1:])
+        return out
+    return []
 
 
 def _annexes_id(text: str, out: list[tuple]) -> list[tuple]:
@@ -239,15 +342,19 @@ def _annexes_id(text: str, out: list[tuple]) -> list[tuple]:
     keep = [b for b in out if b[0] < heads[0].start()]
     for i, h in enumerate(heads):
         end = heads[i + 1].start() if i + 1 < len(heads) else len(text)
-        name = f"Lampiran {h.group(1)[len('LAMPIRAN'):].strip()}".rstrip()
+        name = f"Lampiran {h.group(1) or ''}".rstrip()
         keep.append((h.start(), h.start(), name, False))
-        sec = ""
+        sec, entries = "", []
         for m in _ANNEX_PART_ID.finditer(text, h.end(), end):
             if m.group("sec"):
                 sec = m.group("sec")
                 continue
             n = m.group("num")
-            keep.append((m.start(), m.start(), f"{name}, {sec + '.' if sec else 'angka '}{n}", False))
+            entries.append((m.start(), m.start(), f"{name}, {sec + '.' if sec else 'angka '}{n}", False))
+        chapters = _annex_chapters_id(text, h.end(), end, name) if len(entries) < 3 else []
+        names = {c[2] for c in chapters}
+        keep += sorted([*chapters, *(e for e in entries if not chapters
+                                     or e[2].rpartition(".")[0] in names)])
     return keep
 
 
@@ -341,6 +448,42 @@ _TO_THAI_DIGITS = str.maketrans("0123456789ด", "๐๑๒๓๔๕๖๗๘๙
 # Without scoping, the last body clause swallowed the whole annex: the Cybersecurity
 # Committee's threat-levels notification became ข้อ ๑–๔ plus a "ข้อ ๕" of 20,000 characters.
 _ANNEX_HEAD_TH = re.compile(r"(ภาคผนวก|เอกสารแนบท้าย|บัญชีท้าย|แนบท้าย)")
+
+
+# "ประกาศ ณ วันที่ …" and a signature close a notification. What follows is its attachment, which opens
+# on a page of its own under "ภาคผนวก ก", "เอกสารแนบ ๒ ท้ายประกาศ …" or its own title.
+_CLOSING_TH = re.compile(r"(?m)^[ \t]*ประกาศ[ \t]*ณ[ \t]*วันที่[^\n]*\n")
+_ATTACHED_TH = re.compile(r"(?m)^[ \t]*((?:ภาคผนวก|เอกสารแนบ)(?:[ \t]+(?:[ก-ฮ]|[๐-๙\d]{1,2})(?=[ \t.\n]))?)"
+                          r"[ \t.]*(?:(?:แนบ)?ท้าย[^\n]*)?$")
+_ATTACHED_MIN_TH = 1000
+
+
+def _attachments_th(text: str, clauses: list[tuple]) -> list[tuple]:
+    """The clauses, plus the attachment that used to run on inside the last of them: one boundary per
+    attachment heading, and the attachment's own outline where it has one."""
+    out = list(clauses)
+    for i, c in enumerate(clauses):
+        end = clauses[i + 1][0] if i + 1 < len(clauses) else len(text)
+        closing = _CLOSING_TH.search(text, c[0], end)
+        if not closing:
+            continue
+        gap = re.compile(r"\n[ \t]*\n|\x0c").search(text, closing.end(), min(end, closing.end() + 400))
+        if not gap or end - gap.end() < _ATTACHED_MIN_TH:
+            continue
+        start = gap.start()
+        heads = [(m.start(), m.group(1).strip()) for m in _ATTACHED_TH.finditer(text, start, end)]
+        heads = [h for k, h in enumerate(heads) if h[1] not in {n for _, n in heads[:k]}]
+        if not heads or heads[0][0] - start > 100:
+            taken = any(n == "ภาคผนวก" for _, n in heads)
+            heads.insert(0, (start, "เอกสารแนบท้าย" if taken else "ภาคผนวก"))
+        for k, (pos, name) in enumerate(heads):
+            stop = heads[k + 1][0] if k + 1 < len(heads) else end
+            out.append((pos, pos, name, False))
+            own = thai_outline.split(text[pos:stop]) or []
+            if any("." in label for _, label in own):
+                out += [(pos + p, pos + p, f"{name}, {label.rpartition(', ')[2]}", False)
+                        for p, label in own if p]
+    return sorted(out, key=lambda b: b[0])
 
 
 def _clauses_th(text: str) -> list[tuple]:
@@ -693,6 +836,44 @@ _NUMBERED_RE = re.compile(
     r"|\d+[A-Za-z]{0,2}\.\s+(?=[A-Z])"                           # "26. Foo" bare numbered clause
     r")")
 
+# "Accounting Standards Committee under ⏎ Part 3 of the Accounting Standards Act 2007": a wrapped
+# cross-reference opens its line with the same words as a heading. In the 2026-12-23 Singapore run it
+# cut sections short in 10 of 29 Acts (62 false units); Companies Act s 4 kept 964 characters of its
+# definitions and the rest was "Part 3" and "Division 2". What follows the number tells: a heading
+# has nothing there, or a dash and its title. Singapore sets a Part heading in capitals and a
+# Division heading with a dash, so there a sentence-case one that continues an open line is cited too.
+_UNIT_WORD_RE = re.compile(r"(?i)(?:part|division|sch(?:edule)?\b\.?)")
+
+
+def _is_cited_unit(text: str, m: re.Match, economy) -> bool:
+    """A Part, Division or Schedule that a sentence refers to, not one that starts here."""
+    label = m.group(1)
+    if not _UNIT_WORD_RE.match(label):
+        return False
+    eol = text.find("\n", m.end())
+    rest = text[m.end():eol if eol >= 0 else len(text)].strip()
+    if rest[:1].islower() or rest[:1] in tuple(",;.)"):
+        return True
+    if economy != Economy.SG or label[:4].isupper() or rest[:1] in tuple("—–-‑"):
+        return False
+    above = PAGE_MARK_RE.sub("", text[max(0, m.start() - 300):m.start()]).rstrip()
+    return bool(above) and above[-1] not in ".;:])”—" and not above.rsplit("\n", 1)[-1].isupper()
+
+
+# India prints an amended instrument with the amendment's footnote mark and bracket on the face of the
+# text: "43[32. Doing of act …", "9. 33[***] The certificate …", "26. 77[(1) The governing board …".
+# Sixteen rules and regulations of the 2026-12-24 run lost those regulations into the one before.
+# The mark stays in the snippet (it is on the page) and out of the label.
+_NOTE_IN = r"(?:\d{0,3}\[[ \t]*)"
+_NUMBERED_RE_IN = re.compile(
+    rf"(?im)^[ \t]*{_NOTE_IN}*("
+    r"(?:schedule|sch\.?)[ \t]+\d+[A-Za-z]{0,2}"
+    r"|(?:part|division)[ \t]+\d+[A-Za-z]{0,2}(?=\s|$)"
+    r"|(?:principle)[ \t]+\d+[A-Za-z]?"
+    rf"|\d{{1,4}}[A-Za-z]{{0,2}}\.(?=\s*(?:[‐-―]?\s*\(\d+[A-Za-z]?\)|{_NOTE_IN}+[A-Z(*]))"
+    r"|\d+[A-Za-z]{0,2}\.(?=\s+[A-Z])"
+    r")")
+
 # A guideline heading: "N Title" on its own line (no dot after the number, no sentence end),
 # CONFIRMED by the next line opening paragraph "N.1" — the pair, not the heading alone, is the
 # signal, because a bare "3 months" can start a wrapped line anywhere. A page sentinel may sit
@@ -828,6 +1009,9 @@ _ARRANGEMENT_HDR_RE = re.compile(
     rf"(?im)^[ \t{HEADING_MARK}]*(?:SUSUNAN[ \t]+(?:SEKSYEN|PERATURAN|PERENGGAN)|"   # Malay Acts
     r"ARRANGEMENT[ \t]+OF[ \t]+(?:SECTIONS?|PROVISIONS?|CLAUSES?|ARTICLES?|"
     r"REGULATIONS?|RULES?|PARAGRAPHS?|BY-?LAWS?|PARTS?|CHAPTERS?|ORDERS?))\b")
+_SECTION_ONE_RE = re.compile(r"(?m)^[ \t]*(1)\.[ \t]+(?=\S)")
+_NAMES_ITSELF_RE = re.compile(r"\b(?:This|These)\s+[^.;]{0,60}?(?:\bis\s+the\b|\bare\s+the\b|"
+                              r"\bmay\s+be\s+(?:cited|called)\b)")
 _ENACTING_RE = re.compile(r"\b(?:DIPERBUAT oleh|ENACTED by|Be it enacted|enacts as follows|hereby enact)", re.I)
 
 
@@ -847,7 +1031,16 @@ def _strip_arrangement_toc(text: str) -> str:
         cands.append(mark)
     if not cands:
         return text
-    return text[:hdr.start()] + "\n" + text[min(cands):]
+    # A section 1 of one sentence ("1. This Act is the Telecommunications Act 1999.") carries no
+    # "(1)", and neither may section 2: the cut then ran on to the first section that does and took
+    # them with the contents. Measured 2026-12-25 on Singapore: 24 of 29 Acts lost section 1 and eleven
+    # of those more, the Telecommunications Act its whole section of definitions. The contents list
+    # has its own "1." first; the second one, naming the instrument, is the law.
+    ones = list(_SECTION_ONE_RE.finditer(text, hdr.end(), min(cands)))
+    titled = next((m for m in ones[1:] if _NAMES_ITSELF_RE.search(text, m.start(), m.start() + 300)),
+                  None)
+    start = _heading_start(text, titled.start(1)) if titled else min(cands)
+    return text[:hdr.start()] + "\n" + text[start:]
 
 
 # ── "Table of Contents" with page numbers (guidelines, codes of practice) ───────────────────
@@ -1359,6 +1552,9 @@ def _annexes_cn(text: str, out: list[tuple]) -> list[tuple]:
     return out + annexes
 
 
+_YEAR_LABEL_RE = re.compile(r"[ \t]*(?:19|20)\d{2}\b")
+
+
 def _boundaries(text: str, economy=None, family: str | None = None) -> list[tuple]:
     """Sorted (start, end, raw_label, marked) provision boundaries, chosen PER COUNTRY since
     statutes are not drafted alike: font-marked PDFs (AU) use the markers + structural
@@ -1434,22 +1630,25 @@ def _boundaries(text: str, economy=None, family: str | None = None) -> list[tupl
         # from real statute text and Russia one. Nothing raised — the run simply had no
         # article-level citation to make, which is criterion C2b.
         out = [(m.start(), m.end(), m.group(1).strip(), False)
-               for m in ARTICLE_PATTERNS[economy].finditer(text)
-               if not (economy == Economy.ID and _NOT_A_HEADING_ID.match(text, m.end()))]
+               for m in ARTICLE_PATTERNS[economy].finditer(text)]
         if economy == Economy.ID:
-            out = _drop_catchwords_id([(s0, e0, _id_label(lab), mk) for s0, e0, lab, mk in out])
-            out = _annexes_id(text, out)
+            out = _annexes_id(text, _drop_catchwords_id(_headings_id(text)))
         if economy == Economy.TH:
             # A notification cites the Act it is made under ("อาศัยอำนาจตามความในมาตรา ๖๐"),
             # and a wrapped PDF line can open on that "มาตรา ๖๐" — so its clauses win whenever
             # they form a longer 1, 2, 3 … run than the article markers do.
             clauses = _clauses_th(text)
             if len(clauses) >= 3 and len(clauses) > len(out):
-                out = clauses
+                out = _attachments_th(text, clauses)
             if len(out) < 3 and "\n" not in text.strip()[:4000]:
                 items = _in_sequence(_INLINE_ITEM_TH.finditer(text), lambda m: m.group(1))
                 if len(items) >= 3:
                     out = [(m.start(), m.start(), f"ข้อ {m.group(1)}", False) for m in items]
+            if len(out) < 3 and thai_outline.is_thai(text):
+                # Numbered as an outline, or not numbered: then it stays whole or in passages. The
+                # English patterns below are not for Thai text — they found "Section 9" in a
+                # bibliography and kept 0.1% of a 545,000-character guideline.
+                return [(pos, pos, label, False) for pos, label in thai_outline.split(text) or ()]
         if economy == Economy.RU and len(out) < 3:
             pts = _points_ru(text)
             if len(pts) >= 3:
@@ -1470,6 +1669,8 @@ def _boundaries(text: str, economy=None, family: str | None = None) -> list[tupl
         # the text; letting that force the AU font-marked path below finds only the structural
         # Schedule/Part dividers and loses all 300+ numbered sections (s82 'Duty to keep records'
         # etc.). So SG/MY ALWAYS use the numbered path, ignoring marks.
+        annexes = (annex_outline.headings(text, forms_alone=family not in _OUTLINED)
+                   if economy == Economy.IN else [])
         if economy == Economy.MY or family in _OUTLINED:
             # A code of practice, a guideline or a standard numbers clauses "3.1.4", not
             # sections. None for everything drafted like an Act — see clause_outline. Malaysia's
@@ -1477,12 +1678,15 @@ def _boundaries(text: str, economy=None, family: str | None = None) -> list[tupl
             # a guideline, direction, code, licence or circular is tried, so no Act's path moves.
             clauses = clause_outline.split(text)
             if clauses:
-                return [(pos, pos, label, False) for pos, label in clauses]
+                return annex_outline.merge(text, [(pos, pos, label, False) for pos, label in clauses], annexes)
         if economy != Economy.MY and family in _OUTLINED:
             paragraphs = paragraph_outline.split(text)
             if paragraphs:
-                return [(pos, pos, label, False) for pos, label in paragraphs]
-        out = [(m.start(), m.end(), m.group(1), False) for m in _NUMBERED_RE.finditer(text)]
+                return annex_outline.merge(text, [(pos, pos, label, False) for pos, label in paragraphs],
+                                           annexes)
+        numbered = _NUMBERED_RE_IN if economy == Economy.IN else _NUMBERED_RE
+        out = [(m.start(), m.end(), m.group(1), False) for m in numbered.finditer(text)
+               if not _is_cited_unit(text, m, economy)]
         if len(out) < 3:
             # A regulator's GUIDELINE numbers its headings without a dot ("4 Conditions for
             # the Appointment of Data Protection Officer") and its paragraphs "4.1", "4.2" —
@@ -1495,6 +1699,8 @@ def _boundaries(text: str, economy=None, family: str | None = None) -> list[tupl
         if len(out) < 3:                       # sparse → a keyword-style doc; use the full regex
             out = [(m.start(), m.end(), m.group(2) or m.group(1), bool(m.group(1)))
                    for m in SECTION_RE.finditer(text)]
+        if annexes and len(out) >= 3:
+            out = annex_outline.merge(text, out, annexes)
     elif HEADING_MARK in text:
         struct = _STRUCT_RE_AU if economy == Economy.AU else _STRUCT_RE
         out += [(m.start(), m.end(), m.group(1), True) for m in _MARK_RE.finditer(text)]
@@ -1506,6 +1712,10 @@ def _boundaries(text: str, economy=None, family: str | None = None) -> list[tupl
     # drop boundaries that collide (within 2 chars) — keeps a marker over a regex re-match
     merged: list[tuple] = []
     for b in out:
+        if _YEAR_LABEL_RE.match(b[2]):
+            # A wrapped line opening on a year — "… Regulations, ⏎ 2008. ⏎ (2) Director …" — or a
+            # "2020 Ed." page footer. Not a heading, so the unit it stands in goes on past it.
+            continue
         if merged and b[0] - merged[-1][0] <= 2:
             continue
         merged.append(b)
@@ -1586,6 +1796,52 @@ def _schedule_starts(text: str) -> list[tuple[int, str]]:
             if m.start() >= floor]
 
 
+# ── the Gazette of India prints the Hindi text first, the English one after it ───────────────────
+_ENGLISH_WORDS = {"the", "of", "and", "to", "in", "a", "or", "for", "by", "shall", "be", "as", "is",
+                  "under", "any"}
+_NOTIFICATION_RE = re.compile(
+    r"(?m)^[^\na-zऀ-ॿ]*\b(?:MINISTRY|NOTIFICATION|AUTHORITY|BOARD|DEPARTMENT|COMMISSION)\b[^\na-zऀ-ॿ]*$")
+
+
+def _reads_as_english(page: str) -> bool | None:
+    """None for a page with too little on it to say."""
+    words = re.findall(r"[A-Za-z]+", page.lower())
+    hindi = len(re.findall(r"[ऀ-ॿ]", page))
+    if hindi > 150 and hindi > sum(map(len, words)):
+        return False
+    if len(words) < 30:
+        return False if len(re.sub(r"\s", "", page)) > 300 else None
+    return sum(w in _ENGLISH_WORDS for w in words) > 0.15 * len(words)
+
+
+def _english_half_start_in(text: str) -> int | None:
+    """Where the English text of a bilingual gazette starts, or None when Hindi does not come first.
+
+    Both halves carry the same numbers, so a regulation cited as "Regulation 8" stood in the output
+    twice, once in Hindi — or, where the PDF's Hindi font has no map, in letters that say nothing.
+    Only a document whose first pages are ALL something other than English, and whose later pages are
+    English for at least a third of it, is cut."""
+    pages = _pages(text)[1:]
+    kinds = [_reads_as_english(p) for p in pages]
+    first = next((i for i, k in enumerate(kinds) if k), None)
+    if not first or first < len(pages) / 4 or sum(k is False for k in kinds[:first]) < 2:
+        return None
+    rest = [k for k in kinds[first:] if k is not None]
+    if sum(rest) < max(2, 0.6 * len(rest)) or len(rest) < len(pages) / 3:
+        return None
+    start = len(text) - sum(map(len, pages[first:]))
+    # the English notification may open on the foot of the last Hindi page
+    foot = start - len(pages[first - 1])
+    head = _NOTIFICATION_RE.search(text, foot, start)
+    if head and _reads_as_english(text[head.start():start]):
+        return head.start()
+    # … or the Hindi text ends at the top of the first English one
+    head = _NOTIFICATION_RE.search(text, start, start + len(pages[first]))
+    if head and len(re.findall(r"[ऀ-ॿ]", text[start:head.start()])) > 50:
+        return head.start()
+    return start
+
+
 def _prepare(doc: DiscoveredDoc, raw_text: str) -> tuple[str, str]:
     """(the document's text without page furniture, contents list and annexed history; its law
     name). Every provision is a contiguous span of this text."""
@@ -1635,6 +1891,14 @@ def _prepare(doc: DiscoveredDoc, raw_text: str) -> tuple[str, str]:
             elu = _elucidation_start_id(text)
             if elu:
                 text = text[:elu]
+        if doc.economy == Economy.IN:
+            half = _english_half_start_in(text)
+            if half:
+                log = getattr(doc, "_log", None)
+                if callable(log):
+                    log(f"[extract] bilingual gazette: the Hindi text ({half} characters) is not cut "
+                        f"into units, the English one is: {law_name[:60]}")
+                text = text[half:]
         if doc.economy == Economy.CN:
             cut = _second_instrument_cut_cn(text)
             if cut:
@@ -1673,6 +1937,9 @@ def split_note(doc: DiscoveredDoc) -> str:
             }.get(doc.split_state or "", "")
 
 
+_ONE_SECTION_TITLE_IN = re.compile(r" — (Section \d+[A-Z]*(?:-[A-Z]{1,3})?):")
+
+
 def _split(doc: DiscoveredDoc, raw_text: str, ocr: OCRMetrics) -> list[Provision]:
     text = raw_text or ""
     # A dead/redirected portal URL (e.g. an uncommenced act whose PDF 404s) yields a short
@@ -1688,9 +1955,15 @@ def _split(doc: DiscoveredDoc, raw_text: str, ocr: OCRMetrics) -> list[Provision
         if stated:
             doc = doc.model_copy(update={"amendment_date": stated})
     text, law_name = _prepare(doc, text)
-    schedules = _schedule_starts(text) if doc.economy != Economy.AU else []   # AU: "Schedule 1—…"
+    schedules = (_schedule_starts(text) if doc.economy not in (Economy.AU, Economy.IN)
+                 else [])                                # AU: "Schedule 1—…"; IN: annex_outline
     total = len(text)
     bounds = _boundaries(text, doc.economy, doc.document_family)
+    page = _ONE_SECTION_TITLE_IN.search(doc.title or "") if doc.economy == Economy.IN else None
+    if not bounds and page and text.strip():
+        # India Code serves an Act one section to a page and names the section in the page's title;
+        # amendment marks can hide the number in the text ("153. 1 153. Modes for service").
+        bounds = [(0, 0, page.group(1), False)]
     provisions: list[Provision] = []
 
     if not bounds:
@@ -1764,9 +2037,6 @@ def _split(doc: DiscoveredDoc, raw_text: str, ocr: OCRMetrics) -> list[Provision
         if len(body) < _min_provision_chars(body):
             # a Part/Division/Schedule heading stub, or a page running-header/footer
             # ("Privacy Act 1988 2", "2020 Ed.") — no substantive provision text.
-            continue
-        # drop page-furniture boundaries whose own label is a bare year ("2020 Ed.")
-        if re.fullmatch(r"(?:19|20)\d{2}[A-Za-z.]*", raw_label.strip()):
             continue
         snippet = body[:MAX_SNIPPET]
         norm = _normalise_label(raw_label, marked=marked)
