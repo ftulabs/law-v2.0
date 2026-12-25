@@ -682,11 +682,45 @@ sources:
         url: https://www.rbi.org.in/Scripts/BS_ViewMasterDirections.aspx
         link_pattern: 'BS_ViewMasDirections\.aspx\?id=\d+'
         default_family: direction
+    # Subjects, in a banking regulator's own words, that the pillars ask about: the title order
+    # reads these first (adapter_regulator_listing.by_topic). No instrument is named by one.
+    title_topics: &rbi_topics [data, information, cyber, security, privacy, confidentiality, secrecy,
+                               technology, digital, electronic, outsourcing, cloud, storage, records,
+                               record, retention, preservation, customer, payment, payments,
+                               "money laundering", audit]
     max_screen: 110                  # 30 of 367 rows until 2026-12-23; read once, then cached
     budget_s: 480
     max_docs: 14
     adds_docs: 14
     probed: "2026-12-19: one server-rendered page, 367 Master Direction rows (detail pages are full-text HTML); robots.txt answers 418, a 4xx = no rules (RFC 9309), so no override is used"
+  - economy: IN
+    name: Reserve Bank of India (circulars, by year)
+    base_url: https://www.rbi.org.in
+    adapter: regulator_listing
+    language: en
+    terms_from: in_dspace
+    listings:
+      # The index's year menu submits the page's own form; one request per year.
+      - kind: html
+        url: https://www.rbi.org.in/Scripts/BS_CircularIndexDisplay.aspx
+        form: {year_field: hdnYear, first_year: 2015, fields: {hdnMonth: "0"}}
+        link_pattern: 'BS_CircularIndexDisplay\.aspx\?Id=(?P<id>\d+)'
+        url_template: "https://www.rbi.org.in/Scripts/NotificationUser.aspx?Id={id}&Mode=0"
+        title_cell: 3                # number, date, department, SUBJECT, addressees
+        default_family: circular
+      # What the Bank itself lists as withdrawn is taken out of the rows above.
+      - kind: html
+        withdrawn: true
+        url: https://www.rbi.org.in/Scripts/NotificationUserWithdrawnCircular.aspx
+        link_pattern: 'NotificationUser\.aspx\?Id=(?P<id>\d+)'
+        url_template: "https://www.rbi.org.in/Scripts/NotificationUser.aspx?Id={id}&Mode=0"
+    title_topics: *rbi_topics
+    max_rows: 4000
+    max_screen: 120
+    budget_s: 480
+    max_docs: 10
+    adds_docs: 10
+    probed: "2026-12-25: the circular index answers its form with 195 (2018) and 261 (2019) rows; the withdrawn list is one page of 3,426 rows. The shorter 'Notifications' list by month leaves out circulars that are still served and not withdrawn, so it is not the one read"
   - economy: IN
     name: SEBI (Regulations listing)
     base_url: https://www.sebi.gov.in
