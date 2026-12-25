@@ -146,10 +146,10 @@ _IN_PAGE_FETCH = """async (u) => {
 
 
 def browser_fetch(url: str, timeout: float | None = None, log=print) -> ScrapeResult | None:
-    """Read `url` in the stealth browser. Two tries: the first only lets the page's own
-    JavaScript challenge run (enough for BPK's managed challenge, measured 2026-09-26); the
-    second also ticks Cloudflare's "verify you are human" box if one is shown. No outside
-    CAPTCHA service is ever called, and callers have already asked robots.txt about `url`."""
+    """Read `url` in the stealth browser, which only lets the page's own JavaScript run (enough
+    for BPK's managed challenge, measured 2026-09-26). A page that then asks "verify you are
+    human" is asking for a person: it is left unread and logged as a gap. Until 2026-12-26 a
+    second try ticked that box. Callers have already asked robots.txt about `url`."""
     timeout = int(timeout or settings.crawl_timeout_seconds)
     try:
         from scrapling.fetchers import StealthyFetcher
@@ -159,27 +159,25 @@ def browser_fetch(url: str, timeout: float | None = None, log=print) -> ScrapeRe
         return None
     parts = urllib.parse.urlsplit(url)
     download = bool(_DOWNLOAD_RE.search(parts.path) or _DOWNLOAD_RE.search(f"?{parts.query}"))
-    for solve in (False, True):
-        try:
-            if download:
-                res = _download_in_page(StealthyFetcher, url, timeout, solve)
-            else:
-                r = StealthyFetcher.fetch(url, headless=True, network_idle=True,
-                                          timeout=timeout * 1000, solve_cloudflare=solve)
-                res = _to_result(r, "scrapling-stealth")
-                if res and _uncleared(res.body):
-                    res = None                       # the challenge page itself is not the page
-            if res:
-                log(f"[scrapling] stealth browser cleared {url}"
-                    + (" (after the human-check box)" if solve else ""))
-                return res
-        except Exception as e:  # noqa: BLE001
-            log(f"[scrapling] stealth browser failed ({type(e).__name__}) for {url[:90]}")
+    try:
+        if download:
+            res = _download_in_page(StealthyFetcher, url, timeout)
+        else:
+            r = StealthyFetcher.fetch(url, headless=True, network_idle=True,
+                                      timeout=timeout * 1000, solve_cloudflare=False)
+            res = _to_result(r, "scrapling-stealth")
+            if res and _uncleared(res.body):
+                res = None                           # the challenge page itself is not the page
+        if res:
+            log(f"[scrapling] stealth browser cleared {url}")
+            return res
+    except Exception as e:  # noqa: BLE001
+        log(f"[scrapling] stealth browser failed ({type(e).__name__}) for {url[:90]}")
     log(f"[scrapling] stealth browser could not clear {url[:90]}")
     return None
 
 
-def _download_in_page(fetcher, url: str, timeout: int, solve: bool) -> ScrapeResult | None:
+def _download_in_page(fetcher, url: str, timeout: int) -> ScrapeResult | None:
     """Open the site's root, then fetch `url` from inside that page."""
     import base64
     parts = urllib.parse.urlsplit(url)
@@ -190,7 +188,7 @@ def _download_in_page(fetcher, url: str, timeout: int, solve: bool) -> ScrapeRes
         return page
 
     fetcher.fetch(f"{parts.scheme}://{parts.netloc}/", headless=True, network_idle=True,
-                  timeout=timeout * 1000, solve_cloudflare=solve, page_action=action)
+                  timeout=timeout * 1000, solve_cloudflare=False, page_action=action)
     r = got.get("r") or {}
     if not r or int(r.get("status") or 0) >= 400:
         return None

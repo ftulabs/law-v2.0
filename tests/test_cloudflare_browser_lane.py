@@ -40,18 +40,16 @@ def test_a_named_challenge_goes_to_the_browser_once(monkeypatch):
     assert calls["get"] == 1 and calls["browser"] == [False]
 
 
-def test_the_challenge_page_itself_is_not_accepted_and_the_checkbox_is_tried(monkeypatch):
+def test_a_page_that_asks_for_a_person_is_left_unread(monkeypatch):
     seen = []
 
     def browse(url, **kw):
         seen.append(kw.get("solve_cloudflare"))
-        if not kw.get("solve_cloudflare"):
-            return _Resp(200, b"<title>Just a moment...</title>")
-        return _Resp(200, b"<title>real</title>")
+        return _Resp(200, b"<title>Just a moment...</title>")
 
     _install(monkeypatch, None, browse)
-    res = sf.browser_fetch("https://x.example/page", log=lambda *_: None)
-    assert res.body == b"<title>real</title>" and seen == [False, True]
+    assert sf.browser_fetch("https://x.example/page", log=lambda *_: None) is None
+    assert seen == [False]
 
 
 def test_no_browser_when_escalation_is_switched_off(monkeypatch):
