@@ -112,3 +112,32 @@ def test_a_catchword_followed_by_dots_still_opens_its_article():
     # PP 71/2019 art. 75: the real heading is misread, the page's catchword is what is left
     text = _body(16) + "Pasal 17\n. .\n" + FILL * 2 + "Pasal 18\n" + FILL * 2
     assert [p.article_section for p in _split(text)][-2:] == ["Pasal 17", "Pasal 18"]
+
+
+ANNEX_TEXT = "Penyelenggara wajib menyimpan catatan setiap kapal yang masuk dan keluar pelabuhan. " * 14
+
+
+def _with_annex(annex: str):
+    body = "".join(f"Pasal {n}\n(1) {ANNEX_TEXT[:300]}\n" for n in range(1, 6))
+    doc = DiscoveredDoc(doc_id="d", title="Peraturan Pelabuhan", economy=Economy.ID, portal="Example",
+                        source_url="https://e.example/d", fmt=DocFormat.PDF_TEXT, law_name="Peraturan Pelabuhan")
+    return [p.article_section for p in extract_provisions(doc, body + annex, OCRMetrics())]
+
+
+def test_a_long_annex_is_cut_at_its_chapters():
+    annex = ("LAMPIRAN I\nPERATURAN MENTERI PELABUHAN\nNOMOR 5 TAHUN 2021\n"
+             + "".join(f"BAB {n}\nJUDUL\n{ANNEX_TEXT * 2}\n" for n in ("I", "II", "III")))
+    assert _with_annex(annex)[5:] == ["Lampiran I", "Lampiran I, BAB I", "Lampiran I, BAB II",
+                                      "Lampiran I, BAB III"]
+
+
+def test_an_annex_heading_fused_with_its_title_block_closes_the_last_article():
+    annex = ("LAMPIRANI PERATURANMENTERIPELABUHAN\nNOMOR 5 TAHUN 2021\n" + "Standar ini berlaku.\n"
+             + "Pasal 1\nPara pihak sepakat menyimpan catatan kapal selama lima tahun.\n")
+    assert _with_annex(annex)[5:] == ["Lampiran I"]
+
+
+def test_the_skeleton_of_a_report_form_does_not_cut_its_annex():
+    annex = ("LAMPIRAN\nPERATURAN MENTERI PELABUHAN\nNOMOR 5 TAHUN 2021\n" + ANNEX_TEXT * 4
+             + "\nBAB I PENDAHULUAN\nBAB II LAPORAN\nBAB III PENUTUP\n")
+    assert _with_annex(annex)[5:] == ["Lampiran"]

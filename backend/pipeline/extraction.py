@@ -283,13 +283,55 @@ def _id_label(raw: str) -> str:
 # on its own line with the instrument's title block right under it — which is what separates
 # it from a form inside an annex headed "LAMPIRAN KASUS POSISI PERKARA".
 _ANNEX_HEAD_ID = re.compile(
-    r"(?m)^[ \t]*(LAMPIRAN(?:[ \t]+[IVX]{1,5})?)[ \t]*\n(?:[^\n]*\n){0,2}?[ \t]*"
-    r"(?:PERATURAN|KEPUTUSAN|SALINAN)\b")
-# Inside it: sector letters ("A. SEKTOR POS, TELEKOMUNIKASI …") and upper-case numbered entries
-# ("12. STANDAR KEGIATAN USAHA …"). The entry's own sub-items are mixed case ("1. Ruang
-# Lingkup"), so upper case is what keeps them inside their entry.
+    r"(?m)^[ \t]*LAMPIR[ ]?AN[ \t]*([IVX]{1,5})?(?:"
+    r"[ \t]*\n(?:[^\n]*\n){0,2}?[ \t]*(?:PERATURAN|KEPUTUSAN|SALINAN)\b"
+    r"|[ \t]+PERATURAN[^\n]*\n(?:[^\n]*\n){0,2}?[ \t]*NOMOR\b"       # on one line, words fused
+    r"|[ \t]*\n[^\n]*REPUBLIK INDONESIA[ \t]*\n[ \t]*NOMOR\b)")       # the ministry's name cut short
 _ANNEX_PART_ID = re.compile(
     r"(?m)^[ \t]*(?:(?P<sec>[A-Z])|(?P<num>\d{1,3}))\.[ \t]+[A-Z][A-Z0-9 ,/()&.\-]{7,}$")
+
+
+# A long annex is a manual with chapters: "BAB II", or "II. ANALISIS …", or "B. TUJUAN". The text layer
+# may fuse "BABI" and may put the title on the next line.
+_ANNEX_LEVELS_ID = (
+    ("BAB ", re.compile(r"(?m)^[ \t\"']*BAB[ \t]*([IVXL]+)\b[^\n]*$")),
+    ("", re.compile(r"(?m)^[ \t]*([IVXL]+)\.[ \t]+[A-Z][^\n]*$")),
+    ("", re.compile(r"(?m)^[ \t]*([A-Z])\.[ \t]*(?:\n[ \t]*)?[A-Z][^\n]*$")),
+)
+#: An annex shorter than this is read whole.
+_ANNEX_LONG_ID = 5000
+
+
+def _roman(s: str) -> int:
+    v = [{"I": 1, "V": 5, "X": 10, "L": 50}[c] for c in s]
+    return sum(-a if a < b else a for a, b in zip(v, v[1:] + [0]))
+
+
+def _annex_chapters_id(text: str, start: int, end: int, name: str, levels=_ANNEX_LEVELS_ID) -> list[tuple]:
+    """[(position, "Lampiran, BAB II")] of a long annex's chapters, by the first level that counts
+    from its beginning; a chapter still too long for one unit is cut at the level below."""
+    if end - start < _ANNEX_LONG_ID:
+        return []
+    for k, (word, rx) in enumerate(levels):
+        run: list[tuple[int, str, int]] = []
+        for m in rx.finditer(text, start, end):
+            n = ord(m.group(1)) - 64 if rx is _ANNEX_LEVELS_ID[2][1] else _roman(m.group(1))
+            if n - (run[-1][2] if run else 0) == 1 or (run and word and n - run[-1][2] == 2):
+                run.append((m.start(), m.group(1), n))
+        # a contents list, or the skeleton of a report form, has its headings line under line,
+        # and one that starts near the end belongs to a form at the back.
+        if (len(run) < 2 or (end - run[0][0]) / len(run) < 800
+                or run[0][0] - start > (end - start) / 3):
+            continue
+        out: list[tuple] = []
+        for i, (pos, n, _) in enumerate(run):
+            stop = run[i + 1][0] if i + 1 < len(run) else end
+            label = f"{name}{'.' if ', ' in name else ', '}{word}{n}"
+            out.append((pos, pos, label, False))
+            if stop - pos > MAX_SNIPPET:
+                out += _annex_chapters_id(text, pos + 1, stop, label, levels[k + 1:])
+        return out
+    return []
 
 
 def _annexes_id(text: str, out: list[tuple]) -> list[tuple]:
@@ -300,15 +342,19 @@ def _annexes_id(text: str, out: list[tuple]) -> list[tuple]:
     keep = [b for b in out if b[0] < heads[0].start()]
     for i, h in enumerate(heads):
         end = heads[i + 1].start() if i + 1 < len(heads) else len(text)
-        name = f"Lampiran {h.group(1)[len('LAMPIRAN'):].strip()}".rstrip()
+        name = f"Lampiran {h.group(1) or ''}".rstrip()
         keep.append((h.start(), h.start(), name, False))
-        sec = ""
+        sec, entries = "", []
         for m in _ANNEX_PART_ID.finditer(text, h.end(), end):
             if m.group("sec"):
                 sec = m.group("sec")
                 continue
             n = m.group("num")
-            keep.append((m.start(), m.start(), f"{name}, {sec + '.' if sec else 'angka '}{n}", False))
+            entries.append((m.start(), m.start(), f"{name}, {sec + '.' if sec else 'angka '}{n}", False))
+        chapters = _annex_chapters_id(text, h.end(), end, name) if len(entries) < 3 else []
+        names = {c[2] for c in chapters}
+        keep += sorted([*chapters, *(e for e in entries if not chapters
+                                     or e[2].rpartition(".")[0] in names)])
     return keep
 
 
