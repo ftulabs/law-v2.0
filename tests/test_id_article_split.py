@@ -70,3 +70,31 @@ def test_an_annex_is_split_into_its_own_entries_not_left_in_the_last_article():
     assert "Lampiran I, A.2" in ps and "paling singkat 3" in ps["Lampiran I, A.2"]
     assert "LAMPIRAN" not in ps["Pasal 8"]
     assert "Lampiran I, A.1" in ps          # the mixed-case "1. Ruang Lingkup" stays inside A.2
+
+
+# ── 2026-12-25: headings a poor text layer fuses or misreads (196 articles in 13 instruments) ──
+
+def test_fused_and_misread_headings_are_read_where_the_number_is_missing():
+    text = (_body(1) + "Pasa12\n" + FILL * 2 + "Pasa1 3\n" + FILL * 2 + "Pasal 4\n" + FILL * 2
+            + "Pasal5\n" + FILL * 2
+            + "".join(f"Pasal {i}\n{FILL * 2}" for i in range(6, 10))
+            + "Pasal lO\n" + FILL * 2 + "Pasal 1 1\n" + FILL * 2)
+    assert [p.article_section for p in _split(text)] == [f"Pasal {i}" for i in range(1, 12)]
+
+
+def test_a_digit_read_as_a_letter_fills_its_own_gap_only():
+    text = (_body(71) + "PasalT2\n" + FILL * 2 + "Pasal 73\n" + FILL * 2
+            + "Ketentuan ini berlaku pula bagi\nPasal2T\n" + FILL + "Pasal 74\n" + FILL * 2)
+    assert [p.article_section for p in _split(text)] == [f"Pasal {i}" for i in range(1, 75)]
+
+
+def test_a_number_on_the_line_beside_its_heading():
+    text = ("Pasal\n1\nDalam Peraturan Pemerintah ini yang dimaksud dengan sistem elektronik.\n" + FILL
+            + "Pasal 2\n" + FILL * 2 + "Pasal 3\n" + FILL * 2 + "4\nPasal\n(1)\n" + FILL * 2)
+    assert [p.article_section for p in _split(text)] == [f"Pasal {i}" for i in range(1, 5)]
+
+
+def test_an_amending_instruments_roman_article_is_not_article_1():
+    text = ("Pasal I\nBeberapa ketentuan dalam Peraturan Menteri diubah sebagai berikut:\n"
+            "Pasal 5\n" + FILL * 2 + "Pasal 9A\n" + FILL * 2 + "Pasal 12\n" + FILL * 2)
+    assert "Pasal 1" not in [p.article_section for p in _split(text)]

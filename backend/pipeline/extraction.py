@@ -208,6 +208,56 @@ _ARTICLE_RE_ID = re.compile(
 _NOT_A_HEADING_ID = re.compile(r"[ \t]*[a-z,;]")
 
 
+# The same heading as a poor text layer writes it, alone on its line: "Pasal22", "Pasa1 3", "PasalT2"
+# (72), "Pasal lO" (10), "Pasa1 2 1 1" (211), or the number on the line below ("Pasal ⏎ 1") or above
+# ("6l ⏎ Pasal"). Thirteen of the 82 instruments of the 2026-12-24 run lost 196 articles to these. A
+# reading this free is only ever accepted where it fills a gap in the numbering — `_headings_id`.
+_DIGITLIKE_ID = r"[0-9OolIiL|TS](?:[ \t]?[0-9OolIiL|TS]){0,3}"
+_LOOSE_RE_ID = re.compile(
+    rf"(?m)^[ \t]*(?:(?P<above>{_DIGITLIKE_ID})[ \t]*\n[ \t]*Pasa[l1Iit|J](?=[ \t]*$)|"
+    rf"(?P<stain>[.,'`][ \t]*)?Pasa[l1Iit|J7][ \t]*(?P<below>\n[ \t]*)?(?P<num>{_DIGITLIKE_ID})(?P<suf>[A-H]?)"
+    rf"(?P<dots>[ \t]*[.…'][ \t.…]*)?$)")
+_READ_DIGITS_ID = str.maketrans("OolIiL|TS", "001111175")
+
+
+def _headings_id(text: str) -> list[tuple]:
+    """Article headings in document order: every well-printed one that is not a cross-reference,
+    and a misread one where the number it can be read as is missing between its neighbours."""
+    def number(label: str) -> int:
+        return int(re.search(r"\d+", label).group())
+
+    at: dict[int, list] = {}
+    for m in _ARTICLE_RE_ID.finditer(text):
+        if not _NOT_A_HEADING_ID.match(text, m.end()):
+            at[m.start()] = [(m.start(), m.end(), _id_label(m.group(1).strip()), False), None]
+    strict = sorted((pos, number(b[0][2])) for pos, b in at.items())
+    for m in _LOOSE_RE_ID.finditer(text):
+        n = int(re.sub(r"[ \t]", "", m.group("above") or m.group("num")).translate(_READ_DIGITS_ID))
+        # one full stop ends a sentence; dots in a row are the page's catchword
+        only_next = bool(m.group("above") or m.group("below") or m.group("stain")
+                         or (m.group("dots") or "").strip() == ".")
+        end = m.end() if m.group("above") or not m.group("dots") else m.start("dots")
+        at.setdefault(m.start(), [None, None])[1] = (
+            (m.start(), end, f"Pasal {n}{m.group('suf') or ''}", False), n, only_next)
+    out, prev = [], 0
+    for pos in sorted(at):
+        sure, loose = at[pos]
+        above = next((n for p, n in strict if p > pos and n > prev), None)
+        if loose:
+            b, n, only_next = loose
+            fits = prev < n < (above or prev + 6) and (n == prev + 1 or not only_next)
+            if n == 1 and re.search(r"\bdiubah\b", text[b[1]:b[1] + 400]):
+                fits = False                       # "Pasal I" of an amending instrument, not article 1
+            if fits and not (sure and prev <= number(sure[2]) < (above or prev + 6)):
+                out.append(b)
+                prev = n
+                continue
+        if sure:
+            out.append(sure)
+            prev = number(sure[2])
+    return out
+
+
 def _id_label(raw: str) -> str:
     """'Pasal 7O' → 'Pasal 70', 'Pasal 2l' → 'Pasal 21'. No real suffix is O or l."""
     raw = re.sub(r"(?<=\d)[ \t]+(?=\d)", "", raw)
@@ -1434,11 +1484,9 @@ def _boundaries(text: str, economy=None, family: str | None = None) -> list[tupl
         # from real statute text and Russia one. Nothing raised — the run simply had no
         # article-level citation to make, which is criterion C2b.
         out = [(m.start(), m.end(), m.group(1).strip(), False)
-               for m in ARTICLE_PATTERNS[economy].finditer(text)
-               if not (economy == Economy.ID and _NOT_A_HEADING_ID.match(text, m.end()))]
+               for m in ARTICLE_PATTERNS[economy].finditer(text)]
         if economy == Economy.ID:
-            out = _drop_catchwords_id([(s0, e0, _id_label(lab), mk) for s0, e0, lab, mk in out])
-            out = _annexes_id(text, out)
+            out = _annexes_id(text, _drop_catchwords_id(_headings_id(text)))
         if economy == Economy.TH:
             # A notification cites the Act it is made under ("อาศัยอำนาจตามความในมาตรา ๖๐"),
             # and a wrapped PDF line can open on that "มาตรา ๖๐" — so its clauses win whenever
