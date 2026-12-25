@@ -16,6 +16,7 @@ interface, engines, economies, output format, cost, limitations). The pages belo
 | Doc | What it covers |
 | :--- | :--- |
 | [ARCHITECTURE.md](ARCHITECTURE.md) | **System design.** Part I: the whole system, the fetch/read boundary and the second pass, adding an economy or an engine, a module map. Part II: schemas, the CSV and JSON contracts, confidence scoring (why 0.40 / 0.25 / 0.20 / 0.15, 0.85 and 0.60). Part III: engine-choice evidence, OCR benchmarks, cost metering |
+| [COLLECTING_LAWS.md](COLLECTING_LAWS.md) | **For building a benchmark.** Find, download and split an economy's laws without a language model: the command, what each file holds, which article numbers can be cited |
 | [CRAWLING.md](CRAWLING.md) | Politeness and robots.txt: what each live-test portal's robots file says, and why user-agent matching has to be exact |
 | [OCR_LANGUAGE_EVIDENCE.md](OCR_LANGUAGE_EVIDENCE.md) | Per-language OCR evidence, separating what was measured from what is only documented from what is a gap |
 | [retrieval-redesign.md](retrieval-redesign.md) | How the retrieval parameters were swept against the panel's database, and two counter-intuitive results not to re-litigate |

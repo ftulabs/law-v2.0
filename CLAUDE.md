@@ -221,7 +221,9 @@ Register new providers in `backend/providers/llm_factory.py`.
   (1) `legislation.gov.au` publishes large Acts as **multi-volume** compilations and 404s on the
   single-file PDF URL — the Telecommunications (Interception and Access) Act 1979 was yielding
   **1 provision instead of 618**, and the Telecommunications Act 1997 **0 instead of 1,377**;
-  fixed via `discovery._au_compilation_pdf_urls` + per-volume splitting in `corpus/build.py`.
+  fixed via `discovery._au_compilation_pdf_urls` + per-volume splitting. Until 2026-12-25 only the
+  corpus builder read every volume and a live run read volume 1; one implementation now serves
+  both (`backend/pipeline/volumes.py`). Sections numbered 1041E, 1317AAA and 477.1 split too.
   (2) `lom.agc.gov.my` now **AES-GCM-encrypts** its catalogue JSON (key published in its own
   page); the shipped MY adapter was silently returning **0 Acts** — see `pipeline/portal_crypto.py`.
   (3) `sso.agc.gov.sg` **ignores `CurrentPage`**, so its index is enumerated by sort-window union.
@@ -564,6 +566,7 @@ Use this as if you're a judge reviewing VeriTrade for the RDTII hackathon:
 | Corpus contents | `python -m backend.corpus.cli stats` |
 | Rebuild eval labels | `python -m backend.eval.ground_truth` · `python -m backend.eval.linkage` |
 | Ground-truth reference (6 economies) | `python tools/build_reference_dataset.py` → `data/ground_truth/rdtii_reference_p67.csv` |
+| Laws + articles to files, no LLM | `python tools/collect_laws.py --economy ID --out outputs/laws` · `docs/COLLECTING_LAWS.md` |
 | Check native retrieval terms | `python tools/audit_native_terms.py --economy MN --suggest` |
 | Re-measure retrieval | `python tools/sweep_retrieval.py --stage final` |
 | Re-measure the per-economy LLM-call budget | `python tools/measure_budget.py` → `data/retrieval_budget.json` |

@@ -186,3 +186,17 @@ def test_the_number_column_of_a_table_does_not_number_paragraphs():
             f"Lighthouses\n5.\nHarbours\n4. Fees\n{long}\n5.\nAppeals\n{long}")
     got = paragraph_outline.split(text)
     assert [text[p:].split("\n")[0] for p, _ in got] == ["1. Scope", "2. Terms", "3. Units", "4. Fees", "5."]
+
+
+def test_a_piece_of_the_cover_does_not_replace_the_portals_title():
+    from backend.pipeline import extraction
+    from backend.schemas import DiscoveredDoc
+
+    def name(title, cover):
+        d = DiscoveredDoc(doc_id="x", economy="MY", title=title, source_url="https://x.test/a.pdf",
+                          portal="p", fmt="pdf_text")
+        return extraction._law_name(d, cover + "\n\n1. Introduction\nThis applies to data users.\n")
+    aviation = "Personal Data Protection Practices For The Malaysian Aviation Sector"
+    for cover in ("CODE OF PRACTICE", "PROTECTION CODE", "CODE OF PRACTICE ON PERSONAL DATA"):
+        assert name(aviation, cover) == aviation
+    assert not extraction._names_no_instrument("Personal Data Protection Regulations 2021")

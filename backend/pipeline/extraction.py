@@ -1442,6 +1442,19 @@ def _tidy_law_name(name: str) -> str:
     return _SPACE_BETWEEN_HAN.sub("", name).strip()
 
 
+#: Words every data-protection instrument's cover carries; none tells one from another.
+_COMMON_COVER_WORDS = frozenset("the a of on for and in to personal data protection privacy code codes "
+                                "practice practices act law rules regulations guideline guidelines "
+                                "standard standards general".split())
+
+
+def _names_no_instrument(name: str) -> bool:
+    """A piece of a cover page: "CODE OF PRACTICE", "PROTECTION CODE". Until 2026-12-25 it replaced
+    the portal's own title ("Personal Data Protection Practices For The Malaysian Aviation
+    Sector"), and four different codes stood in the Law Name column under one name."""
+    return not (set(re.findall(r"\w+", name.lower())) - _COMMON_COVER_WORDS)
+
+
 def _law_name(doc: DiscoveredDoc, raw_text: str = "") -> str:
     """Law name for a provision. Prefer the discovery title, but recover the name from the
     document's own header when the title is a generic portal label (MY's "Malaysia Federal
@@ -1470,7 +1483,7 @@ def _law_name(doc: DiscoveredDoc, raw_text: str = "") -> str:
             return recovered
     if _is_generic_title(title) or not _LAW_TYPE_RE.search(cleaned):
         recovered = _recover_law_name(raw_text)
-        if recovered:
+        if recovered and (_is_generic_title(title) or not _names_no_instrument(recovered)):
             return recovered
     # never let a titleless blob (a year range "2010-2011", a bare number) stand as a law name
     if len(re.findall(r"[A-Za-z]", cleaned)) < 4:
