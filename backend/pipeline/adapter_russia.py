@@ -423,6 +423,13 @@ def _seed_body(client, url: str, log: Log) -> bool:
     return True
 
 
+def _never_answered() -> bool:
+    """Three questions or more in this run, and not one answer. (HTTP 204 is one.) Asking the
+    other fifty costs a timeout each and delays the lane that can stand in."""
+    asked, lost = portal.ledger().pages.get(urllib.parse.urlsplit(BASE).hostname, (0, 0))
+    return asked >= 3 and lost == asked
+
+
 def search_ru_ips(client, src: dict, query: str, economy: Economy, indicators: list,
                   log: Log) -> list[DiscoveredDoc]:
     """Adapter entry point, matching the signature `discovery` dispatches on.
@@ -448,6 +455,10 @@ def search_ru_ips(client, src: dict, query: str, economy: Economy, indicators: l
     rows_by_nd: dict[str, dict] = {}
     repealed = votes = 0
     for i, t in enumerate(terms):
+        if _never_answered():
+            log("[ru_ips] the portal has not answered one request — not asking the other "
+                f"{len(terms) - i} term(s)")
+            break
         term = t.text
         returned = new = 0
         for label, sort, code in passes:

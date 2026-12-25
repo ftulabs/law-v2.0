@@ -132,6 +132,36 @@ sources:
     notes: Official JSON API. $filter=contains(name,'<q>') and collection eq 'Act' → exact title hits.
 
   - economy: AU
+    name: Federal Register of Legislation (regulations and rules)
+    base_url: https://www.legislation.gov.au
+    adapter: au_instruments
+    api_base: https://api.prod.legislation.gov.au/v1/titles
+    detail_url_template: https://www.legislation.gov.au/{id}
+    kinds: [Regulations, Rules]           # the register's own subCollection field
+    max_volumes: 2                        # the Corporations Regulations alone are seven volumes
+    max_docs: 12
+    adds_docs: 12
+    verified: true
+    probed: "2026-12-25: 970 Regulations and 321 Rules in force, listed in three requests"
+
+  - economy: AU
+    name: Department of Home Affairs (cyber security strategy and policy papers)
+    base_url: https://www.homeaffairs.gov.au
+    adapter: regulator_listing
+    language: en
+    terms_from: in_dspace
+    listings:
+      - kind: html
+        url: https://www.homeaffairs.gov.au/about-us/our-portfolios/cyber-security/strategy
+        link_pattern: '/our-portfolios/cyber-security/strategy/[^/?#]+$'
+        document_pattern: '\.pdf$'
+        family: policy
+    max_screen: 10
+    max_docs: 2
+    adds_docs: 2
+    probed: "2026-12-25: robots refuses /sitesearch and single pages only; section page 200; each paper's page links its PDF"
+
+  - economy: AU
     name: Federal Register of Legislation (full-text lane)
     base_url: https://www.legislation.gov.au
     adapter: websearch
@@ -184,49 +214,6 @@ sources:
       per instrument per language) plus media attachments — read through the site's REST API,
       so the guidelines, codes of practice, standards, circulars and regulations the panel
       cites are reached without a search engine. Consultation drafts and Acts (the AGC lane
-  - economy: AU
-    name: Federal Register of Legislation (regulations and rules)
-    base_url: https://www.legislation.gov.au
-    adapter: au_instruments
-    api_base: https://api.prod.legislation.gov.au/v1/titles
-    detail_url_template: https://www.legislation.gov.au/{id}
-    kinds: [Regulations, Rules]           # the register's own subCollection field
-    max_volumes: 2                        # the Corporations Regulations alone are seven volumes
-    max_docs: 12
-    adds_docs: 12
-    verified: true
-    probed: "2026-12-25: 970 Regulations and 321 Rules in force, listed in three requests"
-
-  - economy: AU
-    name: Department of Home Affairs (cyber security strategy and policy papers)
-    base_url: https://www.homeaffairs.gov.au
-    adapter: regulator_listing
-    language: en
-    terms_from: in_dspace
-    listings:
-      - kind: html
-        url: https://www.homeaffairs.gov.au/about-us/our-portfolios/cyber-security/strategy
-        link_pattern: '/our-portfolios/cyber-security/strategy/[^/?#]+$'
-        document_pattern: '\.pdf$'
-        family: policy
-    max_screen: 10
-    max_docs: 2
-    adds_docs: 2
-    probed: "2026-12-25: robots refuses /sitesearch and single pages only; section page 200; each paper's page links its PDF"
-
-  - economy: AU
-    name: Federal Register of Legislation (regulations and rules)
-    base_url: https://www.legislation.gov.au
-    adapter: au_instruments
-    api_base: https://api.prod.legislation.gov.au/v1/titles
-    detail_url_template: https://www.legislation.gov.au/{id}
-    kinds: [Regulations, Rules]           # the register's own subCollection field
-    max_volumes: 2                        # the Corporations Regulations alone are seven volumes
-    max_docs: 12
-    adds_docs: 12
-    verified: true
-    probed: "2026-12-25: 970 Regulations and 321 Rules in force, listed in three requests"
-
       owns Acts) are skipped; the rest are ranked by instrument kind and pillar vocabulary.
 
   - economy: MY
@@ -1501,6 +1488,22 @@ sources:
       and consultant.ru, commercial mirrors — only ONE is the official portal. So the answer
       key's URLs cannot be used as a discovery target; the law NAME is the join key, as in
       Round 1.
+
+  # Asked only when pravo.gov.ru left the run without law (see the adapter): both hosts publish
+  # the same laws, so together they would fill the run's places twice over. It carries no
+  # vocabulary of its own; the terms are ru_ips's.
+  - economy: RU
+    name: Банк документов Президента России (kremlin.ru)
+    base_url: http://www.kremlin.ru
+    adapter: ru_kremlin
+    verified: true
+    min_interval_s: 4                     # it stopped answering when asked quickly
+    robots_read: "2026-12-25"
+    note: >-
+      robots.txt disallows /search, /subscribe/, /misc/copy and the like; /acts/bank and
+      /acts/bank/search are open. Federal laws, codes and presidential decrees only, in their
+      consolidated text (149-ФЗ includes changes up to 26.06.2026). Article numbers lose their
+      superscript here (10.1 reads 101); the adapter restores the headings.
 
 regulators:
   SG:

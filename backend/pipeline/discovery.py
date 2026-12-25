@@ -1858,10 +1858,11 @@ def discover_live(economy: Economy, pillar: int | None = None,
             # adapter_india's and adapter_mongolia's lazy imports already are.
             from . import (adapter_china, adapter_cn_gazette,  # noqa: F401
                             adapter_indonesia, adapter_laos,
-                            adapter_russia, adapter_singapore, adapter_thailand,
+                            adapter_russia, adapter_russia_kremlin,
+                            adapter_singapore, adapter_thailand,
                             adapter_timor, adapter_wp_regulator)
-            # regulator_listing + in_subordinate (regulators' own publication listings).
             from . import adapter_au_instruments  # noqa: F401
+            # regulator_listing + in_subordinate (regulators' own publication listings).
             from . import adapter_regulator_listing  # noqa: F401
             for src in api_sources:
                 lane_id = next((k for k in adds if sources[int(k.split(":", 1)[0])] is src),
@@ -1978,9 +1979,9 @@ def discover_live(economy: Economy, pillar: int | None = None,
                 # gazette lane was admitted ONE row; at 40 (cut 120) it was admitted 36, which
                 # then outscored the statutes — so the run's result swung with the budget
                 # (9 -> 4 -> 12 gold at 22/40/80). Each lane now gets its own `max_docs * 3`.
-                lane_urls: set[str] = set()
                 # The same holds wherever lanes own their places: Singapore's 524 Acts filled the
                 # shared cut and the regulators after them were admitted one row each.
+                lane_urls: set[str] = set()
                 for rank in range(max((len(b) for b in buckets), default=0)):
                     for bucket in buckets:
                         if rank >= len(bucket):
