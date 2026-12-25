@@ -1420,6 +1420,9 @@ def _annexes_cn(text: str, out: list[tuple]) -> list[tuple]:
     return out + annexes
 
 
+_YEAR_LABEL_RE = re.compile(r"[ \t]*(?:19|20)\d{2}\b")
+
+
 def _boundaries(text: str, economy=None, family: str | None = None) -> list[tuple]:
     """Sorted (start, end, raw_label, marked) provision boundaries, chosen PER COUNTRY since
     statutes are not drafted alike: font-marked PDFs (AU) use the markers + structural
@@ -1565,6 +1568,10 @@ def _boundaries(text: str, economy=None, family: str | None = None) -> list[tupl
     # drop boundaries that collide (within 2 chars) — keeps a marker over a regex re-match
     merged: list[tuple] = []
     for b in out:
+        if _YEAR_LABEL_RE.match(b[2]):
+            # A wrapped line opening on a year — "… Regulations, ⏎ 2008. ⏎ (2) Director …" — or a
+            # "2020 Ed." page footer. Not a heading, so the unit it stands in goes on past it.
+            continue
         if merged and b[0] - merged[-1][0] <= 2:
             continue
         merged.append(b)
@@ -1823,9 +1830,6 @@ def _split(doc: DiscoveredDoc, raw_text: str, ocr: OCRMetrics) -> list[Provision
         if len(body) < _min_provision_chars(body):
             # a Part/Division/Schedule heading stub, or a page running-header/footer
             # ("Privacy Act 1988 2", "2020 Ed.") — no substantive provision text.
-            continue
-        # drop page-furniture boundaries whose own label is a bare year ("2020 Ed.")
-        if re.fullmatch(r"(?:19|20)\d{2}[A-Za-z.]*", raw_label.strip()):
             continue
         snippet = body[:MAX_SNIPPET]
         norm = _normalise_label(raw_label, marked=marked)
