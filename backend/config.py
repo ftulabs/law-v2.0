@@ -452,6 +452,9 @@ class Settings(BaseSettings):
     # China: the instruments cac.gov.cn's search returns are ranked by their full text instead of
     # their title alone (`adapter_china._screen_full_text`; the source's `max_screen:`).
     discovery_cn_full_text_screen: bool = True
+    # China: the State Council policy library and the NPC's list of enacted texts, walked page by
+    # page and screened by full text (`adapter_cn_listing`). False = neither is asked.
+    discovery_cn_listings: bool = True
     # India Code: ask for Central sections only, and for a conjunction within one sentence
     # before anywhere in the section (`adapter_india.query_forms`). OFF: measured 2026-12-22 it
     # found as many reference laws as the phrases sent as written (one gained, one lost on

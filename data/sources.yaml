@@ -368,6 +368,38 @@ sources:
     screen_budget_s: 600
     adds_docs: 30                     # screened lane brings its own slots (discovery.discover_live)
 
+  # Two official LISTINGS read page by page (backend/pipeline/adapter_cn_listing.py). Configured:
+  # where the list is, its paging rule and the shape of a row's address. Never a document.
+  # The rows and the screen of each text are kept on disk, so a cold cache is filled over runs
+  # (the two budgets below), or ahead: python -m backend.pipeline.adapter_cn_listing --warm
+  - economy: CN
+    name: State Council policy library — ministries' documents (国务院部门文件)
+    base_url: https://www.gov.cn/zhengce/zhengceku/bmwj/
+    adapter: cn_listing
+    site: www.gov.cn
+    verified: true
+    listing_url: https://www.gov.cn/zhengce/zhengceku/bmwj/
+    page_url: https://www.gov.cn/zhengce/zhengceku/bmwj/home_{page}.htm
+    link_pattern: '^https?://www\.gov\.cn/zhengce/zhengceku/.*content_\d+\.html?$'
+    title_filter: true                # 12,570 rows; only titles on data, networks, records … are read
+    max_screen: 900
+    max_docs: 14
+    adds_docs: 14
+    probed: "2026-12-25: 629 server-rendered pages of 20 rows, 2015-10 to 2026-02 (the list has not grown since); robots.txt of www.gov.cn does not disallow the path. The library's search (sousuo.www.gov.cn) is disallowed to all and not used"
+  - economy: CN
+    name: National People's Congress — enacted texts (法律文件)
+    base_url: http://www.npc.gov.cn/npc/c2/c12435/c12488/
+    adapter: cn_listing
+    site: www.npc.gov.cn
+    verified: true
+    listing_url: http://www.npc.gov.cn/npc/c2/c12435/c12488/      # https does not answer
+    page_url: http://www.npc.gov.cn/npc/c2/c12435/c12488/index_{page}.html
+    link_pattern: '^http://www\.npc\.gov\.cn/npc/.*/t\d{8}_\d+\.html$'
+    title_filter: false               # statutes only, each read: their names seldom say "data"
+    max_docs: 18
+    adds_docs: 18
+    probed: "2026-12-25: 50 server-rendered pages of 30 rows, back to 2012-12 (the site shows no more than 50); robots.txt disallows one named spider only. flk.npc.gov.cn is another host and is not asked"
+
   - economy: CN
     name: National Laws and Regulations Database (NPC)
     base_url: https://flk.npc.gov.cn
