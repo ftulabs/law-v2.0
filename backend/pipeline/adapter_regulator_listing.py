@@ -54,6 +54,7 @@ import threading
 import time
 import urllib.parse
 from dataclasses import dataclass, field
+from functools import lru_cache
 from typing import Callable, Iterable, Sequence
 
 from ..config import settings
@@ -269,6 +270,20 @@ def page_title(html: str) -> str:
     return max(_clean(m.group(1)).split(" | "), key=len).strip() if m else ""
 
 
+def without_a_file(html: str, page_url: str, link_pattern: str) -> str:
+    """The page without the table rows that link to a document of their own. Where every row also
+    carries a "view all" link, only a row with no file has a page that is worth opening: of the
+    50 rows India's Department of Financial Services lists, 32 name their file (2026-12-27)."""
+    from bs4 import BeautifulSoup
+    rx = re.compile(link_pattern, re.I)
+    soup = BeautifulSoup(html or "", "html.parser")
+    for tr in soup.find_all("tr"):
+        if any(rx.search(urllib.parse.urljoin(page_url, a["href"]))
+               for a in tr.find_all("a", href=True)):
+            tr.decompose()
+    return str(soup)
+
+
 def follow_links(html: str, page_url: str, follow_pattern: str) -> list[str]:
     """Sub-listing pages (a category's "see all" page) linked from a listing page."""
     rx = re.compile(follow_pattern, re.I)
@@ -356,19 +371,23 @@ def parse_wp_items(items: list, spec: dict, base_url: str) -> list[Row]:
         if not title:
             continue
         date = str(it.get("date") or "") or None
-        media = None
+        media, url = None, None
         for path in spec.get("file_fields") or []:
             for v in _walk(it, path):
                 if isinstance(v, list):
                     v = v[0] if v else None
-                if isinstance(v, int) or (isinstance(v, str) and v.isdigit()):
+                if isinstance(v, dict):        # the file itself (`acf_format=standard`), not its id
+                    v = v.get("url") or v.get("id")
+                if isinstance(v, str) and v.startswith(("http", "/")):
+                    url = urllib.parse.urljoin(base_url, v)
+                    break
+                if v and (isinstance(v, int) or (isinstance(v, str) and v.isdigit())):  # not False
                     media = int(v)
                     break
-            if media:
+            if media or url:
                 break
-        url = None
         body = ((it.get("content") or {}).get("rendered") or "")
-        for href in re.findall(r'href="([^"\s]+)"', body):
+        for href in re.findall(r'href="([^"\s]+)"', body) if url is None else ():
             u = urllib.parse.urljoin(base_url, _html.unescape(href))
             if re.search(r"\.(pdf|docx?)(?:$|[?#])", u, re.I) and \
                     urllib.parse.urlsplit(u).netloc.lower().endswith(host.removeprefix("www.")):
@@ -679,6 +698,7 @@ def by_topic(ranked: Sequence[tuple[float, Row]], topics: Sequence[str]
 _TITLE_TOKEN = re.compile(r"[^\W\d_]{3,}", re.U)
 
 
+@lru_cache(maxsize=20000)      # one listing compares each title with hundreds of others
 def _title_tokens(title: str) -> frozenset[str]:
     low = (title or "").casefold()
     toks = set(_TITLE_TOKEN.findall(low))
@@ -692,6 +712,7 @@ _SECTION_NAMED = re.compile(r"(?:มาตรา|\bsections?|\brules?|\bregulati
                             re.I)
 
 
+@lru_cache(maxsize=20000)
 def _sections_named(title: str) -> frozenset[str]:
     return frozenset(m.translate(_THAI_DIGITS) for m in _SECTION_NAMED.findall(title or ""))
 
@@ -714,6 +735,7 @@ def boilerplate(titles: Sequence[str]) -> frozenset[str]:
 _ENTITY_SUBJECT = re.compile(r"[(\[]([^()\[\]]*?\w)\s+[–—-]\s+([^()\[\]]{4,})[)\]]")
 
 
+@lru_cache(maxsize=20000)
 def _subject_in_brackets(title: str) -> str | None:
     m = _ENTITY_SUBJECT.search(title or "")
     return _norm_title(m.group(2)) if m else None
@@ -1009,7 +1031,9 @@ def walk_listing(client, spec: dict, base_url: str, pacer: _Pacer, log: Log,
                         r.title = spec["title_template"].replace("{title}", r.title)[:400]
             added = _take(got)
             if spec.get("follow_pattern") and followed < int(spec.get("follow_max") or 10):
-                for f in follow_links(resp.text, u, spec["follow_pattern"]):
+                links_of = (without_a_file(resp.text, u, spec["link_pattern"])
+                            if spec.get("follow_rows_without_a_file") else resp.text)
+                for f in follow_links(links_of, u, spec["follow_pattern"]):
                     if f not in queue and followed < int(spec.get("follow_max") or 10):
                         queue.append(f)
                         followed += 1
@@ -1111,20 +1135,56 @@ _PRINT_NOTE = re.compile(
     re.I)
 
 
+_AMENDED_IN = re.compile(r"(?:amend|substitut|insert|omitted|w\.\s?e\.\s?f|G\.?\s?S\.?\s?R)[^\n]{0,80}?"
+                         r"\b(20\d{2})\b", re.I)
+
+
+def amended_to(text: str) -> int:
+    """The latest year an amendment noted in the text bears, 0 when it notes none. Two undated
+    files of one Rule stood on a ministry's page, one current to 2015, one to 2024."""
+    this_year = time.localtime().tm_year
+    return max((y for y in map(int, _AMENDED_IN.findall(text or "")) if y <= this_year), default=0)
+
+
 def one_print_each(kept):
     """Of the prints of ONE instrument (the original and its texts "as amended up to …"), the
     newest amended one, with the best score any of them earned. Three prints of one regulation
     are one law, and they took three of the lane's places. Pure; input order is kept."""
     groups: dict[str, list] = {}
     for k in kept:
-        base = _norm_title(_PRINT_NOTE.sub("", k[1].title)).strip(" .,()")
+        base = " ".join(re.findall(r"\w+", _norm_title(_PRINT_NOTE.sub("", k[1].title))))
         groups.setdefault(base or k[1].url, []).append(k)
     out = []
     for g in groups.values():
-        best = min(g, key=lambda k: (not _CONSOLIDATED.search(k[1].title), content_key(k[1])))
+        best = min(g, key=lambda k: (not _CONSOLIDATED.search(k[1].title),
+                                     -k[1].extra.get("amended_to", 0), content_key(k[1])))
         out.append((max(k[0] for k in g), *best[1:]))
     out.sort(key=lambda k: (-k[0], content_key(k[1])))
     return out
+
+
+#: Written after the title of a text the regulator no longer applies, so a reader sees it.
+PAST = " [withdrawn by the regulator]"
+EARLIER = " [an earlier edition]"
+_YEAR_WORD = re.compile(r"\b(?:19|20)\d{2}\b")
+
+
+def _name_without_year(title: str) -> str:
+    return " ".join(re.findall(r"[^\W\d_]+", _YEAR_WORD.sub("", _PRINT_NOTE.sub("", title or ""))
+                               .casefold()))
+
+
+def earlier_editions(rows: Sequence[Row], matched: Sequence[Row]) -> list[Row]:
+    """The listing's rows that are an earlier edition of one that `matched`: the same name, an
+    older year. An authority that re-makes its regulations every few years lists both, and an
+    assessment dated between them cites the older. Pure."""
+    def year(r: Row) -> int:
+        return max((int(y) for y in _YEAR_WORD.findall(_PRINT_NOTE.sub("", r.title))), default=0)
+    newest: dict[str, int] = {}
+    for r in matched:
+        name = _name_without_year(r.title)
+        newest[name] = max(newest.get(name, 0), year(r))
+    return [r for r in rows if 0 < year(r) < newest.get(_name_without_year(r.title), 0)]
 
 
 def _relevance(hits: int) -> float:
@@ -1204,7 +1264,7 @@ def search_regulator_listing(client, src: dict, query: str, economy: Economy, in
 
     # 1. walk
     rows: list[Row] = []
-    withdrawn: set[str] = set()                # rows the regulator lists as no longer in force
+    withdrawn: dict[str, Row] = {}             # rows the regulator lists as no longer in force
     requests = 0
     for spec in src.get("listings") or []:
         got, n = walk_listing(client, spec, base, pacer, log, out_of_time)
@@ -1213,7 +1273,9 @@ def search_regulator_listing(client, src: dict, query: str, economy: Economy, in
             if not got:
                 log(f"{TAG}: {name}: the list of withdrawn instruments did not arrive — "
                     f"a withdrawn one may be returned")
-            withdrawn |= {r.url for r in got}
+            for r in got:
+                r.extra["spec"] = spec
+                withdrawn.setdefault(r.url, r)
             continue
         for r in got:
             r.extra["spec"] = spec
@@ -1238,133 +1300,175 @@ def search_regulator_listing(client, src: dict, query: str, economy: Economy, in
     rows = [r for r in rows if r not in blocked]
 
     # 2. pre-rank by title
-    ranked = prerank(rows, terms, run_inds, economy=economy.value, indicators=indicators)
+    def in_order(some: list[Row]) -> list[tuple[float, Row]]:
+        out = prerank(some, terms, run_inds, economy=economy.value, indicators=indicators)
+        return by_topic(out, src["title_topics"]) if src.get("title_topics") else out
 
-    if src.get("title_topics"):
-        ranked = by_topic(ranked, src["title_topics"])
+    ranked = in_order(rows)
 
-    # 3. screen the best by full text (cached by URL)
+    # 3. screen the best by full text (cached by URL). Reading gets at least half the budget
+    # whatever the listing took: on 2026-12-25 the Reserve Bank's yearly index used all of its
+    # 480 s, and the lane returned nothing although every text it needed was already stored.
+    stop_at = max(started + budget, time.monotonic() + budget / 2)
     cache = _load()
     max_screen = int(src.get("max_screen") or _DEFAULT_MAX_SCREEN)
     title_only = (src.get("screen") or "text") == "title"
-    results: list[tuple[Row, dict, str, float]] = []
     screened_now = cached_hits = unreadable = failed = 0
     unscreened = 0
     refusing: dict[str, int] = {}              # host -> requests in a row it did not answer
-    for pos, (pre, r) in enumerate(ranked[:max_screen]):
-        if out_of_time():
-            unscreened = len(ranked[:max_screen]) - pos
-            break
-        rec = cache.get(r.url)
-        if rec and rec.get("v") == SCREEN_VERSION and rec.get("terms") == tkey and not title_only:
-            cached_hits += 1
-            results.append((r, rec.get("ind") or {}, rec.get("mode", "text"), pre))
-            if rec.get("doc_url"):
-                r.extra["doc_url"] = rec["doc_url"]
-            if rec.get("title"):
-                r.title = rec["title"]
-            if "is_pdf" in rec:
-                r.extra["is_pdf"] = rec["is_pdf"]
-            r.extra["pages"] = rec.get("pages", 0)
-            continue
-        if title_only:
-            results.append((r, screen_title(r.title, terms), "title", pre))
-            continue
-        url = r.url
-        if r.media_id:
-            url = _resolve_media(client, r, r.extra.get("spec") or {}, base, pacer, log)
+
+    def screen(some: Sequence[tuple[float, Row]]) -> list[tuple[Row, dict, str, float]]:
+        nonlocal requests, screened_now, cached_hits, unreadable, failed, unscreened
+        results: list[tuple[Row, dict, str, float]] = []
+        for pre, r in some:
+            rec = cache.get(r.url)
+            if rec and rec.get("v") == SCREEN_VERSION and rec.get("terms") == tkey and not title_only:
+                cached_hits += 1
+                results.append((r, rec.get("ind") or {}, rec.get("mode", "text"), pre))
+                if rec.get("doc_url"):
+                    r.extra["doc_url"] = rec["doc_url"]
+                if rec.get("title"):
+                    r.title = rec["title"]
+                if "is_pdf" in rec:
+                    r.extra["is_pdf"] = rec["is_pdf"]
+                r.extra["pages"] = rec.get("pages", 0)
+                r.extra["amended_to"] = rec.get("amended_to", 0)
+                continue
+            if title_only:
+                results.append((r, screen_title(r.title, terms), "title", pre))
+                continue
+            if time.monotonic() > stop_at:         # what is stored is still used, above
+                unscreened += 1
+                continue
+            url = r.url
+            if r.media_id:
+                url = _resolve_media(client, r, r.extra.get("spec") or {}, base, pacer, log)
+                requests += 1
+                if not url or not _robots_ok(url):
+                    failed += 1
+                    continue
+            at = urllib.parse.urlsplit(url).netloc
+            if refusing.get(at, 0) >= MAX_REFUSALS:
+                failed += 1                        # a host that refuses is not asked a sixth time
+                continue
+            resp = pacer.get(client, url, log, tries=2)
             requests += 1
-            if not url or not _robots_ok(url):
+            refusing[at] = refusing.get(at, 0) + 1 if resp is None else 0
+            if resp is None:
                 failed += 1
                 continue
-        at = urllib.parse.urlsplit(url).netloc
-        if refusing.get(at, 0) >= MAX_REFUSALS:
-            failed += 1                        # a host that refuses is not asked a sixth time
-            continue
-        resp = pacer.get(client, url, log, tries=2)
-        requests += 1
-        refusing[at] = refusing.get(at, 0) + 1 if resp is None else 0
-        if resp is None:
-            failed += 1
-            continue
-        text = _pdf_text(resp.content) if _is_pdf(resp) else _html_text(resp.text)
-        linked = (r.extra.get("spec") or {}).get("document_pattern")
-        if not _is_pdf(resp) and (linked or len(text) < 3000):
-            inner = embedded_document(resp.text, url)
-            if linked:                         # the page only introduces its document
-                r.title = page_title(resp.text) or r.title
-                own = parse_html_listing(unescape_page(resp.text), url, linked)
-                inner = own[0].url if own else None
-                if inner is None and len(text) < 3000:      # and here there is none
-                    failed += 1
-                    continue
-            if inner and _robots_ok(inner):
-                r2 = pacer.get(client, inner, log, tries=2)
-                requests += 1
-                if r2 is not None and _is_pdf(r2):
-                    url, resp, text = inner, r2, _pdf_text(r2.content)
-                elif linked:                   # its document did not come: not the page instead
-                    failed += 1
-                    continue
-        if readable(text, language):
-            ind_hits, mode = screen_text(text, terms), "text"
-            # A document's own title is part of it; a cover-page-only PDF still names itself.
-            for k, v in screen_title(r.title, terms).items():
-                ind_hits.setdefault(k, {}).update({t: max(n, ind_hits.get(k, {}).get(t, 0))
-                                                   for t, n in v.items()})
-        else:
-            ind_hits, mode = screen_title(r.title, terms), "title"
-            unreadable += 1
-        _seed(url, resp, log)
-        r.extra["doc_url"] = url
-        r.extra["is_pdf"] = _is_pdf(resp)
-        r.extra["pages"] = _pages(resp.content) if _is_pdf(resp) else 0
-        cache[r.url] = {"v": SCREEN_VERSION, "terms": tkey, "ind": ind_hits, "mode": mode,
-                        "doc_url": url, "title": r.title, "is_pdf": _is_pdf(resp),
-                        "pages": r.extra["pages"]}
-        screened_now += 1
-        results.append((r, ind_hits, mode, pre))
+            text = _pdf_text(resp.content) if _is_pdf(resp) else _html_text(resp.text)
+            linked = (r.extra.get("spec") or {}).get("document_pattern")
+            if not _is_pdf(resp) and (linked or len(text) < 3000):
+                inner = embedded_document(resp.text, url)
+                if linked:                         # the page only introduces its document
+                    r.title = page_title(resp.text) or r.title
+                    own = parse_html_listing(unescape_page(resp.text), url, linked)
+                    inner = own[0].url if own else None
+                    if inner is None and len(text) < 3000:      # and here there is none
+                        failed += 1
+                        continue
+                if inner and _robots_ok(inner):
+                    r2 = pacer.get(client, inner, log, tries=2)
+                    requests += 1
+                    if r2 is not None and _is_pdf(r2):
+                        url, resp, text = inner, r2, _pdf_text(r2.content)
+                    elif linked:                   # its document did not come: not the page instead
+                        failed += 1
+                        continue
+            if readable(text, language):
+                ind_hits, mode = screen_text(text, terms), "text"
+                # A document's own title is part of it; a cover-page-only PDF still names itself.
+                for k, v in screen_title(r.title, terms).items():
+                    ind_hits.setdefault(k, {}).update({t: max(n, ind_hits.get(k, {}).get(t, 0))
+                                                       for t, n in v.items()})
+            else:
+                ind_hits, mode = screen_title(r.title, terms), "title"
+                unreadable += 1
+            _seed(url, resp, log)
+            r.extra["doc_url"] = url
+            r.extra["is_pdf"] = _is_pdf(resp)
+            r.extra["pages"] = _pages(resp.content) if _is_pdf(resp) else 0
+            r.extra["amended_to"] = amended_to(text)
+            cache[r.url] = {"v": SCREEN_VERSION, "terms": tkey, "ind": ind_hits, "mode": mode,
+                            "doc_url": url, "title": r.title, "is_pdf": _is_pdf(resp),
+                            "pages": r.extra["pages"], "amended_to": r.extra["amended_to"]}
+            screened_now += 1
+            results.append((r, ind_hits, mode, pre))
+        return results
+
+    results = screen(ranked[:max_screen])
     if screened_now:
-        _save(cache)
+        _save(cache)                           # before anything below can fail
 
     # 4. keep, rank, attribute
     kept = longest_of_a_register(one_print_each(rank_screened(results, run_inds)),
                                  lambda r: r.extra.get("pages", 0))
     max_docs = int(src.get("max_docs") or _DEFAULT_MAX_DOCS)
-    docs: list[DiscoveredDoc] = []
     shown: list[str] = []
     common = boilerplate([r.title for _, r in ranked])
-    if src.get("title_topics"):
-        kept = [(s + _TOPIC_BONUS * bool(topic_count(r.title, src["title_topics"])), r, m, mode)
-                for s, r, m, mode in kept]
-        kept.sort(key=lambda k: -k[0])
-    # Consolidated prints first among equals, so the copy that is demoted is the bare one.
-    kept.sort(key=lambda k: not _CONSOLIDATED.search(k[1].title))
-    for score, r, mine, mode in kept:
-        # A per-entity copy of an instrument already kept ranks below every distinct one —
-        # the score is what the run's final cut sorts by, so the demotion has to live there.
-        if amends_only(r.title) or any(near_duplicate(r.title, t, ignore=common) for t in shown):
-            score -= 0.15
-        else:
-            shown.append(r.title)
-        url = r.extra.get("doc_url") or r.url
-        if url.startswith("wp-media:"):
-            continue
-        is_pdf = r.extra.get("is_pdf")
-        if is_pdf is None:
-            is_pdf = bool(re.search(r"\.pdf(?:$|[?#&])", url, re.I))
-        d = portal.make_doc(economy, url, r.title, name, law_name=r.title,
-                            fmt=DocFormat.PDF_TEXT if is_pdf else DocFormat.HTML,
-                            score=round(min(0.95, score), 4))
-        d.document_family = _family(r, economy) or d.document_family
-        for ind, ts in mine.items():
-            for t in ts:
-                PI.attribute(d, PI.Term(t, (ind,)))
-        docs.append(d)
+
+    def as_docs(some: list, note: str = "") -> list[DiscoveredDoc]:
+        if src.get("title_topics"):
+            some = [(s + _TOPIC_BONUS * bool(topic_count(r.title, src["title_topics"])), r, m, mode)
+                    for s, r, m, mode in some]
+            some.sort(key=lambda k: -k[0])
+        # Consolidated prints first among equals, so the copy that is demoted is the bare one.
+        some.sort(key=lambda k: not _CONSOLIDATED.search(k[1].title))
+        out: list[DiscoveredDoc] = []
+        for score, r, mine, mode in some:
+            # A per-entity copy of an instrument already kept ranks below every distinct one —
+            # the score is what the run's final cut sorts by, so the demotion has to live there.
+            if note or amends_only(r.title) or \
+                    any(near_duplicate(r.title, t, ignore=common) for t in shown):
+                score -= 0.15
+            else:
+                shown.append(r.title)
+            url = r.extra.get("doc_url") or r.url
+            if url.startswith("wp-media:"):
+                continue
+            is_pdf = r.extra.get("is_pdf")
+            if is_pdf is None:
+                is_pdf = bool(re.search(r"\.pdf(?:$|[?#&])", url, re.I))
+            d = portal.make_doc(economy, url, r.title + note, name, law_name=r.title,
+                                fmt=DocFormat.PDF_TEXT if is_pdf else DocFormat.HTML,
+                                score=round(min(0.95, score), 4))
+            d.document_family = _family(r, economy) or d.document_family
+            for ind, ts in mine.items():
+                for t in ts:
+                    PI.attribute(d, PI.Term(t, (ind,)))
+            out.append(d)
+        out.sort(key=lambda d: -float(d.relevance_score or 0.0))
+        return out
+
     # The lane's own cut keeps a floor per indicator (the same rule as the run's final cut), so
     # one indicator's long regulations cannot take every slot the lane brings.
-    docs.sort(key=lambda d: -float(d.relevance_score or 0.0))
-    docs = PI.cap_with_floor(docs, max_docs, run_inds)
+    every = as_docs(kept)
+    docs = PI.cap_with_floor(every, max_docs, run_inds)
+
+    # 5. texts no longer in force, in places of their own ON TOP of `max_docs`
+    past: list[DiscoveredDoc] = []
+    if src.get("past_docs"):
+        slots = int(src["past_docs"])
+        have = {d.source_url for d in docs}
+        # By their titles, over the whole listing: a copy of a newer text stands behind every
+        # distinct instrument, so most of them were never among the rows read above.
+        older = earlier_editions(rows, [r for _, r, _, _ in kept])
+        read = screen(in_order(older)[: 3 * slots])
+        past = [d for d in as_docs(one_print_each(rank_screened(read, run_inds)), EARLIER)
+                if d.source_url not in have][:slots]
+        since = int(src.get("past_since") or 0)
+        old = [r for r in withdrawn.values()
+               if (year_of(r.date or "") or 0) >= since and not is_noise(r.title)
+               and (not src.get("title_topics") or topic_count(r.title, src["title_topics"]))
+               and _robots_ok(r.url)]
+        stop_at = max(stop_at, time.monotonic() + budget / 4)
+        read = screen(in_order(old)[: int(src.get("past_screen") or _DEFAULT_MAX_SCREEN)])
+        past += PI.cap_with_floor(as_docs(one_print_each(rank_screened(read, run_inds)), PAST),
+                                  slots - len(past), run_inds) if slots > len(past) else []
+        docs += past
+    if screened_now:
+        _save(cache)
     host = urllib.parse.urlsplit(base).netloc
     log(f"{TAG} {host}: walked {walked} row(s) in {requests} request(s)"
         + (f", {len(blocked)} refused by robots.txt" if blocked else "")
@@ -1375,7 +1479,8 @@ def search_regulator_listing(client, src: dict, query: str, economy: Economy, in
         + (f", {failed} unreachable" if failed else "")
         + (f", {unscreened} NOT screened (time budget {budget:.0f}s; the ranking will change "
            f"when a later run reads them)" if unscreened else "")
-        + f"; {len(kept)} matched pillar indicator(s); returning {len(docs)}: "
+        + f"; {len(kept)} matched pillar indicator(s); returning {len(docs)}"
+        + (f" ({len(past)} no longer in force)" if past else "") + ": "
         + "; ".join(d.title[:50] for d in docs[:4]))
     return docs
 
@@ -1431,6 +1536,26 @@ def _bitstream_pdf(client, item: dict) -> str | None:
 _RULE_NAME = re.compile(r"^(?:the\s+)?(.*?\b(?:rules|regulations)\b[\s,.(]*(?:18|19|20)\d{2})\b(.*)$",
                         re.I | re.S)
 _DMY = re.compile(r"\b(\d{1,2})[./-](\d{1,2})[./-]((?:19|20)\d{2})\b")
+
+
+def _rule_subject(title: str) -> str:
+    """What names a Rule and every amendment of it alike: "The Chit (Accounts) Second Amendment
+    Rules, 2019" and "Chapter IV - The Chit (Accounts) Rules, 2014" are both "chit accounts"."""
+    t = re.sub(r"^.*?[–—-]\s+(?=the\b)", "", title or "", flags=re.I)
+    m = re.match(r"(.*?)[\s(]*\b(?:(?:first|second|third|fourth|fifth|sixth)\s+)?"
+                 r"(?:amendments?|rules?|regulations?)\b", t, re.I | re.S)
+    words = re.findall(r"[a-z]+", (m.group(1) if m else t).lower())
+    return " ".join(w for w in words if w not in ("the", "of", "and"))
+
+
+def changes_rule(title: str, rule: str) -> bool:
+    """`title` names an amendment of `rule`. Some are filed under the Rule's own name with the
+    amending year ("… Rules, 2023" for Rules of 2005), so a later year says it too. Pure."""
+    if _rule_subject(title) != _rule_subject(rule):
+        return False
+    def year(t: str) -> int:
+        return max((int(y) for y in _YEAR_WORD.findall(t)), default=0)
+    return amends_only(title) or 0 < year(rule) < year(title)
 
 
 def one_rule_each(ranked: Sequence, title_of: Callable) -> list:
@@ -1556,27 +1681,56 @@ def search_in_subordinate(client, src: dict, query: str, economy: Economy, indic
     from ..rdtii import instrument
     keep = [r for r in ranked if instrument.classify(A._md(r["item"], "dc.title")) not in
             (instrument.Status.DRAFT, instrument.Status.REPEALED)]
-    keep = [r for r in keep if not amends_only(A._md(r["item"], "dc.title"))
-            and not _STAFF_RULES.search(A._md(r["item"], "dc.title"))]
+    keep = [r for r in keep if not _STAFF_RULES.search(A._md(r["item"], "dc.title"))]
+    keep = [r for r in keep if not amends_only(A._md(r["item"], "dc.title"))]
     keep = one_rule_each(keep, lambda r: A._md(r["item"], "dc.title"))
     keep = in_turn(keep, run_inds, lambda r, i: r["by"].get(i, 0.0))
     docs: list[DiscoveredDoc] = []
-    limit = int(src.get("max_docs") or 8)
-    for rec in keep[: 2 * limit]:              # an item without a readable PDF takes no place
-        if len(docs) >= limit:
-            break
-        it = rec["item"]
-        pdf = _bitstream_pdf(client, it)
-        requests += 2
-        if not pdf:
+
+    def fill(some: Sequence[dict], limit: int, behind: float = 0.0) -> None:
+        nonlocal requests
+        full = len(docs) + limit
+        for rec in some[: 2 * limit]:          # an item without a readable PDF takes no place
+            if len(docs) >= full:
+                break
+            it = rec["item"]
+            pdf = _bitstream_pdf(client, it)
+            requests += 2
+            if not pdf:
+                continue
+            title = A._md(it, "dc.title") or it.get("name") or ""
+            score = _relevance(sum(len(v) for v in rec["ind"].values()) * 2) - behind
+            d = portal.make_doc(economy, pdf, title, name, law_name=title,
+                                fmt=DocFormat.PDF_TEXT, score=round(score, 4))
+            for ind, ts in rec["ind"].items():
+                for term in ts:
+                    PI.attribute(d, PI.Term(term, (ind,)))
+            docs.append(d)
+
+    fill(keep, int(src.get("max_docs") or 8))
+    # India Code never works an amendment into the Rule it changes, so the Rule alone is the text
+    # as first made. Its amendments are asked for by its name, one request a Rule, and returned in
+    # places of their own ON TOP of `max_docs`, one Rule after another (2026-12-27).
+    extra = int(src.get("amendment_docs") or 0)
+    per_rule: list[list[dict]] = []
+    for d in list(docs) if extra else ():
+        title = d.law_name or d.title
+        subject = _rule_subject(title)
+        if len(subject.split()) < 2 or _DMY.search(title):     # "… as on 22.10.2025": worked in
             continue
-        title = A._md(it, "dc.title") or it.get("name") or ""
-        d = portal.make_doc(economy, pdf, title, name, law_name=title, fmt=DocFormat.PDF_TEXT,
-                            score=_relevance(sum(len(v) for v in rec["ind"].values()) * 2))
-        for ind, ts in rec["ind"].items():
-            for term in ts:
-                PI.attribute(d, PI.Term(term, (ind,)))
-        docs.append(d)
+        try:
+            _, items = A._objects(A._get(
+                client, "/discover/search/objects", dsoType="item", size=40,
+                query=_sub_query((), f"dc.title:({' AND '.join(subject.split())})", colls)))
+            requests += 1
+        except Exception:                      # noqa: BLE001 — the Rule itself still stands
+            continue
+        same = [it for it in items if A.is_central(it) and changes_rule(A._md(it, "dc.title"), title)]
+        same.sort(key=lambda it: A._md(it, "dc.date.issued", "dc.date") or "", reverse=True)
+        of_rule = {i: {t: 1 for t in d.found_by_terms or [subject]} for i in d.found_by_indicators}
+        per_rule.append([{"item": it, "ind": of_rule} for it in same])
+    turns = [q[k] for k in range(max(map(len, per_rule), default=0)) for q in per_rule if k < len(q)]
+    fill(turns, extra, behind=0.15)
     log(f"[discovery] in_subordinate: India Code Rules/Regulations, {len(acts)} found Act(s) "
         f"({'; '.join(a[:40] for a in acts[:3])}…) + whole index: {len(order)} phrase(s) and "
         f"{len(asks) - len(order) * len(scopes)} title subject(s), "

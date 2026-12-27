@@ -29,7 +29,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from ..config import settings
 from ..export import source_file
-from . import robots
+from . import robots, tls
 
 Log = Callable[[str], None]
 #: Share of the text's samples that must stand in the published file. Below 1.0 because a PDF puts
@@ -259,7 +259,7 @@ def collect(mappings, log: Log = print) -> dict[str, int]:
     if not todo:
         return count
     import httpx                                                  # noqa: PLC0415
-    tools: dict = {"source": _source_entry, "client": httpx.Client(
+    tools: dict = {"source": _source_entry, "client": httpx.Client(verify=tls.context(), 
         headers={"User-Agent": settings.crawl_user_agent}, follow_redirects=True, timeout=60)}
     refused: set[str] = set()
     try:

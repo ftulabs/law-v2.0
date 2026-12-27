@@ -200,3 +200,31 @@ def test_a_piece_of_the_cover_does_not_replace_the_portals_title():
     for cover in ("CODE OF PRACTICE", "PROTECTION CODE", "CODE OF PRACTICE ON PERSONAL DATA"):
         assert name(aviation, cover) == aviation
     assert not extraction._names_no_instrument("Personal Data Protection Regulations 2021")
+
+
+# ─────────────────────── regulators' directions and circulars (2026-12-27) ───────────────────────
+_BODY = "The bank shall carry out the step described here and keep a note of having done so. "
+
+
+def _india(title: str, text: str):
+    return _split(_doc(title), text)
+
+
+def test_paragraphs_win_when_the_dotted_numbers_stand_only_in_an_annex():
+    """An order annexed to a direction numbers itself 3.1, 3.2; the direction's own paragraphs were
+    one unit. A mark of a footnote numbered over 99 may stand between a number and its text."""
+    body = "\n".join(f"{n}.\n{100 + n}\n{_BODY * 4}" for n in range(1, 21))
+    annex = "\n".join(f"{a}.{b} {_BODY}" for a in (3, 4) for b in (1, 2, 3))
+    got = [p.article_section for p in _india("Master Direction - Customer Records Direction, 2016",
+                                             f"{body}\nOrder of the Government\n{annex}\n")]
+    assert [g for g in got if g.startswith("Paragraph")][:20] == [f"Paragraph {n}" for n in range(1, 21)]
+
+
+def test_a_circular_keeps_its_own_paragraphs_and_names_the_annex_of_a_clause():
+    cover = f"Dear Sir,\n{_BODY}\n" + "\n".join(f"{n}. {_BODY * 3}" for n in range(2, 6))
+    annex = "\n".join(f"{a}.{b} {_BODY * 2}" for a in range(1, 7) for b in (1, 2))
+    text = f"{cover}\nYours faithfully,\nChief General Manager\nAnnex I\n{annex}\nAnnex II\n{annex}\n"
+    got = [p.article_section for p in _india("Circular on Cyber Security Controls", text)]
+    assert "Paragraph 5" in got                                 # was in no unit
+    assert "Paragraph 1.1 (Annex I)" in got and "Paragraph 1.1 (Annex II)" in got
+    assert len(got) == len(set(got))

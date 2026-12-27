@@ -24,9 +24,11 @@ _LIST_ITEM = 200
 # A Reserve Bank direction prints some numbers alone on their line, the text under them ("18." ⏎
 # "Data formats"). Unseen, they broke the count: after four in a row no later number continued it,
 # and paragraphs 15 to 49 of the Credit Information Companies direction were all "Paragraph 14".
-# A footnote mark may stand between the two lines; "lssue" is a scan's "Issue".
+# A footnote mark may stand between the two lines (up to three figures: the customer-identification
+# direction carries 164 notes, and read with two its paragraphs 1 to 74 were one, 2026-12-27);
+# "lssue" is a scan's "Issue".
 _NUMBER = re.compile(r"(?m)^[^\S\n]*(\d{1,3})(?:([.)])(?![\d.])[^\S\n]*(?=[A-Z“\"‘'(\[])"
-                     r"|(\.)[^\S\n]*\n\s*(?:\d{1,2}[^\S\n]*\n\s*)?(?=[A-Z“\"‘'(\[]|l[ns][a-z]))")
+                     r"|(\.)[^\S\n]*\n\s*(?:\d{1,3}[^\S\n]*\n\s*)?(?=[A-Z“\"‘'(\[]|l[ns][a-z]))")
 _HEAD = re.compile(
     r"(?m)^[^\S\n]*(MODULE|PART|CHAPTER|SECTION|ANNEXURE|ANNEX|APPENDIX|SCHEDULE)"
     r"(?:[^\S\n]+NO)?[^\S\n.:–-]{0,3}[.:–-]?[^\S\n]*(\d{1,2}|[IVXL]{1,6}|[A-Z])(?![A-Za-z0-9])[^\n]{0,100}$")
@@ -122,9 +124,12 @@ def split(text: str) -> list[tuple[int, str]] | None:
         if first == 1 or word in _ANNEXED or word == "MODULE":
             stretches.append([pos, f"{word.capitalize()} {n}"])
     out: list[tuple[int, str]] = []
-    several = sum(1 for a in range(len(stretches))
-                  if any(stretches[a][0] <= p < (stretches[a + 1][0] if a + 1 < len(stretches)
-                                                else len(text)) for p, _ in nums)) > 1
+    counted = [name for (a, name), (b, _) in zip(stretches, [*stretches[1:], [len(text), ""]])
+               if any(a <= p < b for p, _ in nums)]
+    # One count under a heading after a covering letter's own "2." runs on through every later
+    # chapter: paragraph 46 stands in Chapter VII, and was cited "(Chapter I)" where it began.
+    several = len(counted) > 1 and not (
+        len(counted) == 2 and not counted[0] and counted[1].startswith(("Part", "Chapter", "Section")))
     for k, (a, name) in enumerate(stretches):
         b = stretches[k + 1][0] if k + 1 < len(stretches) else len(text)
         here = [c for c in marks if a <= c[0] < b]

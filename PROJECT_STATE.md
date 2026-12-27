@@ -180,11 +180,20 @@ Priority order. `[ ]` not started · `[~]` in progress · `[x]` done (move to §
   rbi.org.in, sebi.gov.in, meity.gov.in (WP REST), India Code RULE/REGULATION collections
   (`in_subordinate`), ncsa.or.th, bot.or.th, mdes.go.th. **Out, disclosed:** irdai.gov.in,
   pfrda.org.in, drive.ncsa.or.th (robots refuse); cert-in.org.in, mca.gov.in (unreachable);
-  dot.gov.in (file ids 404); pdpc.or.th, nbtc.go.th, moph.go.th, creditinfocommittee.or.th
+  pdpc.or.th, nbtc.go.th, moph.go.th, creditinfocommittee.or.th
   (bot challenge — not attempted). Open: IFSCA's top-10 cut is unstable run to run; RBI's 2025
   consolidation renamed the directions the gold cites; Thai gazette PDFs had a garbled text
   layer (title-only screening; repaired 2026-12-23, `thai_text.py`, screening not re-measured). **Nothing in the discovery work has been graded end to end —
   the 93/448 hit baseline is unchanged until a full run on `ml`.**
+- **India's regulators, second pass (2026-12-27).** Three official portals added: dot.gov.in (its
+  file ids are entries of a collection of their own), dor.gov.in (Rules with every amendment worked
+  in) and financialservices.gov.in (sends the wrong issuer certificate; `pipeline/tls.py` supplies
+  it, checking stays on). A regulator lane can also return texts NO LONGER IN FORCE (`past_docs`):
+  the Reserve Bank's list of withdrawn texts, and the older edition of a regulation re-made. They
+  sit on top of the in-force places and carry a note in the document title; **the export does not
+  show that status yet.** India Code amendments are returned beside their Rule. Still missing: the
+  Companies (Management and Administration) Rules as first made: India Code's entry has no file
+  attached and mca.gov.in does not resolve from here; its amendments alone are not returned.
 - **Roles + review (commits 0b67166, b990fae):** "Check the quote" pane (law text beside the
   result, quote highlighted, exact / approximate / not found) and `quote_verdicts` keyed to
   survive re-runs; researcher surface (latest result only, no run controls, enforced

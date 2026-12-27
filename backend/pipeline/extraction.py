@@ -1744,6 +1744,10 @@ def _boundaries(text: str, economy=None, family: str | None = None) -> list[tupl
             # are recognised from the text alone; in India and Singapore only a document that IS
             # a guideline, direction, code, licence or circular is tried, so no Act's path moves.
             clauses = clause_outline.split(text)
+            if clauses and economy != Economy.MY and _missed_the_body(text, clauses):
+                clauses = None
+            if clauses and economy == Economy.IN:
+                clauses = _cover_and_annexes(text, clauses, named=bool(annexes))
             if clauses:
                 return annex_outline.merge(text, [(pos, pos, label, False) for pos, label in clauses], annexes)
         if economy != Economy.MY and family in _OUTLINED:
@@ -2207,6 +2211,66 @@ _SUBSIDIARY_UNIT = [
     (re.compile(r"\bregulations\b(?:\s*,?\s*\d{4})?\s*$", re.I), "Regulation"),
     (re.compile(r"\border\b(?:\s*,?\s*\d{4})?\s*$", re.I), "Article"),
 ]
+
+
+def _missed_the_body(text: str, clauses: list[tuple[int, str]]) -> bool:
+    """The clauses "3.1", "3.2" belong to something ANNEXED, and the instrument itself numbers its
+    paragraphs 1, 2, 3. A customer-identification direction prints a government order numbered that
+    way in its annex, and its own 74 paragraphs were one unit of 130,000 characters (2026-12-27;
+    of 360 stored Reserve Bank texts this changes one)."""
+    def longest(bounds) -> int:
+        ends = [*(p for p, _ in bounds), len(text)]
+        return max(b - a for a, b in zip(ends, ends[1:]))
+    if longest(clauses) <= len(text) / 4:
+        return False
+    paragraphs = paragraph_outline.split(text)
+    return bool(paragraphs) and longest(paragraphs) < longest(clauses) / 2
+
+
+_ANNEX_LINE = re.compile(r"(?m)^[ \t]*(Annex(?:ure)?|Appendix)[ \t–-]*([IVX]{1,4}|\d{1,2}|[A-Z])[ \t]*$")
+
+
+def _cover_and_annexes(text: str, clauses: list[tuple[int, str]],
+                       named: bool = False) -> list[tuple[int, str]]:
+    """A circular whose clauses all stand in its annexes. Its own numbered paragraphs, printed
+    before the first clause, were in no unit at all; and each annex counts from 1.1 again, so
+    "Paragraph 1.1" was cited three times over (2026-12-27: the graded cyber-security framework
+    for co-operative banks, whose paragraph 5 is what makes its four annexes binding). `named`:
+    `annex_outline` found the annexes and names them itself."""
+    first = clauses[0][0]
+
+    def annexes(a: int, b: int) -> list[tuple[int, str]]:
+        return [(m.start(), f"{m.group(1)} {m.group(2)}") for m in _ANNEX_LINE.finditer(text, a, b)
+                if annex_outline._stands_alone(text, m.start(), m.end())]
+
+    cover = paragraph_outline.split(text[:first]) or []
+    if len([1 for _, label in cover if label.startswith("Paragraph")]) >= 3:
+        if not named:
+            cover += annexes(cover[-1][0], first)  # one of them may hold no numbered clause
+    else:
+        cover = []
+    if named:
+        return cover + clauses
+    runs: list[list[tuple[int, str]]] = []
+    was: tuple[int, ...] = ()
+    for pos, label in clauses:
+        number = tuple(int(n) for n in re.findall(r"\d+", label))
+        if not runs or (number <= was and number[:1] == (1,)):
+            runs.append([])
+        runs[-1].append((pos, label))
+        was = number
+    if len(runs) < 2:
+        return cover + clauses
+    scoped: list[tuple[int, str]] = []
+    since = 0
+    for run in runs:
+        # A first clause takes the heading above it with it, and that may be the annex's own.
+        heads = annexes(since, max(run[0][0], text.find("\n", run[0][0])))
+        if not heads:
+            return cover + clauses         # one annex unnamed: naming the others would mislead
+        scoped += [(pos, f"{label} ({heads[-1][1]})") for pos, label in run]
+        since = run[-1][0]
+    return cover + scoped
 
 
 #: Families whose own numbering is an outline ("4.2.1"), not a statute's margin numbers.

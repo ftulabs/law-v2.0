@@ -374,17 +374,17 @@ def test_content_key_puts_the_newest_first_and_undated_rows_last():
 
 
 def test_rows_left_unscreened_by_the_time_budget_are_reported(monkeypatch, fake_site):
-    """The clock runs out after the walk: the lane must say how many rows it did not read,
+    """The clock runs out while reading: the lane must say how many rows it did not read,
     because a later run that reads them will rank differently."""
     now = {"t": 0.0}
     monkeypatch.setattr(R.time, "monotonic", lambda: now["t"])
-    real = R.prerank
+    real = R.screen_text
 
-    def slow_prerank(*a, **k):
+    def slow_read(*a, **k):
         now["t"] = 1000.0
         return real(*a, **k)
 
-    monkeypatch.setattr(R, "prerank", slow_prerank)
+    monkeypatch.setattr(R, "screen_text", slow_read)
     lines: list[str] = []
     R.search_regulator_listing(None, _src(), "", Economy.IN, get_indicators(7), log=lines.append)
     assert any("NOT screened (time budget" in ln for ln in lines)
@@ -704,3 +704,139 @@ def test_singapore_reads_its_regulators_live_on_their_own_places():
                                                       "https://www.imda.gov.sg"}
     for s in srcs.values():
         assert 0 < s["max_docs"] == s["adds_docs"] <= 16
+
+
+# ─────────────────────────── time, past texts, files (2026-12-27) ───────────────────────────
+def test_a_listing_that_used_the_whole_budget_still_gets_its_documents_read(monkeypatch, fake_site):
+    """The walk alone took longer than `budget_s`, and the lane returned nothing although every
+    text it wanted was one short request away, or already stored."""
+    now = {"t": 0.0}
+    monkeypatch.setattr(R.time, "monotonic", lambda: now["t"])
+    real = R.walk_listing
+
+    def slow_walk(*a, **k):
+        out = real(*a, **k)
+        now["t"] += 1000.0
+        return out
+
+    monkeypatch.setattr(R, "walk_listing", slow_walk)
+    docs = R.search_regulator_listing(None, _src(), "", Economy.IN, get_indicators(7), log=print)
+    assert any("Record Keeping" in d.title for d in docs)
+    # A second run whose clock is past every limit still uses what is stored.
+    again = R.search_regulator_listing(None, _src(budget_s=0.001), "", Economy.IN,
+                                       get_indicators(7), log=print)
+    assert {d.source_url for d in again} == {d.source_url for d in docs}
+
+
+WITHDRAWN = """
+<table><tr><td>1</td><td>EA.12/2018</td><td>Storage of Customer Records</td><td>Apr 06, 2018</td>
+ <td><a href="/Docs/View.aspx?id=101">EA.12/2018</a></td></tr>
+<tr><td>2</td><td>EA.9/2001</td><td>Customer Records of Old</td><td>May 01, 2001</td>
+ <td><a href="/Docs/View.aspx?id=105">EA.9/2001</a></td></tr></table>
+"""
+
+
+def _withdrawn_src(**over):
+    listing = _src()["listings"][0]
+    return _src(listings=[listing, {"kind": "html", "withdrawn": True, "title_cell": 2,
+                                    "url": "https://reg.example.gov/Docs/Withdrawn",
+                                    "link_pattern": r"/Docs/View\.aspx\?id=\d+"}],
+                title_topics=["records", "cybersecurity"], **over)
+
+
+def _with_withdrawn_page(monkeypatch):
+    was = portal.portal_get
+    monkeypatch.setattr(portal, "portal_get", lambda client, url, log, **kw: (
+        _Resp(WITHDRAWN) if url.endswith("/Withdrawn") else was(client, url, log, **kw)))
+
+
+def test_withdrawn_texts_stay_out_unless_the_source_asks_for_them(monkeypatch, fake_site):
+    _with_withdrawn_page(monkeypatch)
+    docs = R.search_regulator_listing(None, _withdrawn_src(), "", Economy.IN, get_indicators(7),
+                                      log=print)
+    assert docs and not any("id=101" in d.source_url for d in docs)
+
+
+def test_withdrawn_texts_take_places_of_their_own_and_are_marked(monkeypatch, fake_site):
+    _with_withdrawn_page(monkeypatch)
+    plain = R.search_regulator_listing(None, _withdrawn_src(max_docs=1), "", Economy.IN,
+                                       get_indicators(7), log=print)
+    docs = R.search_regulator_listing(None, _withdrawn_src(max_docs=1, past_docs=3, past_since=2015),
+                                      "", Economy.IN, get_indicators(7), log=print)
+    assert [d.source_url for d in docs[:1]] == [d.source_url for d in plain]    # nothing displaced
+    (past,) = docs[1:]                                       # the 2001 one is before `past_since`
+    assert past.title == "Storage of Customer Records" + R.PAST
+    assert past.law_name == "Storage of Customer Records"
+    assert past.relevance_score < docs[0].relevance_score
+
+
+def test_an_earlier_edition_is_known_by_its_name_and_older_year():
+    row = lambda t: R.Row(url=t, title=t)      # noqa: E731
+    now = row("EA (Market Brokers) Regulations, 2025 as amended up to January 12, 2026")
+    old = row("EA (Market Brokers) Regulations, 2021, as amended up to July 03, 2023")
+    other = row("EA (Warehouses) Regulations, 2019")
+    assert R.earlier_editions([now, old, other], [now]) == [old]
+    assert R.earlier_editions([now, old, other], [other]) == []
+
+
+def test_two_prints_are_one_instrument_whatever_their_commas():
+    kept = [(0.7, R.Row(url="a", title="EA (Brokers) Regulations 2025 as amended upto 05 May, 2026"),
+             {}, "text"),
+            (0.8, R.Row(url="b", title="EA (Brokers) Regulations, 2025"), {}, "text")]
+    assert [(k[0], k[1].url) for k in R.one_print_each(kept)] == [(0.8, "a")]
+
+
+def test_wordpress_file_given_as_an_object_needs_no_second_request():
+    items = [{"title": {"rendered": "Licence Agreement"}, "date": "2026-05-01",
+              "acf": {"pdf": {"id": 57, "url": "https://dept.example.gov/up/a1.pdf"}}},
+             {"title": {"rendered": "Licence Fee"}, "acf": {"pdf": 58}},
+             {"title": {"rendered": "A page with no file"}, "acf": {"pdf": False}}]
+    a, b = R.parse_wp_items(items, {"file_fields": ["acf.pdf"]}, "https://dept.example.gov")
+    assert (a.url, a.media_id) == ("https://dept.example.gov/up/a1.pdf", None)
+    assert (b.url, b.media_id) == ("wp-media:58", 58)
+
+
+def test_only_a_row_without_its_own_file_is_opened():
+    page = """<table>
+      <tr><td>Act A</td><td><a href="/files/a.pdf">a</a></td><td><a href="/group/1">all</a></td></tr>
+      <tr><td>Act B</td><td></td><td><a href="/group/2">all</a></td></tr></table>"""
+    left = R.without_a_file(page, "https://dept.example.gov/list", r"/files/[^?#]+\.pdf$")
+    assert R.follow_links(left, "https://dept.example.gov/list", r"/group/\d+$") == \
+        ["https://dept.example.gov/group/2"]
+
+
+@pytest.mark.parametrize("title", [
+    "Chapter IV - The Chit (Accounts and Audit) Rules, 2014.",
+    "Chit (Accounts and Audit) Second Amendment Rules, 2019",
+    "The Chit (Accounts and Audit) Amendment Rules"])
+def test_a_rule_and_its_amendments_share_their_subject(title):
+    assert R._rule_subject(title) == "chit accounts audit"
+
+
+@pytest.mark.parametrize("title, changes", [
+    ("The Chit (Accounts) Second Amendment Rules, 2019", True),
+    ("The Chit (Accounts) Rules, 2023", True),             # filed under the Rule's own name
+    ("Chit (Accounts) Rules, 2005", False),                # the Rule itself
+    ("The Chit (Inspection) Amendment Rules, 2019", False)])
+def test_which_items_amend_a_rule(title, changes):
+    assert R.changes_rule(title, "The Chit (Accounts) Rules, 2005") is changes
+
+
+def test_of_two_undated_files_the_one_amended_last_is_kept():
+    assert R.amended_to("Inserted by G.S.R. 12(E), dated 7th March, 2023 [w.e.f. 19.07.2024]") == 2024
+    assert R.amended_to("Made in 2023. Nothing was changed.") == 0
+    old, new = (R.Row(url=u, title="Chit (Accounts) Rules, 2005", extra={"amended_to": y})
+                for u, y in (("a", 2015), ("b", 2024)))
+    ((_, kept, *_),) = R.one_print_each([(0.9, old, {}, "text"), (0.8, new, {}, "text")])
+    assert kept is new
+
+
+def test_an_indian_amendment_is_not_a_copy_of_its_rule():
+    def doc(title, economy, url):
+        return portal.make_doc(economy, url, title, "p", law_name=title)
+    titles = ["Chit (Accounts) Rules, 2005", "Chit (Accounts) Amendment Rules, 2019",
+              "Chit (Accounts) Amendment Rules, 2023"]
+    kept = lambda e: {d.title for d in discovery._dedup_by_law_title(      # noqa: E731
+        [doc(t, e, f"https://x.example/{i}") for i, t in enumerate(titles)])}
+    assert kept(Economy.IN) == set(titles)
+    assert kept(Economy.TH) == {titles[0]}                  # unchanged elsewhere

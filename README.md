@@ -280,7 +280,7 @@ Built in and on by default — nothing to configure.
 
 - A skipped URL is logged with its reason, never dropped silently.
 - A robots.txt that answers with a server error is treated as *disallowed*, except for hosts
-  listed in [`UNREACHABLE_OVERRIDE`](backend/pipeline/robots.py#L267) (RFC 9309 §2.3.1.4: a
+  listed in [`UNREACHABLE_OVERRIDE`](backend/pipeline/robots.py#L268) (RFC 9309 §2.3.1.4: a
   server error is not a refusal). Each use is logged.
 - Where a portal gates pages behind a JavaScript challenge (Indonesia), a real browser runs the
   challenge as a visitor's browser would; robots.txt still decides which paths are fetched.
