@@ -794,3 +794,83 @@ def test_an_issue_filed_under_an_unusual_address_is_still_an_issue():
         "2015年": {"第1号": {"gname": "https://example.org/gongbao/2015/issue_1/"}}}}])
     assert G.parse_index(raw) == [(2014, "https://www.gov.cn/gongbao/2014/2012/"),
                                   (2007, "https://www.gov.cn/gongbao/201701/issue_1275/")]
+
+
+# ── the gazette by subject (2026-12-27) ──────────────────────────────────────────────────────
+
+def test_a_short_rule_with_several_duties_has_a_place_beside_long_codes(monkeypatch):
+    """The lane's order is by how many different duties a text states; a rule whose title is not
+    about networks or data is the other lane's, however many sentences it repeats."""
+    from backend.rdtii.indicators import get_indicators
+    base = "https://www.gov.cn/gongbao/content"
+    short, one, code = (f"{base}/2007/content_1.htm", f"{base}/2020/content_2.htm",
+                        f"{base}/2021/content_3.htm")
+    old = f"{base}/2001/content_0.htm"
+    disk = {G._ISSUE_CACHE: {"https://www.gov.cn/gongbao/201701/issue_1/": [
+                [short, "信息产业部令（第1号）网络邮箱服务管理办法"],
+                [old, "信息产业部令（第9号）网络邮箱服务管理办法"]],
+            "https://www.gov.cn/gongbao/2020/issue_2/": [
+                [one, "信息产业部令（第2号）网络设备管理办法"],
+                [code, "农业部令（第3号）渔船管理办法"]]},
+            "screen.json": {}}
+    texts = {short: "用户的注册信息应当保密。记录应当保存60日，并在国家有关机关依法查询时予以提供。",
+             one: "应当加强网络安全监测。" * 9, code: "资料保存期限不少于5年。" * 9,
+             old: "用户的注册信息应当保密。"}
+    asked = []
+    monkeypatch.setattr(G, "_load", lambda n: dict(disk.get(n, {})))
+    monkeypatch.setattr(G, "_save", lambda n, d: disk.__setitem__(n, d))
+    monkeypatch.setattr(G, "_fetch_cache_text", lambda u: None)
+    monkeypatch.setattr(G, "_text_of", lambda h: h)
+    monkeypatch.setattr(G.portal, "portal_get", lambda c, u, log, **k: (
+        asked.append(u), type("R", (), {"text": texts[u]}))[1])
+    src = {"min_interval_s": 0}
+    docs = G.search_cn_gazette_subject(None, src, "", Economy.CN, get_indicators(7), lambda m: None)
+    assert [d.source_url for d in docs] == [short, one]
+    assert set(docs[0].found_by_indicators) == {"P7-I1", "P7-I3", "P7-I5"}
+    assert code not in asked
+    asked.clear()
+    G.search_cn_gazette_subject(None, src, "", Economy.CN, get_indicators(7), lambda m: None)
+    assert asked == []
+
+
+def test_the_subject_lane_stands_after_the_lane_that_fills_its_cache():
+    from backend.pipeline import discovery
+    names = [s.get("adapter") for s in discovery.load_sources() if s["economy"] == "CN"]
+    assert names.index("cn_gazette") < names.index("cn_gazette_subject")
+
+
+# ── how a State Council page is cut (2026-12-27) ─────────────────────────────────────────────
+
+_POINTS = ("关于推进信息管理工作的通知\n各省有关部门：\n现通知如下：\n一、提高认识\n" + "加强管理。" * 20
+           + "\n二、强化管理\n（一）保障安全。各地要落实数据安全管理责任制，加强监测和预警。\n"
+           + "定期评估风险。" * 12 + "\n三、优化服务\n" + "方便群众办事。" * 14 + "\n2024年3月19日")
+
+
+def _cut(text, name="关于推进信息管理工作的通知"):
+    from backend.pipeline.extraction import extract_provisions
+    from backend.schemas import DiscoveredDoc, DocFormat, OCRMetrics
+    doc = DiscoveredDoc(doc_id="CN-x", economy=Economy.CN, title=name, law_name=name, portal="x", fmt=DocFormat.HTML,
+                        source_url="https://www.gov.cn/zhengce/zhengceku/1/content_1.htm")
+    return extract_provisions(doc, text, OCRMetrics(engine="none"))
+
+
+def test_a_notice_without_articles_is_cited_by_its_numbered_points():
+    units = _cut(_POINTS)
+    assert [u.article_section for u in units] == ["一、", "二、", "三、"]
+    assert units[1].verbatim_snippet.startswith("二、强化管理") and "（一）保障安全" in units[1].verbatim_snippet
+
+
+def test_a_page_that_prints_its_document_twice_is_read_once():
+    twice = "首页\n" + _POINTS + "\n" + _POINTS.replace("推进信息管理", "推进\n信息管理") + "\n回到顶部"
+    units = _cut(twice)
+    assert [u.article_section for u in units] == ["一、", "二、", "三、"]
+    assert sum(u.verbatim_snippet.count("责任制") for u in units) == 1
+
+
+def test_an_annex_with_its_own_count_leaves_the_text_whole():
+    annex = "附件\n一、申报条件\n" + "具备相应能力。" * 9 + "\n二、材料\n" + "提交申请表格。" * 7
+    assert {u.article_section for u in _cut(_POINTS + "\n" + annex)} == {"(document)"}
+
+
+def test_answers_to_the_press_are_still_no_instrument():
+    assert _cut(_POINTS, "数据安全管理办法答记者问") == []
