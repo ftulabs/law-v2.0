@@ -386,7 +386,10 @@ def _pick_best(docs: list[DiscoveredDoc]) -> DiscoveredDoc:
         # Prefer English over Bahasa Malaysia (English-only cross-encoder), and a direct PDF
         # over an act-detail landing page (it still resolves, but the PDF needs no round-trip)
         english = 0 if (d.economy.value == "MY" and _is_malay_my(d)) else 1
-        direct_pdf = 1 if d.source_url.lower().endswith(".pdf") else 0
+        # — except in China, whose pages print the text itself: there the PDF is a ministry's
+        # attachment, with its lines broken mid-sentence (2026-12-27).
+        direct_pdf = 1 if (d.source_url.lower().endswith(".pdf")
+                           and d.economy.value != "CN") else 0
         # A proper law-name title ("… Regulations 2021") beats a section-heading or UUID
         # title ("Transfer of Personal Data Outside Singapore"), so the kept doc is named.
         has_lawname = 1 if _LAW_NAME_HINT_RE.search(_clean_title(d.title)) else 0

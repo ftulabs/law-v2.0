@@ -329,6 +329,38 @@ def screen_p7_indicators(text: str) -> dict[str, int]:
     return out
 
 
+#: The same duties in the words `_P7_RULES` does not know. Kept APART from `screen`: its counts
+#: order the gazette lane's rows and are cached for 6,352 texts, so a new pattern there would
+#: reorder what every run returns and re-read two hours of pages. Found 2026-12-27 by reading
+#: ministry texts the counts had put at 0 or 1: a service that must keep its records 60 DAYS and
+#: keep users' REGISTRATION information confidential; a platform told to keep its network logs
+#: "as the law requires", with no figure; a registry told to run a DATA-SECURITY responsibility
+#: system with monitoring, risk assessment and back-up.
+_P7_WIDE: tuple[tuple[str, re.Pattern, re.Pattern], ...] = (
+    ("P7-I1", re.compile(r"(?:用户|客户|注册|患者|学生|会员|当事人|消费者|身份)[^。；，,]{0,8}(?:信息|资料)|隐私"),
+     re.compile(r"保密|泄露|非法(?:使用|提供|获取)|保护")),
+    ("P7-I2", re.compile(r"(?:数据|信息|系统|网络)[^。；，,]{0,4}安全"),
+     re.compile(r"责任制|制度|监测|预警|风险评估|评测|备份|防护|防范|应急|漏洞|审计|加密")),
+    ("P7-I3", re.compile(r"数据|信息|记录|日志|档案|资料|凭证"),
+     re.compile(r"(?:保存|留存|保管)[^。；]{0,20}[0-9一二三四五六七八九十百]+(?:日|天|个?月)"
+                r"|(?:保存|留存)[^。；，,]{0,8}(?:日志|记录)")),
+    ("P7-I5", re.compile(r"数据|信息|资料|记录"),
+     re.compile(r"(?:国家|司法|执法|监管|监察|公安)[^。；，,]{0,6}(?:机关|机构|部门)[^。；]{0,30}"
+                r"(?:调取|查询|查阅|技术支持|协助)")),
+)
+
+
+def screen_p7_wide(text: str) -> dict[str, int]:
+    """`screen_p7_indicators`, with the wordings of `_P7_WIDE` added."""
+    out = screen_p7_indicators(text)
+    for ind, obj, duty in _P7_WIDE:
+        n = sum(1 for s in _SENTENCE_SPLIT.split(text or "")
+                if len(s) >= 6 and obj.search(s) and duty.search(s))
+        if n:
+            out[ind] = max(n, out.get(ind, 0))
+    return out
+
+
 def screened_indicators(rec: dict, pillars) -> list[str] | None:
     """Indicator ids the screen admitted this record for, in pillar order. None when pillar 7
     is asked for and the record predates `p7_ind` (it must be re-screened to say)."""
@@ -572,6 +604,92 @@ def _attribute(client, docs, screened: dict, pillars, pacer, out_of_time, log: L
         + (f"; {unattributed} left unattributed" if unattributed else ""))
 
 
+# ── the same gazette, by subject ─────────────────────────────────────────────────────────────
+
+_WIDE_CACHE = "wide.json"
+_WIDE_VERSION = 1
+_WIDE_BUDGET_S = 240.0
+_WIDE_MAX_DOCS = 12
+
+
+def search_cn_gazette_subject(client, src: dict, query: str, economy: Economy, indicators: list,
+                              log: Log) -> list[DiscoveredDoc]:
+    """The gazette's rules whose own TITLE is about networks, data, records or communications,
+    ordered by how many DIFFERENT duties their text states.
+
+    `search_cn_gazette` orders by the number of matching sentences, so on pillar 7, where 760
+    instruments match, its forty places go to long codes that repeat one duty. A short rule
+    stating several duties once each never came back: a 2006 ministry measure on one kind of
+    network service has four (confidentiality, security, a 60-day record, access by state
+    organs) and one sentence of the old screen (2026-12-27). It has its own places
+    (`adds_docs:`), so nothing the other lane returns is pushed out.
+
+    Asks the site nothing the gazette lane has not listed: the issue lists are read from its
+    cache. About 520 texts, each read once, `screen_budget_s` a call; until one is read, the
+    gazette lane's own screen of it stands in."""
+    from . import per_indicator
+    from .adapter_cn_listing import title_rank
+    name = src.get("name", "State Council Gazette, by subject")
+    items: list[tuple[str, str]] = []
+    issue_cache = _load(_ISSUE_CACHE)
+    seen: set[str] = set()
+    for entries in issue_cache.values():
+        for url, law in _named(entries):
+            if url not in seen and title_rank(law) > 0:
+                seen.add(url)
+                items.append((url, law))
+    items.sort(key=lambda x: (title_rank(x[1]), _printed_order(x[0])), reverse=True)
+    wide, counts = _load(_WIDE_CACHE), _load("screen.json")
+    pacer = _Pacer(float(src.get("min_interval_s", _MIN_INTERVAL_S)))
+    budget, started = float(src.get("screen_budget_s", _WIDE_BUDGET_S)), time.monotonic()
+    todo = [u for u, _ in items if (wide.get(u) or {}).get("v") != _WIDE_VERSION]
+    done = asked = 0
+    for u in todo:
+        if time.monotonic() - started > budget:
+            break
+        asked += 1
+        text = _fetch_cache_text(u)
+        if text is None:
+            r = pacer.get(client, u, log, tries=2)
+            text = _text_of(r.text) if r is not None else None
+        if text is not None:
+            wide[u] = {**screen(text), "p7_ind": screen_p7_wide(text), "v": _WIDE_VERSION}
+            done += 1
+    if done:
+        _save(_WIDE_CACHE, wide)
+
+    pillars = _pillars(indicators)
+    best: dict[str, tuple] = {}
+    for u, law in items:
+        rec = wide.get(u) or counts.get(u) or {}
+        inds = screened_indicators({**rec, "p7": sum((rec.get("p7_ind") or {}).values())},
+                                   pillars) or []
+        if inds and law not in best:                                         # newest print
+            hits = (int(rec.get("p6", 0)) if 6 in pillars else 0) + (
+                sum((rec.get("p7_ind") or {}).values()) if 7 in pillars else 0)
+            best[law] = (len(inds), title_rank(law), hits, u, inds)
+    ranked = sorted(best.items(), key=lambda kv: kv[1][:3], reverse=True)
+    docs = []
+    for law, (breadth, _r, _h, u, inds) in ranked[:int(src.get("max_docs") or _WIDE_MAX_DOCS)]:
+        d = portal.make_doc(economy, u, law, name, law_name=law, score=score(breadth))
+        per_indicator.attribute(d, per_indicator.Term("cn_gazette by subject", tuple(inds)))
+        docs.append(d)
+    left = len(todo) - asked
+    log(f"[cn_gazette] by subject: {len(items)} title(s) on networks, data or records; read "
+        f"{done} now" + (f", {left} left for the next run" if left else "")
+        + f"; {len(best)} carry a duty of pillar(s) {'/'.join(map(str, pillars))}; "
+        f"returning {len(docs)}")
+    return docs
+
+
+def _printed_order(url: str) -> tuple[int, int]:
+    """(year, page number) out of an instrument's own address, for telling its prints apart. Not
+    the issue's address: the whole of 2007 is filed under one that says 201701."""
+    year = re.search(r"/((?:19|20)\d{2})", url.split("/gongbao/")[-1].join("/ "))
+    page = re.search(r"content_(\d+)", url)
+    return int(year.group(1)) if year else 0, int(page.group(1)) if page else 0
+
+
 def warm(log: Log = print) -> None:
     """Fill the cache with no time budget, politely (1 request/s): about two hours from cold.
     Run once on a new host before a live run:
@@ -585,11 +703,14 @@ def warm(log: Log = print) -> None:
                       follow_redirects=True) as client:
         search_cn_gazette(client, src, "", Economy.CN,
                           get_indicators(6) + get_indicators(7), log)
+        search_cn_gazette_subject(client, src, "", Economy.CN,
+                                  get_indicators(6) + get_indicators(7), log)
 
 
 # enumerates_portal=True: the lane reads the whole gazette index and ignores `query`, so
 # discovery must call it once per source, not once per query term.
 portal.register("cn_gazette", search_cn_gazette, enumerates_portal=True)
+portal.register("cn_gazette_subject", search_cn_gazette_subject, enumerates_portal=True)
 
 
 if __name__ == "__main__":                              # pragma: no cover

@@ -321,6 +321,16 @@ def still_missing(url: str) -> None:
     (list_lost if whole else lambda u: count(u, True))(url)
 
 
+#: Addresses that answered "no such page" to every attempt of one `portal_get` in this process.
+_GONE: set[str] = set()
+
+
+def is_gone(url: str) -> bool:
+    """The portal said this page does not exist, as opposed to not answering. A lane that keeps
+    what it has read can keep this too, instead of asking the same dead link every run."""
+    return url in _GONE
+
+
 def portal_get(client, url: str, log: Log, tries: int = 4, memo: bool = False, **kw):
     """Portal-friendly GET. Returns the response, or None when the portal never answered.
 
@@ -375,6 +385,8 @@ def portal_get(client, url: str, log: Log, tries: int = 4, memo: bool = False, *
         if attempt + 1 < tries:
             time.sleep(delay)
             delay *= 2.5
+    if status in (404, 410):
+        _GONE.add(url)
     # A dead link is an answer, and so is 204: pravo.gov.ru says "no title matches" with it.
     count(url, status not in (204, 404, 410))
     # Say it once, in the words the run's own error surface uses. A portal that refused us is

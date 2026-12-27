@@ -59,6 +59,14 @@ def test_portal_get_gives_up_after_tries_and_returns_none(monkeypatch):
     assert len(c.calls) == 3
 
 
+def test_a_dead_link_is_told_apart_from_a_portal_that_does_not_answer(monkeypatch):
+    monkeypatch.setattr(portal, "_allowed", lambda url, log: True)
+    monkeypatch.setattr(portal.time, "sleep", lambda *_: None)
+    portal.portal_get(_Client(_Resp(404, b"none")), "https://x.gov/dead", log=print, tries=2)
+    portal.portal_get(_Client(_Resp(500, b"")), "https://x.gov/busy", log=print, tries=2)
+    assert portal.is_gone("https://x.gov/dead") and not portal.is_gone("https://x.gov/busy")
+
+
 def test_portal_get_refuses_a_disallowed_url_without_fetching(monkeypatch):
     """A robots refusal is an answer, not an obstacle. It must cost zero requests."""
     monkeypatch.setattr(portal, "_allowed", lambda url, log: False)
