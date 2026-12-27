@@ -14,7 +14,8 @@ import re
 
 from ..rdtii import document_family
 from ..schemas import DiscoveredDoc, Economy, OCRMetrics, Provision
-from . import annex_outline, clause_outline, page_frame, paragraph_outline, thai_outline
+from . import (annex_outline, clause_outline, flattened_numbers, page_frame, paragraph_outline,
+               thai_outline)
 
 HEADING_MARK = "\x1e"   # font-detected heading sentinel emitted by ocr._pdf_text_layer
 PAGE_MARK = "\x0c"      # page sentinel emitted by ocr._join_pages, as "\x0c<page>\x0c"
@@ -215,9 +216,12 @@ _NOT_A_HEADING_ID = re.compile(r"[ \t]*[a-z,;]")
 # ("6l ⏎ Pasal"). Thirteen of the 82 instruments of the 2026-12-24 run lost 196 articles to these. A
 # reading this free is only ever accepted where it fills a gap in the numbering — `_headings_id`.
 _DIGITLIKE_ID = r"[0-9OolIiL|TS](?:[ \t]?[0-9OolIiL|TS]){0,3}"
+# The word itself is misread too ("Pasd 257", "Pasa] 487", "Pavl247", "pasal 52": the Election Act's
+# scan, 2026-12-27), and marks may stand where the number was ("315 ⏎ Pasal . :").
+_PASAL_LOOSE_ID = r"(?:[Pp]as[ae][l1Iit|J7\]]|Pas[dt]|Pasp'l|Pavl)"
 _LOOSE_RE_ID = re.compile(
-    rf"(?m)^[ \t]*(?:(?P<above>{_DIGITLIKE_ID})[ \t]*\n[ \t]*Pasa[l1Iit|J](?=[ \t]*$)|"
-    rf"(?P<stain>[.,'`][ \t]*)?Pasa[l1Iit|J7][ \t]*(?P<below>\n[ \t]*)?(?P<num>{_DIGITLIKE_ID})(?P<suf>[A-H]?)"
+    rf"(?m)^[ \t]*(?:(?P<above>{_DIGITLIKE_ID})[ \t]*\n[ \t]*{_PASAL_LOOSE_ID}[ \t]*(?:[^\w\s(]{{1,3}}[ \t]*){{0,2}}[a-z]?[^\w\s(]?(?=[ \t]*$)|"
+    rf"(?P<stain>[.,'`][ \t]*)?{_PASAL_LOOSE_ID}[ \t]*(?P<below>\n[ \t]*)?(?P<num>{_DIGITLIKE_ID})(?P<suf>[A-H]?)"
     rf"(?P<dots>[ \t]*[.…'][ \t.…]*)?$)")
 _READ_DIGITS_ID = str.maketrans("OolIiL|TS", "001111175")
 # "… sebagaimana dimaksud dalam ⏎ Pasal 64 ⏎ ." — the text layer gives the cited article a line of its
@@ -247,7 +251,7 @@ def _headings_id(text: str) -> list[tuple]:
             continue
         n = int(re.sub(r"[ \t]", "", m.group("above") or m.group("num")).translate(_READ_DIGITS_ID))
         # one full stop ends a sentence; dots in a row are the page's catchword
-        only_next = bool(m.group("above") or m.group("below") or m.group("stain")
+        only_next = bool((m.group("above") and n < 100) or m.group("below") or m.group("stain")
                          or (m.group("dots") or "").strip() == ".")
         end = m.end() if m.group("above") or not m.group("dots") else m.start("dots")
         at.setdefault(m.start(), [None, None])[1] = (
@@ -268,7 +272,33 @@ def _headings_id(text: str) -> list[tuple]:
         if sure:
             out.append(sure)
             prev = number(sure[2])
-    return out
+    return _unreadable_id(text, out, cited, number)
+
+
+# A heading whose number the text layer lost altogether: "Pasal", "Pasal :", "Pasal ''", "Pasat j".
+_NO_NUMBER_ID = re.compile(r"(?m)^[ \t]*Pasa[l1Iit|J][ \t]*(?:[^\w\s]{1,3}|[a-z])?[ \t]*$")
+
+
+def _unreadable_id(text: str, heads: list[tuple], cited, number) -> list[tuple]:
+    """`heads` with the headings that kept no number, where the numbers around leave one reading:
+    one such heading between articles 45 and 47 is article 46, two between 45 and 48 are 46 and
+    47. Any other count is left alone. The Election Act's scan has 73 articles that ran on inside
+    the one before (2026-12-27)."""
+    def catchword(m) -> bool:                      # the next page's first word, at a page's foot
+        after = text[m.end():m.end() + 40].lstrip(" \t\r\n")
+        return bool(PAGE_MARK_RE.match(after)) or after.startswith("\x0c")
+
+    taken = {b[0] for b in heads}
+    bare = [m for m in _NO_NUMBER_ID.finditer(text)
+            if m.start() not in taken and not cited(m.start()) and not catchword(m)]
+    added = []
+    for left, right in zip(heads, heads[1:]):
+        lo, hi = number(left[2]), number(right[2])
+        between = [m for m in bare if left[1] <= m.start() and m.end() <= right[0]]
+        if 0 < hi - lo - 1 == len(between) <= 3:
+            added += [(m.start(), m.end(), f"Pasal {lo + 1 + k}", False)
+                      for k, m in enumerate(between)]
+    return sorted(heads + added)
 
 
 def _id_label(raw: str) -> str:
@@ -398,7 +428,8 @@ def _elucidation_start_id(text: str) -> int | None:
     return min(hits) if hits else None
 # "Статья 10.2-1" is its own article (149-FZ inserts them); without the "-1" it was labelled
 # "Статья 10.2" and 149-FZ carried duplicate 10.2 / 15.x labels (measured 2026-09-26).
-_ARTICLE_RE_RU = re.compile(r"(?m)^[ \t]*(Статья\s+\d{1,3}(?:\.\d{1,2}(?:-\d{1,2})?)?)")
+# Up to six figures: where a page lost the superscript, 389.36 reads "38936" (`flattened_numbers`).
+_ARTICLE_RE_RU = re.compile(r"(?m)^[ \t]*(Статья\s+\d{1,6}(?:\.\d{1,2}(?:-\d{1,2})?)?)")
 # ทวิ / ตรี / จัตวา … are Thai bis / ter / quater: "มาตรา ๗ ทวิ" is a different article from
 # "มาตรา ๗", and without the suffix both were labelled "มาตรา ๗" (measured 2026-09-26: 3 shared
 # labels in the District Courts Act, 2 in the Revenue Code).
@@ -1998,6 +2029,9 @@ def _split(doc: DiscoveredDoc, raw_text: str, ocr: OCRMetrics) -> list[Provision
                  else [])                                # AU: "Schedule 1—…"; IN: annex_outline
     total = len(text)
     bounds = _boundaries(text, doc.economy, doc.document_family)
+    if doc.economy == Economy.RU and "kremlin.ru/" in (doc.source_url or ""):
+        named = flattened_numbers.restore([b[2] for b in bounds])
+        bounds = [(b[0], b[1], label, *b[3:]) for b, label in zip(bounds, named)]
     page = _ONE_SECTION_TITLE_IN.search(doc.title or "") if doc.economy == Economy.IN else None
     if not bounds and page and text.strip():
         # India Code serves an Act one section to a page and names the section in the page's title;

@@ -141,3 +141,13 @@ def test_the_skeleton_of_a_report_form_does_not_cut_its_annex():
     annex = ("LAMPIRAN\nPERATURAN MENTERI PELABUHAN\nNOMOR 5 TAHUN 2021\n" + ANNEX_TEXT * 4
              + "\nBAB I PENDAHULUAN\nBAB II LAPORAN\nBAB III PENUTUP\n")
     assert _with_annex(annex)[5:] == ["Lampiran"]
+
+
+def test_a_heading_that_lost_its_number_is_named_by_its_neighbours():
+    from backend.pipeline.extraction import _headings_id
+
+    def labels(*heads):
+        return [b[2] for b in _headings_id("\n".join(f"{h}\nKetentuan yang wajib dipenuhi." for h in heads))]
+    assert labels("Pasal 45", "Pasal :", "Pasal 47") == ["Pasal 45", "Pasal 46", "Pasal 47"]
+    assert labels("Pasal 45", "Pasal :", "Pasal 48") == ["Pasal 45", "Pasal 48"]      # which one?
+    assert labels("Pasal 45", "Pasd 46", "Pasa] 47", "pasal 48") == [f"Pasal {n}" for n in range(45, 49)]

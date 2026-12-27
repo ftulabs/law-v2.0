@@ -223,11 +223,13 @@ def _engine_order() -> list[str]:
     return ["scrapling", "httpx"]
 
 
-def fetch_to_cache(url: str, log: Callable[[str], None] = print) -> FetchResult | None:
+def fetch_to_cache(url: str, log: Callable[[str], None] = print,
+                   follow: bool = True) -> FetchResult | None:
     """Download `url` into the content-addressed cache. Returns None for non-HTTP URLs
     or when every engine fails. Bodies younger than fetch_ttl_hours are reused without a
     network round-trip; past the TTL the body is re-fetched (Scrapling primary, httpx
-    fallback) and deduped by SHA-256."""
+    fallback) and deduped by SHA-256. `follow=False` stops at the page itself, without the step
+    from a landing page to the file it stands for (`landing_page`)."""
     parsed = urlparse(url)
     if parsed.scheme not in ("http", "https"):
         return None
@@ -271,7 +273,7 @@ def fetch_to_cache(url: str, log: Callable[[str], None] = print) -> FetchResult 
             # repeat run inside the TTL cited the LANDING page: measured 2026-09-25, Indonesia's
             # 34 peraturan.bpk.go.id documents went from 3,283 provisions (first run) to 62
             # (second run, every body a cache hit), one "(document)" block per regulation.
-            return _resolve(url, res, idx, log)
+            return _resolve(url, res, idx, log) if follow else res
     host = parsed.netloc.lower()
     if _paused(host):
         log(f"[fetch] not requested, {host} refused the last {_throttled[host][0]} documents: {url}")
@@ -293,13 +295,13 @@ def fetch_to_cache(url: str, log: Callable[[str], None] = print) -> FetchResult 
         res = (_scrapling_fetch(url, idx, tee) if engine == "scrapling"
                else _httpx_fetch(url, idx, tee))
         if res:
-            return _arrived(url, host, res, idx, log)
+            return _arrived(url, host, res, idx, log, follow)
         if _was_throttled(url):
             clearance.forget(host)
             break                     # the other engine would only be a second refusal
     res = _maybe_browser_after_block(url, said, idx, log)
     if res:
-        return _arrived(url, host, res, idx, log)
+        return _arrived(url, host, res, idx, log, follow)
     if _was_throttled(url):
         n, last = _throttled.get(host, (0, 0.0))
         n = 0 if time.monotonic() - last >= _PAUSE_SECONDS else n
@@ -310,6 +312,15 @@ def fetch_to_cache(url: str, log: Callable[[str], None] = print) -> FetchResult 
     return None
 
 
+def landing_page(url: str, log: Callable[[str], None] = print) -> str | None:
+    """The HTML a portal answers `url` with, before any step from it to a file. Kept like every
+    body, so the fetch that follows does not ask the portal for it again."""
+    res = fetch_to_cache(url, log=log, follow=False)
+    if res is None or res.fmt != DocFormat.HTML:
+        return None
+    return Path(res.local_path).read_text(encoding="utf-8", errors="ignore")
+
+
 def _was_throttled(url: str) -> bool:
     """The host said "not now" (a bot check, a 202, a 429). A 403 is not counted: it is often
     one file's own rule, while the rest of the host answers."""
@@ -317,10 +328,11 @@ def _was_throttled(url: str) -> bool:
     return kind == REFUSED and "HTTP 403" not in why and "HTTP 401" not in why
 
 
-def _arrived(url: str, host: str, res: "FetchResult", idx: dict, log) -> "FetchResult | None":
+def _arrived(url: str, host: str, res: "FetchResult", idx: dict, log,
+             follow: bool = True) -> "FetchResult | None":
     _throttled.pop(host, None)
     _missed().pop(url, None)
-    return _resolve(url, res, idx, log)
+    return _resolve(url, res, idx, log) if follow else res
 
 
 def _resolve(url: str, res: "FetchResult", idx: dict, log) -> "FetchResult | None":

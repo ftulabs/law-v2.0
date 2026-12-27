@@ -491,3 +491,15 @@ def test_panel_absence_statements_are_items(monkeypatch):
     got = load_gold_items("panel")
     assert [(i.indicator_id, i.kind, i.level) for i in got] == \
         [("P6-I3", "absence", "law"), ("P6-I4", "measure", "article")]
+
+
+def test_an_amending_law_is_found_in_the_consolidated_text(monkeypatch):
+    monkeypatch.setattr(sl, "_consolidated", lambda: ({
+        "economy": "MY", "amending_law": "Testing (Amendment) Act 2024", "principal_law": "Testing Act 2010",
+        "principal_number": "", "article": "12B"},))
+    it = _item(names=["Testing (Amendment) Act 2024"], article="9")
+    it.economy = "MY"
+    k = sl.gold_key(it)
+    assert sl.same_law(k, sl._ident(["Testing Act 2010"])) == "consolidated"
+    assert k["section"] == "12b"
+    assert not sl.same_law(k, sl._ident(["Other Act 2010"]))

@@ -30,6 +30,14 @@ def body_urls(economy: Economy, source_url: str) -> list[str]:
         urls = discovery._au_compilation_pdf_urls(tid) if tid else []
         if urls:
             return list(urls)
+    if economy == Economy.ID and "peraturan.bpk.go.id/Details/" in source_url:
+        # The Election Act stands there as "Hal. 1-150" and "Hal. 151-317"; the step from the page
+        # to its first file read 206 of its articles and nothing said so (2026-12-27).
+        from . import bpk_relations, fetch                          # noqa: PLC0415
+        page = fetch.landing_page(source_url, log=lambda _m: None)
+        files = bpk_relations.body_files(page, source_url) if page else []
+        if len(files) > 1:
+            return files
     return [discovery._resolve_pdf_url(economy, source_url)[0]]
 
 

@@ -1301,7 +1301,12 @@ sources:
     # One portal, every family of instrument (statutes, government, presidential, ministerial and
     # agency regulations): of the instruments its search returned that a measurement on 2026-12-23
     # looked for, most stood between places 25 and 46 of a list cut at 22.
-    base_docs: 65                    # was 50; the statutes pass below brings more
+    base_docs: 75                    # was 50, then 65; `relations` adds up to ten
+    # BPK keeps no consolidated text: the amending and the replacing instruments a regulation's
+    # own page links to are read beside it (backend/pipeline/bpk_relations.py, 2026-12-27).
+    relations:
+      top: 130
+      max_added: 20
     search_depth:
       pages: 3
       max_rank: 2

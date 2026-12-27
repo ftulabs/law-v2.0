@@ -97,6 +97,7 @@ import sys
 import time
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
+from functools import lru_cache
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
@@ -187,13 +188,16 @@ def gold_key(it: GoldItem) -> dict:
     # A law-scoped URL whose last segment is the portal's own title for the law is one more
     # name for it (only names: its numbers are not read).
     slugs = [s for s in (li.url_slug_name(u) for u in it.urls) if s]
-    return {"indicator": it.indicator_id, "level": it.level, "kind": it.kind,
+    carried = _carried_by(it)
+    section = label_section_key(it.article) if it.level == "article" else None
+    return {"carried_by": carried,
+            "indicator": it.indicator_id, "level": it.level, "kind": it.kind,
             "names": li.name_keys(names + slugs),
             "nums": _own_numbers([n for n in it.law_numbers if n], names),
             "plain": _plain_numbers(it.law_numbers),
             "act_nos": li.act_numbers(names), "urls": _url_keys(it.urls),
             "inst": _inst_keys(it.economy, names) | _inst_keys_of_urls(it.economy, it.urls),
-            "section": label_section_key(it.article) if it.level == "article" else None}
+            "section": (carried or {}).get("section") or section}
 
 
 def _ident(names, nums=(), urls=(), econ: str = "") -> dict:
@@ -226,12 +230,41 @@ def _kinds_agree(a: dict, b: dict) -> bool:
     return not (ka and kb) or bool(ka & kb)
 
 
+def _carried_by(it: GoldItem) -> dict | None:
+    """The key of the principal law whose CONSOLIDATED text carries the amending law `it` cites.
+
+    The pipeline reads the consolidated text by design, so the panel's "Amendment Act 2024" is the
+    amended Act of 2010 under another name. Which text carries which amendment is a checked fact
+    (the inserted articles were looked up in the text read), kept in `CONSOLIDATED`, never guessed
+    from the names. `article` there is the article's number in the consolidated text."""
+    for r in _consolidated():
+        if r["economy"] == it.economy and r["amending_law"] in it.law_names:
+            key = _ident([r["principal_law"]], [r["principal_number"]], [], it.economy)
+            key["section"] = label_section_key(r["article"]) if r["article"] else None
+            return key
+    return None
+
+
+CONSOLIDATED = ROOT_DIR / "research" / "benchmark" / "consolidated_in.csv"
+
+
+@lru_cache(maxsize=1)
+def _consolidated() -> tuple[dict, ...]:
+    if not CONSOLIDATED.is_file():
+        return ()
+    with CONSOLIDATED.open(encoding="utf-8-sig", newline="") as f:
+        return tuple(csv.DictReader(f))
+
+
 def same_law(k: dict, ident: dict) -> str:
     """How `ident` (an output row, run document or catalogue law) is the gold law; '' if not.
 
     Two vetoes come first: an Indonesian instrument key on both sides that disagrees, or own
     compound numbers on both sides none of which agree, means two different instruments
-    however the names or URLs look."""
+    however the names or URLs look. An amending law is also its principal's consolidated text
+    (`_carried_by`)."""
+    if k.get("carried_by") and same_law(k["carried_by"], ident):
+        return "consolidated"
     gi, di = k.get("inst") or set(), ident.get("inst") or set()
     if gi and di:
         return "instrument" if gi & di else ""

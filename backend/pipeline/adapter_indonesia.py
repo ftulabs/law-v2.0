@@ -164,7 +164,7 @@ from bs4 import BeautifulSoup
 
 from ..config import settings
 from ..schemas import DiscoveredDoc, Economy
-from . import per_indicator, portal, robots, scrapling_fetch
+from . import bpk_relations, fetch, per_indicator, portal, robots, scrapling_fetch
 
 Log = Callable[[str], None]
 
@@ -654,6 +654,8 @@ def search_id_bpk(client, src: dict, query: str, economy: Economy, indicators: l
 
     if weights is not None and src.get("ranking"):
         _rerank(out, src.get("ranking") or {}, best_pos)
+        bpk_relations.follow(out, src.get("relations") or {}, economy, portal_name,
+                             lambda u: fetch.landing_page(u, log=lambda _m: None), log)
     return out
 
 
