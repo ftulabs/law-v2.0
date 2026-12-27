@@ -27,7 +27,7 @@ from urllib.parse import urlparse
 
 from ..config import settings
 from ..schemas import DocFormat
-from . import clearance, robots
+from . import clearance, robots, tls
 from .. import metering
 
 _INDEX_NAME = "_index.json"
@@ -569,7 +569,7 @@ def _httpx_fetch(url: str, idx: dict, log) -> FetchResult | None:
 
     cond.update(clearance.headers_for(url, log))
     _polite_wait(host, url)
-    verify = not _tls_relaxed(host)
+    verify = not _tls_relaxed(host) and tls.context()
     if not verify:
         log(f"[fetch] TLS verification relaxed for {host} (see fetch._TLS_RELAXED_HOSTS)")
     try:

@@ -704,7 +704,8 @@ sources:
   #   rbi.org.in    robots 418 (4xx = no rules) -> server-rendered index -> HTML  IN
   #   sebi.gov.in   robots grants * (only /js,/css) -> server-rendered -> HTML    IN
   #   meity.gov.in  robots Allow: / -> WordPress REST (headless, /cms) -> PDF     IN
-  #   dot.gov.in    robots Allow: / -> WordPress REST, but file ids unresolvable   OUT (see below)
+  #   dot.gov.in    robots Allow: / -> WordPress REST (own collection) -> PDF     IN (2026-12-27)
+  #   dor.gov.in, financialservices.gov.in  server-rendered -> text PDF           IN (2026-12-27)
   #   irdai.gov.in, pfrda.org.in  robots `Disallow: /` for *                      OUT (refused)
   #   cert-in.org.in  robots.txt read timeout x3 (unreadable = disallowed)        OUT (unreachable)
   #   mca.gov.in      DNS does not resolve from this network                      OUT (unreachable)
@@ -720,7 +721,8 @@ sources:
                                      # under the found Acts, and across the whole Rule index
     whole_index: true
     max_docs: 40                     # 8 until 2026-12-23, 24 until 2026-12-25
-    adds_docs: 40
+    amendment_docs: 12               # amendments of the Rules returned, on top of max_docs
+    adds_docs: 52                    # max_docs + amendment_docs
     # Subjects a Rule's or Regulation's OWN title is searched for, one request each.
     title_topics_by_indicator:
       P6-I1: [data, outsourcing]
@@ -789,14 +791,20 @@ sources:
     # instruments are read first now, amendments last. Read once, then cached by address.
     max_screen: 150
     budget_s: 600
+    # An authority that re-made its regulations lists the older text too, and it was
+    # never read, as a copy of the newer one (2026-12-27: the 2021 market-intermediary regulations
+    # hold more record-keeping passages than most that were kept). Places on top of max_docs.
+    past_docs: 6
     # 25, was 10 (2026-12-22). Of the 40 rows read, 12 match a pillar-6 indicator and 25 a
     # pillar-7 one, and the ten-slot cut dropped instruments with duties of their own (the
     # cyber-security guidelines for ALL regulated entities, the banking and finance-company
     # regulations' record keeping). Cost in discovery: none, the rows are read either way.
     # Cost downstream: up to 15 more documents to extract and grade. They are this lane's own
     # slots (DISCOVERY_LANE_QUOTAS), so they crowd nothing out.
-    max_docs: 25
-    adds_docs: 25
+    # 30, was 25 (2026-12-27): with 38 and 74 rows matching the two pillars, the regulations of
+    # market intermediaries now in force stood at 26 and 30.
+    max_docs: 30
+    adds_docs: 36                    # max_docs + past_docs
     probed: "2026-12-19: GetLegalData answers JSON (Regulations 101 rows, Guidelines 10, AML 18, Circular 424); DownloadFile serves the PDF (application/octet-stream, %PDF)"
   - economy: IN
     name: Reserve Bank of India (Master Directions index)
@@ -841,12 +849,28 @@ sources:
         url: https://www.rbi.org.in/Scripts/NotificationUserWithdrawnCircular.aspx
         link_pattern: 'NotificationUser\.aspx\?Id=(?P<id>\d+)'
         url_template: "https://www.rbi.org.in/Scripts/NotificationUser.aspx?Id={id}&Mode=0"
+        title_cell: 2                # number, circular number, SUBJECT, date
+        default_family: circular
+      - kind: html                   # the same page; it links Master Directions by another address
+        withdrawn: true
+        url: https://www.rbi.org.in/Scripts/NotificationUserWithdrawnCircular.aspx
+        link_pattern: 'BS_ViewMasDirections\.aspx\?id=(?P<id>\d+)'
+        url_template: "https://www.rbi.org.in/Scripts/BS_ViewMasDirections.aspx?id={id}"
+        title_cell: 2
+        default_family: direction
     title_topics: *rbi_topics
     max_rows: 4000
     max_screen: 120
     budget_s: 480
     max_docs: 10
-    adds_docs: 10
+    # In 2025 the Bank withdrew some 9,000 circulars and directions and re-issued their content
+    # per class of institution. The withdrawn texts are still served in full, updated to the day
+    # they were withdrawn, and an assessment made before that day cites them. They are read by
+    # subject and returned in places of their own, marked as withdrawn (2026-12-27).
+    past_docs: 14
+    past_since: 2015
+    past_screen: 60
+    adds_docs: 24                    # max_docs + past_docs
     probed: "2026-12-25: the circular index answers its form with 195 (2018) and 261 (2019) rows; the withdrawn list is one page of 3,426 rows. The shorter 'Notifications' list by month leaves out circulars that are still served and not withdrawn, so it is not the one read"
   - economy: IN
     name: SEBI (Regulations listing)
@@ -878,11 +902,89 @@ sources:
     max_docs: 5
     adds_docs: 5
     probed: "2026-12-19: Next.js front end over a WordPress REST API at /cms/wp-json (documents: 341 items, file held as a media id)"
-  # NOT CONFIGURED — Department of Telecommunications (dot.gov.in). robots `Allow: /`, and its
-  # WordPress REST index lists 1,620 documents in 85 sections (Unified License, Data Services
-  # notifications to ISPs, Security Assurance …), BUT each row's file is an id in a custom
-  # store that /wp-json/wp/v2/media does not resolve (HTTP 404 "Invalid post ID", 25 of 25
-  # tried on 2026-12-19). A lane here needs the front end's own file-resolution route first.
+  - economy: IN
+    name: Department of Telecommunications (licences, rules, policies)
+    base_url: https://www.dot.gov.in
+    adapter: regulator_listing
+    language: en
+    terms_from: in_dspace
+    # Until 2026-12-27 this entry read "not configured: the file ids do not resolve through
+    # /media". They are entries of a collection of their own, `central_documents`, and
+    # `acf_format=standard` makes the service write the file's address in place of its id.
+    # The numbers are the site's own sections: licence agreements and their amendments, security
+    # assurance, the telecommunications and telegraph Acts and the rules under them.
+    listings:
+      - kind: wp
+        api_root: https://www.dot.gov.in/cms
+        collections: [central_documents]
+        pages: 1
+        filters: {acf_format: standard, search: "licence agreement"}
+        file_fields: ["acf.pdf"]
+        family: licence
+      - kind: wp
+        api_root: https://www.dot.gov.in/cms
+        collections: [central_documents]
+        pages: 1
+        filters: {acf_format: standard, cd_category: "664,693,688,690,692,645,759"}
+        file_fields: ["acf.pdf"]
+    title_topics: [licence, license, agreement, security, cyber, interception, monitoring, records,
+                   data, information, subscriber, internet]
+    max_screen: 60
+    budget_s: 480
+    max_docs: 16
+    adds_docs: 16
+    probed: "2026-12-27: robots Allow: /; 77 documents answer 'licence agreement', about 95 stand in the sections; files are PDFs of up to 35 MB with a text layer"
+  - economy: IN
+    name: Department of Revenue (Acts and Rules it administers)
+    base_url: https://dor.gov.in
+    adapter: regulator_listing
+    language: en
+    terms_from: in_dspace
+    # India Code holds a Rule as first made and each amendment apart; the department that
+    # administers it publishes the text with every amendment worked in (2026-12-27).
+    listings:
+      - kind: html
+        url: https://dor.gov.in/revenue-hqr-rules?page={page}
+        start_page: 0
+        pages: 3
+        link_pattern: 'dor\.gov\.in/files/[^?#]+\.pdf$'
+        title_cell: 1
+      - kind: html
+        url: https://dor.gov.in/revenue-hqr-acts?page={page}
+        start_page: 0
+        pages: 3
+        link_pattern: 'dor\.gov\.in/files/[^?#]+\.pdf$'
+        title_cell: 1
+    title_topics: [records, record, information, data, "money laundering", "money-laundering"]
+    max_screen: 40
+    max_docs: 8
+    adds_docs: 8
+    probed: "2026-12-27: robots readable, /files allowed; two server-rendered pages of Rules, one of Acts; PDFs with a text layer"
+  - economy: IN
+    name: Department of Financial Services (insurance, banking, pension instruments)
+    base_url: https://financialservices.gov.in
+    adapter: regulator_listing
+    language: en
+    terms_from: in_dspace
+    # The ministry's own shelf of the instruments made under the financial-sector Acts. A row
+    # with no file of its own opens a page of the instruments under that Act.
+    listings:
+      - kind: html
+        url: https://financialservices.gov.in/acts-and-policies?page={page}
+        start_page: 0
+        pages: 6
+        link_pattern: '/sites/default/files/[^?#]+\.pdf$'
+        title_cell: 0
+        follow_pattern: '/act-and-policies/\d+(?:\?page=\d+)?$'
+        follow_rows_without_a_file: true
+        follow_max: 40
+    title_topics: [records, record, information, data, electronic, outsourcing, cyber, security,
+                   policyholders, policyholder, confidentiality, governance, maintenance]
+    max_screen: 60
+    budget_s: 480
+    max_docs: 10
+    adds_docs: 10
+    probed: "2026-12-27: the server sends the wrong issuer certificate (pipeline/tls.py supplies the right one); robots.txt answers 403, a 4xx = no rules (RFC 9309); 50 rows on five pages, PDFs with a text layer"
 
   - economy: MN
     name: Unified Legal Information System (legalinfo.mn)

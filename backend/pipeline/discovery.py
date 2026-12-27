@@ -25,6 +25,7 @@ from ..config import ROOT, settings
 from ..console import safe_log
 from ..rdtii import get_indicators
 from ..schemas import DiscoveredDoc, DiscoveryTag, DocFormat, Economy, Indicator
+from . import tls
 
 SAMPLES_DIR = ROOT / "data" / "samples"
 MANIFEST = SAMPLES_DIR / "manifest.yaml"
@@ -360,6 +361,10 @@ def _dedup_key(d: DiscoveredDoc) -> str:
             return aid
     if _is_generic_title(d.title):
         return "url:" + _url_law_key(d.source_url)
+    if d.economy.value == "IN" and _AMEND_RE.search(d.title):
+        # India publishes an amendment apart and seldom works it in, so it is not a further copy
+        # of the Rule: merged under one key, it was dropped and its text with it (2026-12-27).
+        return "amends:" + " ".join(_clean_title(d.title).lower().split())
     return _law_key(d.title) or ("url:" + _url_law_key(d.source_url))
 
 
@@ -1846,7 +1851,8 @@ def discover_live(economy: Economy, pillar: int | None = None,
     section_unit = any(s.get("unit") == "section" for s in api_sources)
     if api_sources:
         import httpx
-        with httpx.Client(timeout=settings.crawl_timeout_seconds, headers=_headers(), follow_redirects=True) as client:
+        with httpx.Client(timeout=settings.crawl_timeout_seconds, headers=_headers(),
+                          follow_redirects=True, verify=tls.context()) as client:
             # au_api/my_catalogue/in_dspace/mn_legalinfo dispatch through the module-level
             # `_ADAPTERS` table above (in_dspace/mn_legalinfo import their own modules lazily,
             # only when actually called, so this file's import cost stays where it already is).

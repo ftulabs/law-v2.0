@@ -46,6 +46,7 @@ from dataclasses import dataclass, field
 from urllib.parse import unquote, urlparse
 
 from ..config import settings
+from . import tls
 
 _CACHE: dict[str, "Robots"] = {}          # host → parsed rules
 _TTL_SECONDS = 3600.0
@@ -205,7 +206,7 @@ def _fetch(base: str) -> Robots:
     for attempt in range(_ATTEMPTS):
         try:
             import httpx
-            with httpx.Client(follow_redirects=True, timeout=15,
+            with httpx.Client(follow_redirects=True, timeout=15, verify=tls.context(),
                               headers={"User-Agent": settings.crawl_user_agent}) as c:
                 r = c.get(url)
         except Exception:
