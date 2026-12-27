@@ -45,6 +45,11 @@ SYSTEM = """You PRE-SCREEN provisions of national law for a digital-trade review
 Provisions may be in any language; read them as written. Judge what the provision says, using the law's title as context.
 Return ONLY a JSON object from provision number to a list of topics, leaving out provisions with none, for example {"2":["7.3","7.5"],"5":["6.4"]}. Return {} if none has any."""
 
+#: 7.1 asks whether a LAW is a data-protection framework, so a few of its provisions answer it.
+#: The screening may bring a law up to this many in the shortlist, and no further. Unlimited, one
+#: run gained 900 rows of 7.1, clause after clause of the same codes of practice.
+PER_LAW = {"P7-I1": 3}
+
 _BATCH_CHARS = 5000        # text per call; a longer provision has a call of its own
 _BATCH_ITEMS = 8
 _WINDOW, _OVERLAP = 7000, 500

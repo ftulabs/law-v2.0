@@ -343,10 +343,21 @@ def _diverse_shortlist(indicator_id, provisions, global_k, per_law_k, log, also=
 
     # 2. fill the remaining budget with the globally-best provisions
     if len(chosen) < global_k or also:
-        for r in retrieve(indicator_id, provisions, top_k=global_k, also=also):
-            pid = r.provision.provision_id
-            if len(chosen) < global_k or (also and pid in also):
-                chosen.setdefault(pid, r)
+        ranked = retrieve(indicator_id, provisions, top_k=global_k, also=also)
+        for r in ranked:
+            if len(chosen) >= global_k:
+                break
+            chosen.setdefault(r.provision.provision_id, r)
+        # 3. what the screening picked beyond the budget, best first
+        limit = screen.PER_LAW.get(indicator_id)
+        held = collections.Counter(r.provision.doc_id for r in chosen.values())
+        for r in ranked if also else ():
+            p = r.provision
+            if p.provision_id in chosen or p.provision_id not in also:
+                continue
+            if limit is None or held[p.doc_id] < limit:
+                chosen[p.provision_id] = r
+                held[p.doc_id] += 1
 
     out = sorted(chosen.values(), key=lambda r: r.score, reverse=True)
     laws = len({r.provision.law_name for r in out})

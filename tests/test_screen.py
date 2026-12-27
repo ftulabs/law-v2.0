@@ -124,3 +124,13 @@ def test_a_quoted_check_outranks_the_word_list(monkeypatch):
         return mapping.map_provisions("r", [_prov(1, text)], 6, ind, llm=llm)[0]
     assert row(True).review_status.value != "quarantined"
     assert row(None).review_status.value == "quarantined"
+
+
+def test_screening_brings_a_law_a_few_provisions_of_7_1_and_no_more():
+    provs = [_prov(i, f"Clause {i} on personal data, consent and privacy.") for i in range(1, 13)]
+    every = {p.provision_id for p in provs}
+
+    def size(ind):
+        return len(mapping._diverse_shortlist(ind, provs, 1, 0, lambda *_: None, also=every))
+    assert size("P7-I1") == screen.PER_LAW["P7-I1"] == 3
+    assert size("P7-I2") == 12

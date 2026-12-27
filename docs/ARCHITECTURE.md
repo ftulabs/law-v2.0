@@ -483,7 +483,8 @@ DiscoveredDoc.fmt ──► html         → lxml / BeautifulSoup strip → text
 - **Screening** (`pipeline/screen.py`, `SCREEN_ENABLED`, on by default): when the corpus is larger
   than the grade-all limit, the grading model also reads EVERY provision once, several to a call,
   and names the indicators each may touch. Those pairs join the shortlist; they are then graded and
-  quote-checked like any other. It adds candidates only: it accepts nothing and removes nothing.
+  quote-checked like any other. Under 7.1, a question about the law as a whole, it brings a law
+  up to three provisions in the shortlist and no further. It adds candidates only: it accepts nothing and removes nothing.
   It roughly doubles the number of calls. Off with the `mock` provider.
 - The mapper only sees provisions surfaced here → mappings stay citation-bound.
 - **LightRAG** (`RETRIEVER=lightrag|auto`) is a drop-in graph-RAG alternative at
