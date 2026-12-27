@@ -185,13 +185,29 @@ Priority order. `[ ]` not started · `[~]` in progress · `[x]` done (move to §
   consolidation renamed the directions the gold cites; Thai gazette PDFs had a garbled text
   layer (title-only screening; repaired 2026-12-23, `thai_text.py`, screening not re-measured). **Nothing in the discovery work has been graded end to end —
   the 93/448 hit baseline is unchanged until a full run on `ml`.**
+- **WHICH TEXT IS READ: THE CONSOLIDATED ONE, CHECKED 2026-12-27.** For the amending Acts the panel
+  cites, the articles they inserted were looked up in the text the run read. All stand there:
+  Malaysia Act 709 (Reprint 2026: 12A, 12B, 43A), Singapore PDPA (15A, 26A-26D), Australia (317A,
+  317Z; Schedule 1 of the interception Act; 27KA-27KE), Russia 149-FZ (10.4) and 161-FZ. The stage
+  ledger now counts an amending Act as found in its principal's consolidated text, from a checked
+  table kept with the benchmark. That corrects the count, not the pipeline: laws "not found" on the
+  SAME run go MY 5 to 0, AU 3 to 0, SG 3 to 1, RU 4 to 2.
+- **INDONESIA HAS NO CONSOLIDATED TEXT ON ITS PORTAL (2026-12-27).** 39 of 109 documents of a run had
+  been amended or replaced, and most of those instruments were not read. After the cut, each law
+  kept now brings what amended or replaced it, by the portal's own links
+  (`pipeline/bpk_relations.py`): 14-15 more documents a pillar, none lost. A law printed in several
+  files is read whole: the Election Act went from 206 articles to 536 of 573 (its later half,
+  pp. 151-317, was a second file; the rest are headings its scan garbled).
+- **RUSSIAN RAISED ARTICLE NUMBERS (2026-12-27).** kremlin.ru prints Article 10.4 as "Статья 104".
+  About one heading in four of 5,310 was cited under a wrong number; `pipeline/flattened_numbers.py`
+  restores them from their order (6 of 5,310 still stand out of order). The quote is untouched.
 - **India's regulators, second pass (2026-12-27).** Three official portals added: dot.gov.in (its
   file ids are entries of a collection of their own), dor.gov.in (Rules with every amendment worked
   in) and financialservices.gov.in (sends the wrong issuer certificate; `pipeline/tls.py` supplies
   it, checking stays on). A regulator lane can also return texts NO LONGER IN FORCE (`past_docs`):
   the Reserve Bank's list of withdrawn texts, and the older edition of a regulation re-made. They
-  sit on top of the in-force places and carry a note in the document title; **the export does not
-  show that status yet.** India Code amendments are returned beside their Rule. Still missing: the
+  sit on top of the in-force places and carry a note in the document title and in the Notes of
+  every row (`validity_note`). India Code amendments are returned beside their Rule. Still missing: the
   Companies (Management and Administration) Rules as first made: India Code's entry has no file
   attached and mca.gov.in does not resolve from here; its amendments alone are not returned.
 - **Roles + review (commits 0b67166, b990fae):** "Check the quote" pane (law text beside the
