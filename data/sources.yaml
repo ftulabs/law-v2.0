@@ -116,10 +116,11 @@ sources:
         title_template: "Licence to provide facilities-based operations: {title}"
         family: licence
         keep_longest: 2              # one form of licence, about ninety holders
+        keep_oldest: 1               # and the incumbent's: the earliest issue date in the register
     max_screen: 150                  # about 90 of the rows are licences; read once, then cached
     budget_s: 600
-    max_docs: 8
-    adds_docs: 8
+    max_docs: 9
+    adds_docs: 9
     probed: "2026-12-25: robots refuses /search only; sitemap.xml 200 (11,381 addresses); licences and conditions are PDFs under /assets/<id> and /-/media/"
 
   - economy: AU
