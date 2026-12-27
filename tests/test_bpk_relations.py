@@ -26,9 +26,9 @@ def _doc(n, score):
     return portal.make_doc(Economy.ID, _url(n), f"UU Nomor {n} — Hal {n}", "p", score=score)
 
 
-def _follow(docs, pages, top=5, room=5):
+def _follow(docs, pages, room=5):
     said = []
-    R.follow(docs, {"top": top, "max_added": room}, Economy.ID, "p",
+    R.follow(docs, {"max_added": room}, Economy.ID, "p",
              lambda u: pages.get(int(R._key(u))), said.append)
     return {int(R._key(d.source_url)): d.relevance_score for d in docs}, said
 
@@ -61,11 +61,11 @@ def test_a_repealed_law_brings_its_successor_and_not_its_amendments():
     assert _follow([_doc(1, 0.8)], pages)[0] == {1: 0.8, 5: 0.79, 6: 0.78}
 
 
-def test_one_the_search_had_ranked_low_is_raised_and_the_room_is_kept():
+def test_what_is_read_already_is_not_added_and_the_room_is_kept():
     pages = {1: _page(Diubah_dengan=[2, 3, 4]), 2: _page(), 3: _page(), 4: _page()}
-    scores, said = _follow([_doc(1, 0.8), _doc(2, 0.05)], pages, top=1, room=1)
-    assert scores == {1: 0.8, 2: 0.79, 3: 0.79}
-    assert "1 instruments added, 1 raised, 1 left out" in said[-1]
+    scores, said = _follow([_doc(1, 0.8), _doc(2, 0.05)], pages, room=1)
+    assert scores == {1: 0.8, 2: 0.05, 3: 0.79}
+    assert "1 instruments added, 1 left out" in said[-1]
 
 
 def test_off_without_a_setting():

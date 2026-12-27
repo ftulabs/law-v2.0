@@ -2068,6 +2068,14 @@ def discover_live(economy: Economy, pillar: int | None = None,
             f"floor {settings.discovery_indicator_floor} per indicator)")
         PI.summarize(kept, terms_fired, ind_order, log, label=economy.value,
                      unit_of=_budget_key if section_unit else None)
+    # AFTER the cut, so that every law kept brings what amended or replaced it: before it, the
+    # present health Act (UU 17/2023) stood at rank 1,099 of 1,381 while the Act it repealed was
+    # kept (2026-12-27). Only instruments added, beyond the budget, `max_added` at most.
+    related = next((s["relations"] for s in sources if s.get("relations")), None)
+    if related and kept and not explicit_budget:
+        from . import bpk_relations, fetch                          # noqa: PLC0415
+        bpk_relations.follow(kept, related, economy, kept[0].portal,
+                             lambda u: fetch.landing_page(u, log=lambda _m: None), log)
     # Enrich with the portal's own authoritative "last amended" date — only for the final,
     # already-bounded shortlist, so this is at most max_docs extra API/page fetches, never one
     # per raw candidate. AU: the OData /v1/documents feed's compilation start date (matches the

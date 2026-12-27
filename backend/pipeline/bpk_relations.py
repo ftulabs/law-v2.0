@@ -65,19 +65,19 @@ def _text(fragment: str) -> str:
 
 def follow(docs: list[DiscoveredDoc], cfg: dict, economy: Economy, portal_name: str,
            open_page: Callable[[str], str | None], log: Log) -> None:
-    """Put the amending and the replacing instruments of the best `cfg["top"]` documents beside
-    them, in place: raised when the search had found them, added when not (`max_added` at most).
+    """Add to `docs`, the documents that will be read, the instruments that amended or replaced
+    them, best document first and `cfg["max_added"]` at most.
 
     An instrument that amends a REPEALED law is left out (its successor carries the rule), and so
     is an amending one that is itself repealed. The repealed law is kept: it was found on its
     own merits, and dropping it is a judgement about time this module does not make.
     """
-    top, room = int(cfg.get("top") or 0), int(cfg.get("max_added") or 0)
-    if not top:
+    room = int(cfg.get("max_added") or 0)
+    if not room:
         return
-    by_id = {_key(d.source_url): d for d in docs}
-    queue = sorted(docs, key=lambda d: d.relevance_score, reverse=True)[:top]
-    opened, added, raised, left = set(), 0, 0, 0
+    by_id = {_key(d.source_url): d for d in docs if "peraturan.bpk.go.id" in d.source_url}
+    queue = sorted(by_id.values(), key=lambda d: d.relevance_score, reverse=True)
+    opened, added, left = set(), 0, 0
     pages: dict[str, str] = {}
 
     def page_of(url: str) -> str:
@@ -94,12 +94,7 @@ def follow(docs: list[DiscoveredDoc], cfg: dict, economy: Economy, portal_name: 
         page = page_of(doc.source_url)
         replaced = related(page, doc.source_url, "Dicabut dengan")
         for url, title in replaced or related(page, doc.source_url, "Diubah dengan"):
-            score = round(max(0.05, doc.relevance_score - 0.01), 4)
-            known = by_id.get(_key(url))
-            if known is not None:
-                if known.relevance_score < score:
-                    known.relevance_score = score
-                    raised += 1
+            if _key(url) in by_id:
                 continue
             theirs = page_of(url)
             if not replaced and related(theirs, url, "Dicabut dengan"):
@@ -108,7 +103,7 @@ def follow(docs: list[DiscoveredDoc], cfg: dict, economy: Economy, portal_name: 
                 left += 1
                 continue
             new = portal.make_doc(economy, url, full_title(theirs) or title, portal_name,
-                                  score=score)
+                                  score=round(max(0.05, doc.relevance_score - 0.01), 4))
             new.found_by_terms = list(doc.found_by_terms)
             new.found_by_indicators = list(doc.found_by_indicators)
             by_id[_key(url)] = new
@@ -116,7 +111,7 @@ def follow(docs: list[DiscoveredDoc], cfg: dict, economy: Economy, portal_name: 
             queue.append(new)                      # what replaced it may itself be amended
             added += 1
     log(f"[id_bpk] amended or replaced by (the portal's own links, {len(opened)} pages read): "
-        f"{added} instruments added, {raised} raised" + (f", {left} left out" if left else ""))
+        f"{added} instruments added" + (f", {left} left out" if left else ""))
 
 
 def _key(url: str) -> str:
