@@ -39,8 +39,13 @@ Economy codes: SG AU MY CN IN MN TH RU ID LA TL.
 - A search that a portal did not answer is counted and printed. A list made on such a day is short.
 - Text is the portal's present version. The date is in `amendment_date` where the portal gives one.
 - Known gaps: Timor-Leste's gazette index stops at 2012; Laos is read for about 20 of 89 pages;
-  Thailand's gazette index and India's telecom department cannot be read by a program; some Bank of
+  Thailand's gazette index cannot be read by a program; some Bank of
   Thailand and older Indian PDFs carry broken fonts; three Indian telecom Rules exist in Hindi only.
+- A law may be printed in several files (Australian volumes, Indonesian parts). Read it with
+  `backend.pipeline.volumes.fetch_body` and `read_document`, as this tool does; calling
+  `fetch.fetch_to_cache` and `extraction` directly gives the first file only.
+- Indonesia's portal has no consolidated texts. What amended or replaced a law is collected beside
+  it, and the `validity_note` column says so; withdrawn Indian texts are marked the same way.
 - `flk.npc.gov.cn`, `data.gov.in` and `irdai.gov.in` forbid crawling and are never requested.
 
 ## Time
@@ -48,7 +53,8 @@ Economy codes: SG AU MY CN IN MN TH RU ID LA TL.
 Most economies take 5 to 25 minutes the first time and far less after, because downloads are kept
 in `data/cache`. Australia is longer: a large Act comes in up to seven volumes. China's two listing
 sources are read once in full (NPC about 19 minutes); fill them beforehand with
-`python -m backend.pipeline.adapter_cn_listing --warm`. India's first search took about two hours on
+`python -m backend.pipeline.adapter_cn_gazette --warm`, then
+`python -m backend.pipeline.adapter_cn_listing --warm` (about an hour together). India's first search took about two hours on
 2026-12-25 and four minutes for one pillar once its texts were stored. Run one economy at a time.
 
 ## Switches, for ablations

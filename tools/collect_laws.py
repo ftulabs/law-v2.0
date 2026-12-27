@@ -38,7 +38,7 @@ from backend.schemas import DiscoveredDoc, Economy  # noqa: E402
 
 LAW_COLUMNS = ["doc_id", "title", "law_number", "document_family", "source_url", "portal",
                "pillars", "found_by_terms", "amendment_date", "split_state", "units",
-               "characters", "scanned", "local_file"]
+               "characters", "scanned", "local_file", "validity_note"]
 
 
 def discover(economy: Economy, pillars: list[int], log) -> tuple[list[DiscoveredDoc], dict]:
@@ -123,7 +123,8 @@ def main(argv: list[str] | None = None) -> int:
                 "portal": d.portal, "pillars": " ".join(map(str, found.get(d.doc_id, []))),
                 "found_by_terms": "; ".join(d.found_by_terms), "amendment_date": d.amendment_date,
                 "split_state": d.split_state, "units": len(provisions), "characters": len(text),
-                "scanned": "yes" if scanned else "", "local_file": d.local_path})
+                "scanned": "yes" if scanned else "", "local_file": d.local_path,
+                "validity_note": d.validity_note})
             lf.flush()
             pf.flush()
             states[d.split_state or "not read"] = states.get(d.split_state or "not read", 0) + 1
