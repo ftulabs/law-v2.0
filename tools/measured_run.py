@@ -26,7 +26,11 @@ run's own database under --out, not to the one the dashboard shows.
 asks `/v1/models` once, and resumes the same economy ONCE; a second connection error ends the
 night. It starts no economy after --last-start.
 
-A site that refuses us is left alone. Both switches are off unless given, hold for this process
+`--documents-from FOLDER ...` re-reads the documents of the newest run of the economy found in
+those folders and asks no portal: a change to selection or grading is then measured on the same
+laws.
+
+A site that refuses us is left alone. Both switches below are off unless given, hold for this process
 only, and leave the fetch layer as it is:
   --skip-hosts H ...       never request these hosts (they already refused); each skipped address
                            is logged once as a gap
@@ -144,14 +148,14 @@ def _is_connection_error(e: Exception) -> bool:
 def install_guard():
     """Every LocalLLM built in this process goes through one guard. → (guard, settings)"""
     from backend.config import settings
-    from backend.pipeline import absence, mapping
+    from backend.pipeline import absence, mapping, screen
     from backend.providers import llm_local
     from backend.providers.llm_base import LLMTerminalError
     if settings.llm_provider != "local" or settings.openrouter_api_key or settings.vlm_ocr_api_key:
         raise SystemExit("refusing to start: a paid provider is still configured")
     guard = HostGuard(LLMTerminalError, _is_connection_error, {
         mapping.grading_system(mapping.grader_prompt_version()): "grading",
-        mapping.VERIFY_SYSTEM: "check", absence.SYSTEM: "absence"})
+        mapping.VERIFY_SYSTEM: "check", absence.SYSTEM: "absence", screen.SYSTEM: "screen"})
     init = llm_local.LocalLLM.__init__
 
     def patched(self, *a, **k):
@@ -192,6 +196,33 @@ def refused_by(line: str, hosts) -> str | None:
     return next((h for h in hosts if f"//{h}" in line or f"[{h}]" in line), None)
 
 
+def here(path: str | None) -> str | None:
+    """A cached body under THIS checkout: the earlier run may have been mounted elsewhere."""
+    from backend.config import settings
+    if not path or Path(path).is_file():
+        return path
+    moved = settings.cache_path / re.split(r"[\\/]", path)[-1]
+    return str(moved) if moved.is_file() else path
+
+
+def documents_of(folders, ec: str) -> dict:
+    """The documents of the newest run of `ec` in `folders`, for `run_pipeline` to read again from
+    the cache: no portal is asked, so two runs differ only in what the code does with the text."""
+    if not folders:
+        return {}
+    from backend.schemas import RunMeta
+    from tools.stage_ledger import find_runs
+    found = find_runs([ec], folders).get(ec)
+    if not found or not found[1]:
+        raise SystemExit(f"no finished run of {ec} in {folders}")
+    meta = RunMeta.model_validate(json.loads(Path(found[1]).read_text(encoding="utf-8"))["run"])
+    for d in meta.documents:
+        d.local_path = here(d.local_path)
+        d.volumes = [here(v) if isinstance(v, str) else v for v in d.volumes]
+    print(f"[measured] {ec}: the {len(meta.documents)} documents of {found[1]}", flush=True)
+    return {"reuse_documents": meta.documents, "first_reach": meta.reach}
+
+
 # ─────────────────────────── one economy ───────────────────────────
 def cmd_run(a) -> int:
     from datetime import datetime, timezone
@@ -223,7 +254,7 @@ def cmd_run(a) -> int:
             os._exit(EXIT_REFUSED)      # from any thread, before the next request leaves
     skip_hosts(a.skip_hosts, log)
     result = run_pipeline(econ, [6, 7], use_samples=False, llm_provider="local",
-                          log=log, use_result_cache=False)
+                          log=log, use_result_cache=False, **documents_of(a.documents_from, econ.value))
     if guard.halted:
         print(f"[measured] {econ.value} HALTED ({guard.halted}); nothing exported. "
               f"sent={dict(guard.sent)}", flush=True)
@@ -362,6 +393,7 @@ def cmd_night(a) -> int:
         with (logs / f"{ec}.log").open("a", encoding="utf-8") as f:
             rc = run_watched([sys.executable, __file__, "run", "--economy", ec, "--out", a.out,
                               "--skip-hosts", *a.skip_hosts,
+                              "--documents-from", *a.documents_from,
                               "--stop-if-refused", *a.stop_if_refused], f, env)
         print(f"[night] {time.strftime('%H:%M:%S')} {ec} exit {rc}", flush=True)
         if rc == 0:
@@ -479,6 +511,8 @@ def main() -> int:
     n.add_argument("--logs", default="logs/rt_1222")
     n.add_argument("--last-start", default="05:30")
     for x in (r, n):
+        x.add_argument("--documents-from", nargs="*", default=[],
+                       help="folders of an earlier run: grade its documents again, ask no portal")
         x.add_argument("--skip-hosts", nargs="*", default=[])
         x.add_argument("--stop-if-refused", nargs="*", default=[])
     t = sub.add_parser("table")

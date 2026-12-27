@@ -17,18 +17,22 @@ def test_sectoral_cap_not_applied_to_p6_localisation():
     apply_cap = "P6-I1" in C.SCOPE_SENSITIVE_INDICATORS
     b = C.score(retrieval_score=0.444, legal_match=0.95, grounding=1.0, scope_alignment=0.5,
                 scope_flag="SECTORAL_NOT_NATIONAL", apply_scope_cap=apply_cap, topical_ok=True)
-    assert b.final > C.SCOPE_FLAG_CAP                      # not capped
+    assert "capped" not in b.explanation
     assert C.route(b.final) != ReviewStatus.QUARANTINED   # surfaces (was wrongly quarantined)
 
 
 def test_sectoral_cap_still_applies_to_comprehensive_framework():
-    """For P7-I1 (comprehensive framework), a sectoral instrument genuinely does not satisfy —
-    the cap must still fire there."""
+    """For P7-I1 (comprehensive framework), a sectoral instrument is the weaker answer (0.5, not
+    0): the cap must still fire, so a person confirms it, and must not discard it."""
     assert "P7-I1" in C.SCOPE_SENSITIVE_INDICATORS
     apply_cap = "P7-I1" in C.SCOPE_SENSITIVE_INDICATORS
     b = C.score(retrieval_score=0.6, legal_match=0.95, grounding=1.0, scope_alignment=0.5,
                 scope_flag="SECTORAL_NOT_NATIONAL", apply_scope_cap=apply_cap, topical_ok=True)
     assert b.final <= C.SCOPE_FLAG_CAP
+    assert C.route(b.final) == ReviewStatus.PENDING_REVIEW
+    best = C.score(retrieval_score=1.0, legal_match=1.0, grounding=1.0, scope_alignment=1.0,
+                   scope_flag="SECTORAL_NOT_NATIONAL", apply_scope_cap=True)
+    assert C.route(best.final) == ReviewStatus.PENDING_REVIEW
 
 
 # ─────────────────── topical-grounding gate ───────────────────

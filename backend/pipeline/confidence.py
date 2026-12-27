@@ -28,13 +28,17 @@ WEIGHTS = {
     "snippet_grounding": 0.20,
     "scope_alignment": 0.15,
 }
-SCOPE_FLAG_CAP = 0.55         # a scope-mismatched mapping can never auto-accept
+# A sectoral law under a framework indicator can never auto-accept: a person confirms it. It was
+# 0.55, below the review floor, which DISCARDED it, against the indicator's own legal test ("a
+# sectoral privacy provision STILL maps here ... it does not disqualify", scored 0.5 rather than
+# 0). On the runs of 2026-12-27 that was 284 rows of 7.1 for no other reason.
+SCOPE_FLAG_CAP = 0.84
 TOPICAL_FAIL_CAP = 0.45       # snippet shares NO concept vocabulary with the pillar → likely
                               # a fabricated reading (e.g. a weak model mapping a "may make
                               # regulations" boilerplate clause to a cross-border indicator)
 
-# Indicators whose legal test REQUIRES general / comprehensive scope, so a SECTORAL instrument
-# genuinely does not satisfy them — only here should SECTORAL_NOT_NATIONAL cap the score. For
+# Indicators that ask about general / comprehensive scope, where a SECTORAL instrument is the
+# weaker answer — only here should SECTORAL_NOT_NATIONAL cap the score. For
 # every other indicator (esp. the P6 localisation mandates P6-I1..I4, and P7 retention/access),
 # a sectoral law is a legitimate, scored answer — e.g. the health-sector My Health Records Act
 # s77 ("must not hold records outside Australia") IS the RDTII answer for P6-I1. Capping it

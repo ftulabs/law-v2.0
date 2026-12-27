@@ -642,7 +642,10 @@ def _sibling_penalty(ind, provisions: list[Provision]) -> list[float]:
     return penalties
 
 
-def retrieve(indicator_id: str, provisions: list[Provision], top_k: int = 5) -> list[Retrieved]:
+def retrieve(indicator_id: str, provisions: list[Provision], top_k: int = 5,
+             also: set[str] | None = None) -> list[Retrieved]:
+    """The `top_k` provisions ranked best for the indicator, best first, plus every provision
+    whose id is in `also` (the screening's picks, `screen.py`) at its own score and place."""
     ind = get_indicator(indicator_id)
     if ind is None or not provisions:
         return []
@@ -703,6 +706,8 @@ def retrieve(indicator_id: str, provisions: list[Provision], top_k: int = 5) -> 
 
     order = sorted(range(len(provisions)), key=lambda i: combined[i], reverse=True)
     keep = order[:top_k]
+    if also:
+        keep = keep + [i for i in order[top_k:] if provisions[i].provision_id in also]
     # Semantic-recall guarantee. The cross-encoder is general-domain + English, so it can
     # bury a provision that states the indicator's concept in OTHER words — e.g. a localisation
     # ban written "must not hold or take records outside Australia" (no "transfer"). The
@@ -726,9 +731,9 @@ def retrieve(indicator_id: str, provisions: list[Provision], top_k: int = 5) -> 
     out: list[Retrieved] = []
     for i, score in ranked:
         norm = round(score, 3)
-        if norm <= 0:
-            continue
         p = provisions[i]
+        if norm <= 0 and not (also and p.provision_id in also):
+            continue
         phrase_hit = bonus[i] > 0
         log = [
             f"indicator={indicator_id} bm25_tokens={len(set(query))}",

@@ -210,7 +210,7 @@ preference we do not ship. Print it with `python -m backend.providers.engine_pro
 ```mermaid
 flowchart LR
     M["mapping graded"] --> S{"scope flag?"}
-    S -->|"sectoral, and the indicator<br/>requires general scope"| CAP["capped at 0.55"]
+    S -->|"sectoral, and the indicator<br/>requires general scope"| CAP["capped at 0.84"]
     S -->|no| TC{"snippet shares<br/>pillar vocabulary?"}
     TC -->|no| CAP2["capped at 0.45"]
     TC -->|yes| N["final = weighted sum"]
@@ -281,7 +281,7 @@ SQLite, so any export is reconstructable from the database.
                                                         │ EvidenceMapping[]
         ┌────────── confidence router ──────────┐       │
         │ ≥0.85 auto · 0.60–0.84 review · <0.60 │◀──────┘
-        │ quarantine  (scope flag caps at 0.55) │
+        │ quarantine  (off-topic caps at 0.45)  │
         └───────────────┬───────────────────────┘
                         ▼
    HITL review (approve/reject/correct) ──▶ CSV (reviewers) · JSON (technical) · SQLite audit log
@@ -298,8 +298,8 @@ SQLite, so any export is reconstructable from the database.
    numbers, and URLs are **carried from extraction, never generated**.
 2. *Every score is explainable.* Confidence is a transparent weighted blend stored
    on the mapping (`confidence_breakdown`).
-3. *Scope safety.* A national-scope indicator can't be satisfied by a sectoral
-   instrument — the mapper flags `SECTORAL_NOT_NATIONAL` and the score is capped.
+3. *Scope safety.* A sectoral law under the national-framework indicator (7.1) is a weaker
+   answer — the mapper flags `SECTORAL_NOT_NATIONAL`, and a person must confirm the row.
 4. *Offline-first demo.* `mock` providers make the whole pipeline reproducible with
    no keys/network; real providers activate when configured.
 
@@ -368,8 +368,7 @@ law-v2.0/
 (command line) matches the UNESCAP RDTII submission template **exactly**
 (column names + order — judges validate programmatically). One row per
 provision×indicator, **verbatim wording preserved**, `utf-8-sig` for Excel. By default
-only submittable rows are written (rejected/quarantined excluded, so a sectoral mis-map
-never enters a national-indicator submission); pass `submission_only=False` to dump all.
+only submittable rows are written (rejected/quarantined excluded); pass `submission_only=False` to dump all.
 
 | # | Column (exact) | Req. | Source in pipeline |
 |---|---|---|---|
@@ -481,6 +480,11 @@ DiscoveredDoc.fmt ──► html         → lxml / BeautifulSoup strip → text
   and can bury a provision phrased in unusual words ("must not hold records outside
   the country" with no literal "transfer"); recall is intentionally biased high here
   because the LLM grader downstream is the precision stage, not this one.
+- **Screening** (`pipeline/screen.py`, `SCREEN_ENABLED`, on by default): when the corpus is larger
+  than the grade-all limit, the grading model also reads EVERY provision once, several to a call,
+  and names the indicators each may touch. Those pairs join the shortlist; they are then graded and
+  quote-checked like any other. It adds candidates only: it accepts nothing and removes nothing.
+  It roughly doubles the number of calls. Off with the `mock` provider.
 - The mapper only sees provisions surfaced here → mappings stay citation-bound.
 - **LightRAG** (`RETRIEVER=lightrag|auto`) is a drop-in graph-RAG alternative at
   live-crawl scale; it degrades to this hybrid retriever on any failure.
@@ -500,7 +504,7 @@ For each (indicator, retrieved provision):
 3. **Disambiguation**: if a sibling fits better (`best_fit_indicator ≠ target`), the
    pairing is dropped — the provision is mapped under the better sibling on its own pass.
 4. Sectoral language against a national indicator ⇒ `scope_flag=SECTORAL_NOT_NATIONAL`
-   and a capped score. *(Example: the sectoral MAS Notice 655 in the bundled sample.)*
+   and, under 7.1, a score capped below auto-accept. *(Example: the sectoral MAS Notice 655 in the bundled sample.)*
 5. **Quote check** (`mapping.verify_mapping`, `VERIFY_MODEL`): every accepted row outside 7.1
    is re-read by a second model that must quote, word for word, the snippet's words for each
    element of the legal test; the code confirms each quote is in the statute. An element it
@@ -530,8 +534,8 @@ final = 0.25·retrieval_score        how strongly retrieved for the indicator
       + 0.40·legal_match            model judgement vs the legal test
       + 0.20·snippet_grounding      is the cited snippet actually in the source text
       + 0.15·scope_alignment        national vs sectoral fit
-   capped at 0.55 if scope_flag set   (SCOPE_FLAG_CAP — sectoral vs a national-only indicator)
-   capped at 0.45 if off-topic snippet (TOPICAL_FAIL_CAP — no pillar concept vocabulary at all)
+   capped at 0.84 if scope_flag set   (SCOPE_FLAG_CAP — sectoral law under 7.1: review, never auto-accept)
+   capped at 0.45 if off-topic snippet (TOPICAL_FAIL_CAP — no pillar concept word, and no quoted check)
 ```
 
 ### 9.1 What each signal actually measures, and its real numeric range
@@ -616,16 +620,12 @@ leaving at most `0.25` more from a perfect retrieval score, capping the sum at `
 
 ### 9.5 Why the quarantine floor is 0.60, not some other number
 
-`SCOPE_FLAG_CAP = 0.55` and `TOPICAL_FAIL_CAP = 0.45` are both **below** the 0.60
-review floor. Since a cap is applied as `final = min(weighted_sum, cap)`, this is
-not incidental — it guarantees that any row failing either hard check (a sectoral
-instrument mapped to the one indicator that requires general scope, or a snippet
-sharing no vocabulary at all with the pillar's legal subject — the fabricated-mapping
-guard) is **mechanically forced into quarantine**, never merely "needs review",
-regardless of how strong its other three signals look. 0.60 was chosen specifically
-to sit above both ceilings so this holds unconditionally; a lower floor (say, 0.50)
-would let a scope-capped row (0.55) slip into the review band instead of being
-quarantined, which is the wrong default for a hard legal-scope violation.
+`TOPICAL_FAIL_CAP = 0.45` is **below** the 0.60 review floor. A cap is applied as
+`final = min(weighted_sum, cap)`, so a snippet that shares no word with the pillar's legal
+subject, and whose elements the second-pass check could not quote, is always set aside.
+`SCOPE_FLAG_CAP = 0.84` is above that floor and below auto-accept: a sectoral law under 7.1 is
+a valid, weaker answer (0.5), so a person confirms it. It stood at 0.55 until 2026-12-27 and
+discarded such rows.
 
 Below 0.60 and outside those two caps, a row simply never accumulated enough signal
 to be worth grading a human's time on the first pass — it stays in the audit trail

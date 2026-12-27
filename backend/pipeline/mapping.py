@@ -21,7 +21,7 @@ from ..providers.llm_base import LLMProvider, LLMTerminalError
 from ..rdtii import get_indicator, siblings
 from ..rdtii.place_words import names_place
 from ..schemas import DiscoveryTag, EvidenceMapping, Provision
-from . import confidence, grade_cache, retrieval_budget
+from . import confidence, grade_cache, retrieval_budget, screen
 from .retrieval import Retrieved, retrieve
 
 
@@ -304,7 +304,7 @@ def grading_system(version: str | None = None) -> str:
 SYSTEM = grading_system(DEFAULT_GRADER_PROMPT_VERSION)
 
 
-def _diverse_shortlist(indicator_id, provisions, global_k, per_law_k, log):
+def _diverse_shortlist(indicator_id, provisions, global_k, per_law_k, log, also=None):
     """Per-indicator candidate shortlist, capped at `global_k`, that no verbose law can
     monopolise. We RESERVE each law's own top-`per_law_k` (round-robin: every law's #1 before
     any law's #2), so a short on-point Act (My Health Records s77) is graded even when a
@@ -342,11 +342,11 @@ def _diverse_shortlist(indicator_id, provisions, global_k, per_law_k, log):
                 chosen.setdefault(r.provision.provision_id, r)
 
     # 2. fill the remaining budget with the globally-best provisions
-    if len(chosen) < global_k:
-        for r in retrieve(indicator_id, provisions, top_k=global_k):
-            if len(chosen) >= global_k:
-                break
-            chosen.setdefault(r.provision.provision_id, r)
+    if len(chosen) < global_k or also:
+        for r in retrieve(indicator_id, provisions, top_k=global_k, also=also):
+            pid = r.provision.provision_id
+            if len(chosen) < global_k or (also and pid in also):
+                chosen.setdefault(pid, r)
 
     out = sorted(chosen.values(), key=lambda r: r.score, reverse=True)
     laws = len({r.provision.law_name for r in out})
@@ -941,7 +941,13 @@ def map_provisions(
 
     # ── build the (indicator, retrieved-provision) work list ──────────────────────────────
     work: list[tuple] = []
+    screened: dict[str, set[str]] = {}
+    if ranked_by_ind is None and screen.wanted(llm, n):
+        _t_screen = time.perf_counter()
+        screened = screen.screen(provisions, llm, log)
+        log(f"[timing] screening {time.perf_counter() - _t_screen:.1f}s")
     for ind in indicators:
+        picked = screened.get(ind.indicator_id) or set()
         # LightRAG candidates when available, else (or when it returned nothing for this
         # indicator — e.g. the KG build was rate-limited) fall back to the hybrid retriever
         # so a retrieval-backend hiccup never silently drops an indicator's mappings.
@@ -958,9 +964,9 @@ def map_provisions(
                               for p in provisions]
             else:
                 candidates = _diverse_shortlist(ind.indicator_id, provisions, eff_top_k,
-                                                settings.retrieve_per_law_k, log)
+                                                settings.retrieve_per_law_k, log, also=picked)
         for rank, r in enumerate(candidates, 1):
-            if grade_all or r.score >= min_retrieval:
+            if grade_all or r.score >= min_retrieval or r.provision.provision_id in picked:
                 work.append((ind, r, rank))
                 if shortlists is not None:
                     shortlists.setdefault(ind.indicator_id, []).append(r)
@@ -1092,7 +1098,11 @@ def map_provisions(
         apply_scope_cap = ind.indicator_id in confidence.SCOPE_SENSITIVE_INDICATORS
         # Topical guard: a snippet with no pillar concept vocabulary is almost certainly a
         # fabricated mapping (weak grader inventing a reading of off-topic boilerplate).
-        topical_ok = confidence.topical_grounded(prov.verbatim_snippet, ind.pillar)
+        # The guard is a word list, so words the checker quoted from the snippet outrank it: 36
+        # rows with every element quoted ("kept at the registered office", "in Australia") were
+        # discarded by it on the runs of 2026-12-27.
+        topical_ok = (confidence.topical_grounded(prov.verbatim_snippet, ind.pillar)
+                      or (check is not None and check[0] is True))
         breakdown = confidence.score(
             retrieval_score=r.score, legal_match=legal_match, grounding=grounding,
             scope_alignment=scope_alignment, scope_flag=scope_flag,
