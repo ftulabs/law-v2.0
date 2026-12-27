@@ -193,6 +193,27 @@ Priority order. `[ ]` not started · `[~]` in progress · `[x]` done (move to §
   rows 54, and of IN's 470 rows 33, cite a text no longer in force and say so in the Notes. Most
   answers came from the stored grading cache, so the change is discovery, splitting and OCR, not
   the grader. pravo.gov.ru answered from neither machine in either run.
+- **SCREENING: THE GRADER NOW READS EVERY PROVISION ONCE (2026-12-28, `pipeline/screen.py`,
+  `SCREEN_ENABLED`).** Of 198 cited provisions the run of 27 December missed, 123 had been read and
+  split correctly but never shown to the grader. The model now reads all provisions in batches and
+  names the indicators each may touch; those join the ranked shortlist and are graded and checked as
+  usual. It only adds. On the SAME documents, dev split, measures only, five economies: TH 17 to 42,
+  MY 17 to 22, ID 27 to 34, SG 14 to 14, CN 27 to 30; together 102 to 142. **Rows went from 1,712 to
+  about 3,670**: a large cost in reading, and in SG and CN nearly all of it for no or few items. TH,
+  MY and ID "after" figures are recomputed from finished runs with the final caps and the 7.1 limit,
+  not yet re-exported. Blind reading of 160 old and 160 new rows (right / partly / wrong): 104/51/5
+  and 96/56/8. The partly right ones are mostly ancillary clauses (penalties, funding, committees)
+  under 7.1, 7.2 and 7.5. **RU, AU and IN are not measured:** the run was ended by the second
+  connection time-out of the grading server. Calls about double.
+- **TWO CONFIDENCE CAPS DISCARDED VALID ROWS (2026-12-28).** A sectoral law under 7.1 was capped at
+  0.55, below the quarantine line, although its legal test says sectoral laws count (0.5): now 0.84,
+  so it goes to review. A row whose quotes were verified is no longer discarded for lacking the
+  pillar's usual words. Under 7.1 the screening brings a law up to three provisions
+  (`screen.PER_LAW`): without it Malaysia gained 902 rows of 7.1 for one item.
+- **A QUOTE CUT SHORT OF ITS PLACE (2026-12-28).** The quote check refused transfer rules when the
+  model's quote stopped before the words "outside the country". The quote is now completed from its
+  own sentence, never from another one (China's personal information law, article 42, was lost this
+  way). On the stored runs this can restore 8 rows.
 - **SCANNED ENGLISH AND MALAY CAME OUT WITH ITS WORDS RUN TOGETHER (2026-12-27).** RapidOCR's built-in
   model drops spaces on some scans ("TheLICENSEEshallmaintain"), so no search term matched: 40 of 133
   stored scans, most of them Malaysian codes of practice, and India's access licence. Pages that come

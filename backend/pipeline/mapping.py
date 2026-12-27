@@ -672,6 +672,25 @@ def quote_in_snippet(quote: str | None, snippet: str) -> bool:
     return True
 
 
+_SENTENCE_END_RE = re.compile(r"[.;。；](?=\s|$)|\n\s*\n")
+_SENTENCE_REACH = 400      # characters either side: Thai and Lao mark no sentence end
+
+
+def _sentence_around(quote: str, snippet: str) -> str:
+    """The snippet's own sentence that holds `quote`, or "" when the quote is not there word for
+    word. Models quote the subject of a rule and stop before its place: "Pengiriman Data Pribadi
+    yang dikelola oleh…" of a sentence that goes on "ke luar wilayah negara Republik Indonesia"."""
+    words = [re.escape(w) for w in quote.split()]
+    m = re.search(r"\s+".join(words), snippet, re.I) if words else None
+    if not m:
+        return ""
+    before = snippet[max(0, m.start() - _SENTENCE_REACH):m.start()]
+    after = snippet[m.end():m.end() + _SENTENCE_REACH]
+    starts = [x.end() for x in _SENTENCE_END_RE.finditer(before)]
+    end = _SENTENCE_END_RE.search(after)
+    return before[starts[-1] if starts else 0:] + m.group(0) + after[:end.start() if end else None]
+
+
 def _check_once(ind, prov: Provision, llm) -> tuple[str, str, dict]:
     """One checker call → (outcome, reason); outcome is one of
          "pass"     every element quoted, every quote really in the snippet, verdict not false
@@ -726,7 +745,9 @@ def _check_once(ind, prov: Provision, llm) -> tuple[str, str, dict]:
     # names no place either, nothing can be quoted: a refusal. Otherwise the quote may just be
     # too short, so it is a doubt, asked once more like any other.
     k = ind.verify_place_element
-    if k and k <= n and not names_place(quotes[k]):
+    # A quote cut short of the place is completed from its own sentence, never from elsewhere.
+    if k and k <= n and not names_place(quotes[k]) and not (
+            g.get("verdict") is True and names_place(_sentence_around(quotes[k], prov.verbatim_snippet))):
         why = f"element {k} names no place inside or outside the country: “{str(quotes[k])[:80]}”"
         return ("absent" if not names_place(prov.verbatim_snippet) else "doubt"), why, quotes
     shown = "; ".join(f"{i}: “{str(quotes[i])[:80]}”" for i in range(1, n + 1))

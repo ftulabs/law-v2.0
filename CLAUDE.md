@@ -156,6 +156,7 @@ Input: (economy, pillar)
 | **OCR** | `backend/pipeline/ocr.py`, `backend/providers/ocr_*.py` | Detects text layer, routes to MarkItDown/RapidOCR/Paddle/Azure/Tesseract; CER measurement |
 | **Extraction** | `backend/pipeline/extraction.py` | Splits into article/§ chunks; verbatim preservation |
 | **Retrieval** | `backend/pipeline/retrieval.py`, `retrieval_lightrag.py` | BM25 + MiniLM embeddings + cross-encoder; LightRAG fallback for scale |
+| **Screening** | `backend/pipeline/screen.py` | The grading model reads every provision once and names the indicators it may touch; those join the shortlist. Adds only. `SCREEN_ENABLED`; off for the mock grader and small corpora |
 | **Mapping** | `backend/pipeline/mapping.py` | LLM decision logic (best-fit indicator + siblings) |
 | **Indicators** | `backend/rdtii/indicators.py` | RDTII definitions (legal_test, query_terms per indicator) |
 | **Confidence** | `backend/pipeline/confidence.py` | 4-signal scoring (model confidence, retrieval quality, rarity flag, scope flag) |

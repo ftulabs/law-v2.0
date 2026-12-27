@@ -80,21 +80,36 @@ def _row(indicator, article):
     return next(r for r in ROWS if r["indicator"] == indicator and r["article"] == article)
 
 
-def test_a_short_quote_on_a_snippet_that_names_a_place_is_asked_again_and_the_fuller_one_wins():
-    # 7.1: the servers "shall be located within the territory of Mongolia". A quote of only the
-    # verb is not enough on its own, but the snippet does name the place — ask again.
+def test_a_quote_cut_short_of_its_place_is_completed_from_its_own_sentence():
+    # 7.1: the servers "shall be located within the territory of Mongolia", quoted as the verb
+    # alone. The place stands in the same sentence, so no second call is spent.
     row = _row("P6-I2", "7.1")
     short = {1: row["checker_quotes"]["1"], 2: "байршина"}
-    llm = _Scripted(_answer(short), _answer(row["checker_quotes"]))
+    llm = _Scripted(_answer(short))
     verdict, _ = verify_mapping(IND["P6-I2"], _prov(row), llm)
-    assert verdict is True and llm.calls == 2
+    assert verdict is True and llm.calls == 1
 
 
-def test_the_same_short_quote_twice_is_a_refusal():
-    row = _row("P6-I2", "7.1")
-    short = {1: row["checker_quotes"]["1"], 2: "байршина"}
+ID_22 = {"law": "Permenkominfo 20/2016", "article": "Pasal 22", "snippet": (
+    "(1) Pengiriman Data Pribadi yang dikelola oleh Penyelenggara\nSistem Elektronik pada instansi "
+    "pemerintah ke luar wilayah negara Republik Indonesia harus:\na. berkoordinasi dengan Menteri.")}
+
+
+def test_the_indonesian_transfer_rule_is_kept():
+    quotes = {1: "Pengiriman Data Pribadi yang dikelola oleh Penyelenggara Sistem Elektronik",
+              2: "harus: a. berkoordinasi dengan Menteri"}
+    prov = _prov(ID_22)
+    prov.economy = "ID"
+    assert verify_mapping(IND["P6-I4"], prov, _Scripted(_answer(quotes)))[0] is True
+
+
+def test_a_place_in_another_sentence_does_not_complete_the_quote():
+    prov = SimpleNamespace(economy="SG", law_name="X Act", article_section="Section 1", language=None,
+                           verbatim_snippet="The company must keep its records at an office. "
+                                            "A director must reside in Singapore.")
+    short = {1: "its records", 2: "keep its records at an office"}
     llm = _Scripted(_answer(short), _answer(short))
-    verdict, why = verify_mapping(IND["P6-I2"], _prov(row), llm)
+    verdict, why = verify_mapping(IND["P6-I2"], prov, llm)
     assert verdict is False and "element 2 names no place" in why and llm.calls == 2
 
 
