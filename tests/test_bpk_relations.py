@@ -61,6 +61,18 @@ def test_a_repealed_law_brings_its_successor_and_not_its_amendments():
     assert _follow([_doc(1, 0.8)], pages)[0] == {1: 0.8, 5: 0.79}      # 6 does not name 5
 
 
+def test_every_row_says_when_its_text_is_not_the_one_in_force():
+    docs = [_doc(1, 0.8), _doc(2, 0.7), _doc(3, 0.6)]
+    _follow(docs, {1: _page(Dicabut_dengan=[5]), 2: _page(Diubah_dengan=[6]), 3: _page(), 5: _page(), 6: _page()})
+    assert docs[0].validity_note.startswith("NOT IN FORCE: replaced by UU No. 5 ")
+    assert docs[1].validity_note.startswith("AS FIRST MADE: later amended by UU No. 6;")
+    assert docs[2].validity_note is None
+    from backend.pipeline import extraction, mapping
+    from backend.schemas import OCRMetrics
+    prov = extraction._mk(docs[0], "Pasal 1", "Isi.", (0, 4), "p. 1", OCRMetrics(), 0, "UU 1")
+    assert "NOT IN FORCE" in mapping._build_notes(prov, None)
+
+
 def test_an_amendment_must_name_the_law_it_is_listed_under():
     law = portal.make_doc(Economy.ID, _url(1), "Undang-undang (UU) Nomor 4 Tahun 2023 — Keuangan", "p")
     own = "UU Nomor 4 Tahun 2026 — Perubahan atas Undang-Undang Nomor 4 Tahun 2023 tentang Keuangan"

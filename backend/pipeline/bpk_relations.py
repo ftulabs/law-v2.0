@@ -96,7 +96,14 @@ def follow(docs: list[DiscoveredDoc], cfg: dict, economy: Economy, portal_name: 
         opened.add(_key(doc.source_url))
         page = page_of(doc.source_url)
         replaced = related(page, doc.source_url, "Dicabut dengan")
-        for url, title in replaced or related(page, doc.source_url, "Diubah dengan"):
+        changed = related(page, doc.source_url, "Diubah dengan")
+        names = "; ".join(t.partition(" — ")[0] for _, t in (replaced or changed)[:3])
+        if replaced:
+            doc.validity_note = f"NOT IN FORCE: replaced by {names} (the portal's own record)."
+        elif changed:
+            doc.validity_note = (f"AS FIRST MADE: later amended by {names}; the portal keeps no "
+                                 f"consolidated text.")
+        for url, title in replaced or changed:
             if _key(url) in by_id:
                 continue
             if not replaced and not _concerns(title, doc, doc in reached):

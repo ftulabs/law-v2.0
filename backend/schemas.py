@@ -200,6 +200,9 @@ class DiscoveredDoc(BaseModel):
     # an amending Act's commencement. Distinct from `amendment_date` (the Last Amended column):
     # it is used only to decide whether an amendment is already inside a reprint (MY).
     text_current_to: Optional[str] = None
+    # What the portal says about this text no longer being in force, or being changed by another
+    # instrument read beside it. Printed in the Notes of every row that cites it.
+    validity_note: Optional[str] = None
     # Which search term(s) surfaced this document, and on behalf of which indicator(s)
     # (`backend/pipeline/per_indicator.py`). Empty for a document a lane found without a term
     # (a section walk, a catalogue enumeration) or a term configured per pillar, not per
@@ -255,6 +258,7 @@ class Provision(BaseModel):
     verbatim_snippet: str                       # EXACT wording — never paraphrased
     source_url: str
     amendment_date: Optional[str] = None
+    validity_note: Optional[str] = None         # see DiscoveredDoc
     location_ref: Optional[str] = None          # "p. 14" (PDF) or "§ Section 26" (HTML)
     source_pdf_path: Optional[str] = None        # local retrieved file (JSON/audit only)
     char_span: Optional[tuple[int, int]] = None # offsets into raw_text for audit

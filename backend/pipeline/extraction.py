@@ -2322,6 +2322,7 @@ def _mk(doc: DiscoveredDoc, label: str, snippet: str, span, location_ref: str, o
         verbatim_snippet=snippet,
         source_url=doc.source_url,
         amendment_date=doc.amendment_date,
+        validity_note=doc.validity_note,
         location_ref=location_ref,
         source_pdf_path=doc.local_path,
         char_span=span,

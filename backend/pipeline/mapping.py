@@ -393,6 +393,8 @@ def _user_prompt(ind, prov: Provision) -> str:
 def _build_notes(prov: Provision, scope_flag: str | None, topical_ok: bool = True) -> str | None:
     """Template 'Notes' — flag unusual cases: scope, off-topic snippet, OCR quality, etc."""
     parts = []
+    if prov.validity_note:
+        parts.append(prov.validity_note)
     if scope_flag:
         parts.append(f"{scope_flag}: sectoral instrument — verify before treating as national.")
     if not topical_ok:

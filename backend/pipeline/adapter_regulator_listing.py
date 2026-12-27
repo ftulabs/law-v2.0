@@ -1166,6 +1166,8 @@ def one_print_each(kept):
 #: Written after the title of a text the regulator no longer applies, so a reader sees it.
 PAST = " [withdrawn by the regulator]"
 EARLIER = " [an earlier edition]"
+_VALIDITY = {PAST: "NOT IN FORCE: the regulator lists this instrument as withdrawn.",
+             EARLIER: "EARLIER EDITION: the regulator lists a newer one under the same name."}
 _YEAR_WORD = re.compile(r"\b(?:19|20)\d{2}\b")
 
 
@@ -1434,6 +1436,7 @@ def search_regulator_listing(client, src: dict, query: str, economy: Economy, in
                                 fmt=DocFormat.PDF_TEXT if is_pdf else DocFormat.HTML,
                                 score=round(min(0.95, score), 4))
             d.document_family = _family(r, economy) or d.document_family
+            d.validity_note = _VALIDITY.get(note)
             for ind, ts in mine.items():
                 for t in ts:
                     PI.attribute(d, PI.Term(t, (ind,)))
