@@ -307,6 +307,16 @@ Priority order. `[ ]` not started · `[~]` in progress · `[x]` done (move to §
   landing page or another document. Measured before the next fix: a reprint that heads its sections
   "Section 129. Title" is now cut at every one (Malaysia's PDPA from a university copy, 11 blocks to
   146 sections; the only one of 299 cached texts whose cut changes).
+- **SIX INSTRUMENTS THE LISTINGS HELD AND THE RUN DID NOT RETURN, 2026-12-27 (ungraded: discovery and
+  splitting only).** Four are returned now, by wider screens and no name. CN: the gazette is also
+  read by subject (`cn_gazette_subject`: 518 titles, 12 places), and the policy library gives 100
+  places by turns from its own subject headings to texts with two different duties (was 14 places,
+  a third of the titles never read, notices whose instrument is an attached PDF all dropped). SG:
+  the licence register also gives its earliest holder. A State Council page prints its document
+  twice; it is read once now, and a notice is cut at 一、二、三、. Not returned: a plan with one
+  weak data clause (ranked far below the places) and Thailand's NBTC notice (no list of it answers
+  without a bot check). Warm the two CN caches before a timed run (`--warm`, about an hour): the
+  new screen reads about 520 gazette texts, 1,760 library pages and 270 statutes once.
 - **THE GAPS BELOW, FIXED 2026-12-25 (ungraded: live discovery, download and splitting only).**
   Missed documents now found: CN 3 to 7 of 14 · IN 0 to 3 of 22 · TH 0 to 2 of 5 · ID 0 to 4 of 6 ·
   SG 3 of 6 items · AU 2 of 5 items · RU 24 of 28 items.

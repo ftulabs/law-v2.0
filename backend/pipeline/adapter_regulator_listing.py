@@ -890,18 +890,48 @@ def _pages(data: bytes) -> int:
         return 0
 
 
-def longest_of_a_register(kept: list, length_of: Callable) -> list:
-    """`kept` with only the longest `keep_longest` documents of a listing that sets it. A
-    register of licences holds one form ninety times over; the longest are those of the
-    operators that carry the most conditions, and the others only repeat what stands in them."""
-    out, held = [], {}
-    for k in sorted(kept, key=lambda k: -length_of(k[1])):
-        spec = k[1].extra.get("spec") or {}
+_ISSUED_ON = re.compile(r"\b(?:issued|granted)\s+on\b[^\n]{0,20}?\b((?:19|20)\d{2})\b", re.I)
+
+
+def issued_year(text: str) -> int | None:
+    """The year a licence was first issued, from its cover ("ISSUED ON 1 APRIL 1992 / RENEWED ON
+    1 APRIL 2017"). Not the first year printed: that is the Act's own."""
+    years = [int(y) for y in _ISSUED_ON.findall((text or "")[:4000])]
+    return min(years) if years else None
+
+
+def _held_text(url: str) -> str | None:
+    """A PDF's text from the fetch stage's disk cache, when an earlier run downloaded it."""
+    try:
+        from .fetch import _load_index
+        f = (_load_index().get(url) or {}).get("file")
+        data = (settings.cache_path / f).read_bytes() if f else b""
+        return _pdf_text(data) if data[:5] == b"%PDF-" else None
+    except Exception:                          # noqa: BLE001 -- a miss, not an error
+        return None
+
+
+def few_of_a_register(kept: list, length_of: Callable, since_of: Callable) -> list:
+    """`kept` with only the longest `keep_longest` documents of a listing that sets it, and its
+    `keep_oldest` earliest issued. A register of licences holds one form ninety times over: the
+    longest carry the most conditions, and the first ever issued is the incumbent operator's,
+    which the register shows by the date on each cover (added 2026-12-27: only the two longest
+    came back, and neither was the national operator's). The others only repeat
+    what stands in these."""
+    groups: dict[int, list] = {}
+    for k in kept:
+        groups.setdefault(id(k[1].extra.get("spec") or {}), []).append(k)
+    keep: set[int] = set()
+    for g in groups.values():
+        spec = g[0][1].extra.get("spec") or {}
         limit = int(spec.get("keep_longest") or 0)
-        held[id(spec)] = held.get(id(spec), 0) + 1
-        if not limit or held[id(spec)] <= limit:
-            out.append(k)
-    keep = {id(k) for k in out}
+        if not limit:
+            keep.update(id(k) for k in g)
+            continue
+        keep.update(id(k) for k in sorted(g, key=lambda k: -length_of(k[1]))[:limit])
+        dated = sorted((k for k in g if since_of(k[1])),
+                       key=lambda k: (since_of(k[1]), k[1].extra.get("place", 0)))
+        keep.update(id(k) for k in dated[: int(spec.get("keep_oldest") or 0)])
     return [k for k in kept if id(k) in keep]
 
 
@@ -1279,8 +1309,8 @@ def search_regulator_listing(client, src: dict, query: str, economy: Economy, in
                 r.extra["spec"] = spec
                 withdrawn.setdefault(r.url, r)
             continue
-        for r in got:
-            r.extra["spec"] = spec
+        for place, r in enumerate(got):
+            r.extra["spec"], r.extra["place"] = spec, place
         rows.extend(got)
     by_url: dict[str, Row] = {}
     for r in rows:
@@ -1317,13 +1347,20 @@ def search_regulator_listing(client, src: dict, query: str, economy: Economy, in
     title_only = (src.get("screen") or "text") == "title"
     screened_now = cached_hits = unreadable = failed = 0
     unscreened = 0
+    learned = False                            # a cached record was completed from a held body
     refusing: dict[str, int] = {}              # host -> requests in a row it did not answer
 
     def screen(some: Sequence[tuple[float, Row]]) -> list[tuple[Row, dict, str, float]]:
-        nonlocal requests, screened_now, cached_hits, unreadable, failed, unscreened
+        nonlocal requests, screened_now, cached_hits, unreadable, failed, unscreened, learned
         results: list[tuple[Row, dict, str, float]] = []
         for pre, r in some:
             rec = cache.get(r.url)
+            if rec and (r.extra.get("spec") or {}).get("keep_oldest") and "since" not in rec:
+                held = _held_text(rec.get("doc_url") or r.url)      # screened before the date was kept
+                if held:
+                    rec["since"], learned = issued_year(held), True
+                else:
+                    rec = None
             if rec and rec.get("v") == SCREEN_VERSION and rec.get("terms") == tkey and not title_only:
                 cached_hits += 1
                 results.append((r, rec.get("ind") or {}, rec.get("mode", "text"), pre))
@@ -1335,6 +1372,7 @@ def search_regulator_listing(client, src: dict, query: str, economy: Economy, in
                     r.extra["is_pdf"] = rec["is_pdf"]
                 r.extra["pages"] = rec.get("pages", 0)
                 r.extra["amended_to"] = rec.get("amended_to", 0)
+                r.extra["since"] = rec.get("since")
                 continue
             if title_only:
                 results.append((r, screen_title(r.title, terms), "title", pre))
@@ -1395,17 +1433,20 @@ def search_regulator_listing(client, src: dict, query: str, economy: Economy, in
             cache[r.url] = {"v": SCREEN_VERSION, "terms": tkey, "ind": ind_hits, "mode": mode,
                             "doc_url": url, "title": r.title, "is_pdf": _is_pdf(resp),
                             "pages": r.extra["pages"], "amended_to": r.extra["amended_to"]}
+            if (r.extra.get("spec") or {}).get("keep_oldest"):
+                r.extra["since"] = cache[r.url]["since"] = issued_year(text)
             screened_now += 1
             results.append((r, ind_hits, mode, pre))
         return results
 
     results = screen(ranked[:max_screen])
-    if screened_now:
+    if screened_now or learned:
         _save(cache)                           # before anything below can fail
 
     # 4. keep, rank, attribute
-    kept = longest_of_a_register(one_print_each(rank_screened(results, run_inds)),
-                                 lambda r: r.extra.get("pages", 0))
+    kept = few_of_a_register(one_print_each(rank_screened(results, run_inds)),
+                             lambda r: r.extra.get("pages", 0),
+                             lambda r: r.extra.get("since"))
     max_docs = int(src.get("max_docs") or _DEFAULT_MAX_DOCS)
     shown: list[str] = []
     common = boilerplate([r.title for _, r in ranked])
@@ -1470,7 +1511,7 @@ def search_regulator_listing(client, src: dict, query: str, economy: Economy, in
         past += PI.cap_with_floor(as_docs(one_print_each(rank_screened(read, run_inds)), PAST),
                                   slots - len(past), run_inds) if slots > len(past) else []
         docs += past
-    if screened_now:
+    if screened_now or learned:
         _save(cache)
     host = urllib.parse.urlsplit(base).netloc
     log(f"{TAG} {host}: walked {walked} row(s) in {requests} request(s)"

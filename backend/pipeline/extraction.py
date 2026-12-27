@@ -1570,6 +1570,32 @@ def _location_ref(ocr: OCRMetrics, start: int, total_len: int, label: str,
     return f"#{prefix}{num.group(0)}" if num else label
 
 
+def _once_cn(text: str) -> str:
+    """`text` with one of its two copies left out, when the page prints it twice.
+
+    The State Council library's page holds its document a second time for the printer, and an
+    instrument without 条 reached the grader with every sentence in it twice (all 77 of those
+    read with points 一、二、三、 on 2026-12-27). Two copies stand one after the other and hold
+    most of the page between them; a form or a formula used again is far below that. Compared
+    without white space, since the copies break their lines in different places."""
+    at = [i for i, ch in enumerate(text) if not ch.isspace()]
+    flat = "".join(text[i] for i in at)
+    n = len(flat)
+    for start in range(0, n // 2, max(n // 40, 50)):
+        again = flat.find(flat[start:start + 40], start + 40)
+        if again < 0 or len(flat[start:start + 40]) < 40:
+            continue
+        a, b = start, again
+        while a > 0 and flat[a - 1] == flat[b - 1]:
+            a, b = a - 1, b - 1
+        size = 0
+        while b + size < n and size < b - a and flat[a + size] == flat[b + size]:
+            size += 1
+        if size >= 200 and size * 2 >= n * 0.6:
+            return text[:at[b]].rstrip() + "\n" + text[at[b + size - 1] + 1:].lstrip()
+    return text
+
+
 def _second_instrument_cut_cn(text: str) -> int | None:
     """Where a SECOND instrument starts on the same page, or None.
 
@@ -1592,6 +1618,26 @@ def _second_instrument_cut_cn(text: str) -> int | None:
         if label != "第一条":
             seen_other = True
     return None
+
+
+_POINT_CN = re.compile(r"(?m)^[ \t　]*([一二三四五六七八九十]{1,3})、(?=[^\n]{2})")
+_POINT_NUMBERS_CN = {n: i for i, n in enumerate(
+    [t + u for t in ("", "十", "二十", "三十") for u in ("", *"一二三四五六七八九")][1:], 1)}
+
+
+def _points_cn(text: str) -> list[tuple]:
+    """The points 一、二、三、 of a notice or a plan that has no 条, each citable as 一、 … .
+
+    Of 250 documents of the State Council library read on 2026-12-27, 207 have no 条 and 74 of
+    those number their points this way; each reached the grader as one block cited "(document)".
+    Only one unbroken count from 一 with three points or more: where 一、 comes back, an annex or
+    a second instrument has its own count, and "二、" alone would not say whose, so the text
+    keeps the path it had. The boundary stands before the number, so the quote keeps it."""
+    points = [m for m in _POINT_CN.finditer(text) if m.group(1) in _POINT_NUMBERS_CN]
+    if len(points) < 3 or [_POINT_NUMBERS_CN[m.group(1)] for m in points] != list(
+            range(1, len(points) + 1)):
+        return []
+    return [(m.start(1), m.start(1), m.group(1) + "、", False) for m in points]
 
 
 #: An annex heading after the last article: "附件：…", "附件1 …", at a line start or right after
@@ -1649,6 +1695,8 @@ def _boundaries(text: str, economy=None, family: str | None = None) -> list[tupl
             # returning the whole document as one block.
             out = [(m.start(), m.end(), re.sub(r"[ \t　]+", "", m.group(1)), False)
                    for m in _STRUCT_RE_CN.finditer(text)]
+            if len(out) < 2:
+                out = _points_cn(text) or out
         else:
             out = _annexes_cn(text, out)
     elif economy == Economy.MN:
@@ -1974,6 +2022,7 @@ def _prepare(doc: DiscoveredDoc, raw_text: str) -> tuple[str, str]:
                         f"into units, the English one is: {law_name[:60]}")
                 text = text[half:]
         if doc.economy == Economy.CN:
+            text = _once_cn(text)
             cut = _second_instrument_cut_cn(text)
             if cut:
                 log = getattr(doc, "_log", None)
@@ -2042,6 +2091,10 @@ def _split(doc: DiscoveredDoc, raw_text: str, ocr: OCRMetrics) -> list[Provision
         # amendment marks can hide the number in the text ("153. 1 153. Modes for service").
         bounds = [(0, 0, page.group(1), False)]
     provisions: list[Provision] = []
+    from ..rdtii import instrument                                      # noqa: PLC0415
+    if bounds and bounds[0][2] == "一、" and (
+            instrument.classify(law_name) is instrument.Status.COMMENTARY):
+        bounds = []            # an answer to the press counts its questions the same way
 
     if not bounds:
         # Nothing in this document is numbered. Two very different situations.
@@ -2056,8 +2109,6 @@ def _split(doc: DiscoveredDoc, raw_text: str, ocr: OCRMetrics) -> list[Provision
         # matrix labelled with no article at all. Being unstructured is not enough to reject a
         # document and being commentary is not enough either — a guidance note can be
         # unnumbered and still be the instrument. BOTH together is the signal.
-        from ..rdtii import instrument                                  # noqa: PLC0415
-
         if instrument.classify(law_name) is instrument.Status.COMMENTARY:
             log = getattr(doc, "_log", None)
             if callable(log):

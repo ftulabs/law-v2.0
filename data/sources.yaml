@@ -116,10 +116,11 @@ sources:
         title_template: "Licence to provide facilities-based operations: {title}"
         family: licence
         keep_longest: 2              # one form of licence, about ninety holders
+        keep_oldest: 1               # and the incumbent's: the earliest issue date in the register
     max_screen: 150                  # about 90 of the rows are licences; read once, then cached
     budget_s: 600
-    max_docs: 8
-    adds_docs: 8
+    max_docs: 9
+    adds_docs: 9
     probed: "2026-12-25: robots refuses /search only; sitemap.xml 200 (11,381 addresses); licences and conditions are PDFs under /assets/<id> and /-/media/"
 
   - economy: AU
@@ -451,6 +452,17 @@ sources:
     screen_budget_s: 600
     adds_docs: 30                     # screened lane brings its own slots (discovery.discover_live)
 
+  - economy: CN
+    name: State Council Gazette, by subject (国务院公报)
+    base_url: https://www.gov.cn/gongbao/
+    adapter: cn_gazette_subject       # same gazette, same cached issue lists; must stand AFTER it
+    site: www.gov.cn
+    verified: true
+    screen_budget_s: 240              # ~520 texts, once; then nothing is asked
+    max_docs: 24                      # most of them the lane above also returns; those cost no place
+    adds_docs: 12
+    probed: "2026-12-27: 518 of 6,352 instruments are titled for networks, data, records or communications"
+
   # Two official LISTINGS read page by page (backend/pipeline/adapter_cn_listing.py). Configured:
   # where the list is, its paging rule and the shape of a row's address. Never a document.
   # The rows and the screen of each text are kept on disk, so a cold cache is filled over runs
@@ -464,10 +476,11 @@ sources:
     listing_url: https://www.gov.cn/zhengce/zhengceku/bmwj/
     page_url: https://www.gov.cn/zhengce/zhengceku/bmwj/home_{page}.htm
     link_pattern: '^https?://www\.gov\.cn/zhengce/zhengceku/.*content_\d+\.html?$'
-    title_filter: true                # 12,570 rows; only titles on data, networks, records … are read
-    max_screen: 900
+    title_filter: true                # 12,570 rows; only titles on data, networks, records, or a scheme run on them
+    max_screen: 2000                  # was 900, which left the last 513 titles unread for good
     max_docs: 14
-    adds_docs: 14
+    sector_docs: 100                  # by turns from the library's own subject headings; 152 qualify
+    adds_docs: 114
     probed: "2026-12-25: 629 server-rendered pages of 20 rows, 2015-10 to 2026-02 (the list has not grown since); robots.txt of www.gov.cn does not disallow the path. The library's search (sousuo.www.gov.cn) is disallowed to all and not used"
   - economy: CN
     name: National People's Congress — enacted texts (法律文件)
@@ -1144,6 +1157,10 @@ sources:
   #   www.pdpc.or.th  Cloudflare MANAGED challenge on every path (wp-json, sitemap) — the lane
   #                   does not attempt challenges                                           OUT
   #   www.nbtc.go.th / broadcast.nbtc.go.th  Cloudflare challenge / "Attention Required"     OUT
+  #                   Checked again 2026-12-27: its notices are published in the Royal Gazette,
+  #                   whose PDFs answer 200 but whose index, sitemap and robots.txt all answer the
+  #                   challenge; neither law.go.th nor the Council of State's open search
+  #                   (www.ocs.go.th/searchlaw: 0 results for the regulator's name) lists them.
   #   www.moph.go.th  HTTP 403 (Cloudflare)                                                  OUT
   #   www.creditinfocommittee.or.th  Akamai "Access Denied" even for robots.txt              OUT
   #   drive.ncsa.or.th  robots `Disallow: /`                                                 OUT (refused)

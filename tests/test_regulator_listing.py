@@ -688,13 +688,25 @@ def test_pages_of_a_sitemap_can_themselves_list_the_documents(fake_site, monkeyp
     assert [r.title for r in rows] == ["Carrier licence: Big Carrier Pte Ltd"]
 
 
-def test_a_register_of_one_form_gives_its_longest_documents_only():
-    form, other = {"keep_longest": 1}, {}
-    rows = [R.Row(url=u, title=u, extra={"spec": sp, "pages": n})
-            for u, sp, n in (("a", form, 5), ("b", form, 50), ("c", other, 3), ("d", other, 2))]
+def test_a_register_of_one_form_gives_its_longest_and_its_oldest_only():
+    form, other = {"keep_longest": 1, "keep_oldest": 1}, {}
+    rows = [R.Row(url=u, title=u, extra={"spec": sp, "pages": n, "since": y, "place": i})
+            for i, (u, sp, n, y) in enumerate((
+                ("late", form, 5, 2011), ("long", form, 50, 2001), ("first", form, 4, 1992),
+                ("same year, lower down", form, 4, 1992), ("undated", form, 4, None),
+                ("c", other, 3, None), ("d", other, 2, None)))]
     kept = [(1.0, r, {}, "text") for r in rows]
-    got = R.longest_of_a_register(kept, lambda r: r.extra["pages"])
-    assert [k[1].url for k in got] == ["b", "c", "d"]
+    few = lambda: [k[1].url for k in R.few_of_a_register(  # noqa: E731
+        kept, lambda r: r.extra["pages"], lambda r: r.extra["since"])]
+    assert few() == ["long", "first", "c", "d"]
+    form["keep_oldest"] = 0
+    assert few() == ["long", "c", "d"]
+
+
+def test_a_licence_is_dated_by_its_first_issue_not_by_the_act_it_names():
+    assert R.issued_year("UNDER SECTION 5 OF THE TELECOMMUNICATIONS ACT 1999 \n"
+                         "ISSUED ON 1 APRIL 2008 \nRENEWED ON 1 APRIL 2017") == 2008
+    assert R.issued_year("LICENCE GRANTED BY THE AUTHORITY UNDER THE ACT 1999") is None
 
 
 def test_singapore_reads_its_regulators_live_on_their_own_places():
