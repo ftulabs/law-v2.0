@@ -58,7 +58,16 @@ def test_the_amending_instrument_is_read_beside_what_it_amends():
 
 def test_a_repealed_law_brings_its_successor_and_not_its_amendments():
     pages = {1: _page(Dicabut_dengan=[5], Diubah_dengan=[2]), 5: _page(Diubah_dengan=[6]), 6: _page()}
-    assert _follow([_doc(1, 0.8)], pages)[0] == {1: 0.8, 5: 0.79, 6: 0.78}
+    assert _follow([_doc(1, 0.8)], pages)[0] == {1: 0.8, 5: 0.79}      # 6 does not name 5
+
+
+def test_an_amendment_must_name_the_law_it_is_listed_under():
+    law = portal.make_doc(Economy.ID, _url(1), "Undang-undang (UU) Nomor 4 Tahun 2023 — Keuangan", "p")
+    own = "UU Nomor 4 Tahun 2026 — Perubahan atas Undang-Undang Nomor 4 Tahun 2023 tentang Keuangan"
+    other = "UU Nomor 66 Tahun 2024 — Perubahan Ketiga atas Undang-Undang Nomor 17 Tahun 2008 tentang Pelayaran"
+    omnibus = "UU Nomor 6 Tahun 2023 — Penetapan Perpu Nomor 2 Tahun 2022 tentang Cipta Kerja"
+    assert R._concerns(own, law, True) and not R._concerns(other, law, False)
+    assert R._concerns(omnibus, law, False) and not R._concerns(omnibus, law, True)
 
 
 def test_what_is_read_already_is_not_added_and_the_room_is_kept():

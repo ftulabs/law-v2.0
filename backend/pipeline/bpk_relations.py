@@ -30,6 +30,8 @@ _PART = re.compile(r"batang[ _]tubuh|\bhal(?:aman)?[._ ]+\d+|\b(?:bagian|jilid|b
 _NOT_BODY = re.compile(r"penjelasan|lampiran|annex|terjemahan|abstrak", re.I)
 _BLOCK = r'>\s*{}\s*:\s*</div>\s*</div>(.*?)</ol>'
 _LINK = re.compile(r'<a[^>]+href="(/Details/\d+/[^"]*)"[^>]*>([^<]+)</a>(.*?)</li>', re.S)
+_NUMBER = re.compile(r"\b(?:nomor|no\.?)\s*(\S+)\s+tahun\s+(\d{4})", re.I)
+_AMENDS = re.compile(r"—\s*perubahan\b.*?\batas\b(.*)$", re.I)
 _TITLE = re.compile(r"Judul\s*</div>\s*<div[^>]*>(.*?)</div>", re.S)
 
 
@@ -79,6 +81,7 @@ def follow(docs: list[DiscoveredDoc], cfg: dict, economy: Economy, portal_name: 
     queue = sorted(by_id.values(), key=lambda d: d.relevance_score, reverse=True)
     opened, added, left = set(), 0, 0
     pages: dict[str, str] = {}
+    reached: list[DiscoveredDoc] = []
 
     def page_of(url: str) -> str:
         k = _key(url)
@@ -96,6 +99,8 @@ def follow(docs: list[DiscoveredDoc], cfg: dict, economy: Economy, portal_name: 
         for url, title in replaced or related(page, doc.source_url, "Diubah dengan"):
             if _key(url) in by_id:
                 continue
+            if not replaced and not _concerns(title, doc, doc in reached):
+                continue
             theirs = page_of(url)
             if not replaced and related(theirs, url, "Dicabut dengan"):
                 continue
@@ -108,10 +113,25 @@ def follow(docs: list[DiscoveredDoc], cfg: dict, economy: Economy, portal_name: 
             new.found_by_indicators = list(doc.found_by_indicators)
             by_id[_key(url)] = new
             docs.append(new)
+            reached.append(new)
             queue.append(new)                      # what replaced it may itself be amended
             added += 1
     log(f"[id_bpk] amended or replaced by (the portal's own links, {len(opened)} pages read): "
         f"{added} instruments added" + (f", {left} left out" if left else ""))
+
+
+def _concerns(title: str, doc: DiscoveredDoc, reached: bool) -> bool:
+    """Is the amending instrument `title` about `doc`? The page of an omnibus law lists every
+    amendment to every law it touched: "Third amendment to the Shipping Act" stood under the
+    job-creation law (2026-12-27). One that names the law it amends must name this one. One that
+    names none (an omnibus law itself) is taken for a document the search found, and not for one
+    `reached` through a link."""
+    m = _AMENDS.search(title)
+    named = _NUMBER.search(m.group(1)) if m else None
+    own = _NUMBER.search(doc.title.partition(" — ")[0])
+    if named and own:
+        return (named.group(1).lower(), named.group(2)) == (own.group(1).lower(), own.group(2))
+    return not reached
 
 
 def _key(url: str) -> str:
