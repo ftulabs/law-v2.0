@@ -21,7 +21,7 @@ import re
 from pathlib import Path
 
 from ..config import settings
-from ..providers import get_ocr_provider
+from ..providers import get_ocr_provider, word_spaces
 from ..providers.ocr_base import OCRProvider
 from ..schemas import DiscoveredDoc, DocFormat, OCRMetrics
 from . import thai_text
@@ -404,14 +404,18 @@ def get_document_text(doc: DiscoveredDoc, ocr_provider: OCRProvider | None = Non
             data = json.loads(cache_f.read_text(encoding="utf-8"))
             cached = OCRMetrics.model_validate(data["metrics"])
             # stored before `font_map_is_broken` was looked for: read the page again
-            if cached.used or not font_map_is_broken(
-                    data["text"], getattr(doc.economy, "value", doc.economy)):
+            # and a scan read before `word_spaces` existed may have its words run together
+            jammed = (cached.provider == "rapidocr" and not data.get("spaces_checked")
+                      and word_spaces.is_jammed(data["text"], cached.pages))
+            if not jammed and (cached.used or not font_map_is_broken(
+                    data["text"], getattr(doc.economy, "value", doc.economy))):
                 return data["text"], cached
         except Exception:
             pass  # unreadable/stale cache -> fall through and re-extract
     text, metrics = _extract_document_text(doc, ocr_provider)
     try:
-        cache_f.write_text(json.dumps({"text": text, "metrics": metrics.model_dump()}), encoding="utf-8")
+        cache_f.write_text(json.dumps({"text": text, "metrics": metrics.model_dump(),
+                                       "spaces_checked": True}), encoding="utf-8")
     except Exception:
         pass  # caching is best-effort; never fail the run over a write error
     return text, metrics

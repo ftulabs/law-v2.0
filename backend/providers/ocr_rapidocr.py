@@ -19,6 +19,7 @@ correctness problem, not a performance one, so we say so out loud.
 """
 from __future__ import annotations
 
+from . import word_spaces
 from .ocr_base import OCRPageResult, OCRProvider, OCRResult
 
 
@@ -78,6 +79,8 @@ class RapidOCRProvider(OCRProvider):
                         confs.append(float(item[2]))
                     except (TypeError, ValueError, IndexError):
                         pass
+                if self.lang in (None, "en", "latin"):
+                    lines = word_spaces.restore(img[:, :, :3], [r[0] for r in result or []], lines)
                 page_conf = sum(confs) / len(confs) if confs else None
                 out.append(OCRPageResult(page=i + 1, text="\n".join(lines), confidence=page_conf))
         finally:

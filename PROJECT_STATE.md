@@ -185,6 +185,14 @@ Priority order. `[ ]` not started · `[~]` in progress · `[x]` done (move to §
   consolidation renamed the directions the gold cites; Thai gazette PDFs had a garbled text
   layer (title-only screening; repaired 2026-12-23, `thai_text.py`, screening not re-measured). **Nothing in the discovery work has been graded end to end —
   the 93/448 hit baseline is unchanged until a full run on `ml`.**
+- **SCANNED ENGLISH AND MALAY CAME OUT WITH ITS WORDS RUN TOGETHER (2026-12-27).** RapidOCR's built-in
+  model drops spaces on some scans ("TheLICENSEEshallmaintain"), so no search term matched: 40 of 133
+  stored scans, most of them Malaysian codes of practice, and India's access licence. Pages that come
+  out jammed are now read again line by line with PaddleOCR's English model, and only the spacing is
+  taken (`providers/word_spaces.py`): runs of 18 letters or more in the licence 1,320 to 20. Needs
+  PaddleOCR (`INSTALL_PADDLE=1`); without it the first reading stands.
+- **AUSTRALIA'S API CAN TAKE 50 s A SEARCH (2026-12-27).** At the general 30 s every title search was
+  dropped and the lane returned no Act; it is now given 120 s.
 - **WHICH TEXT IS READ: THE CONSOLIDATED ONE, CHECKED 2026-12-27.** For the amending Acts the panel
   cites, the articles they inserted were looked up in the text the run read. All stand there:
   Malaysia Act 709 (Reprint 2026: 12A, 12B, 43A), Singapore PDPA (15A, 26A-26D), Australia (317A,

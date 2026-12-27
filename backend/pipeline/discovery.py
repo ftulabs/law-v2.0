@@ -894,6 +894,11 @@ def _search_one(client, src: dict, query: str, economy: Economy, indicators, log
     return out
 
 
+#: Seconds legislation.gov.au's API is given. It answered a title search in 38 to 52 s on 2026-12-27;
+#: at the general 30 s every search was given up on, and the lane returned no Act at all.
+_AU_API_WAIT_S = 120
+
+
 def _search_au_api(client, src: dict, query: str, economy: Economy, indicators, log) -> list[DiscoveredDoc]:
     """Australia: official OData JSON API. AU Acts are named by title not topic, so we
     run TWO queries per term and merge: contains(name,…) nails flagship Acts by name
@@ -916,17 +921,23 @@ def _search_au_api(client, src: dict, query: str, economy: Economy, indicators, 
     ]
     items: list = []
     answered = False
+    import httpx
     for params in variants:
         try:
-            r = client.get(src["api_base"], params=params, headers={"Accept": "application/json"})
+            r = client.get(src["api_base"], params=params, headers={"Accept": "application/json"},
+                           timeout=_AU_API_WAIT_S)
             r.raise_for_status()
             items = r.json().get("value", [])
             answered = True
             break  # success — don't try fallback
         except Exception as e:  # noqa: BLE001
-            label = "retrying without isInForce" if "isInForce" in params.get("$filter", "") else "skipping"
+            slow = isinstance(e, httpx.TimeoutException)      # the other filter would wait as long
+            label = ("retrying without isInForce" if "isInForce" in params["$filter"] and not slow
+                     else "skipping")
             log(f"[discover] AU API query='{query}' filter='{params.get('$filter','')}' "
                 f"failed ({type(e).__name__}) — {label}")
+            if slow:
+                break
     from . import portal
     portal.count(src["api_base"], not answered)      # one question, however many variants it took
     for it in items:
@@ -996,7 +1007,7 @@ def _au_compilation_pdf_urls(title_id: str) -> list[str]:
         import httpx
         r = httpx.get(api, params={"$filter": f"titleId eq '{title_id}' and format eq 'Pdf'",
                                    "$orderby": "start desc", "$top": "20"},
-                      headers={"Accept": "application/json"}, timeout=30)
+                      headers={"Accept": "application/json"}, timeout=_AU_API_WAIT_S)
         return portal.json_of(r).get("value", [])
     try:
         items = portal.counted(asked, read, keep=True)
@@ -1034,7 +1045,7 @@ def _au_latest_compilation(title_id: str) -> tuple[str | None, str | None, bool]
         r = httpx.get("https://api.prod.legislation.gov.au/v1/documents",
                       params={"$filter": f"titleId eq '{title_id}' and format eq 'Pdf'",
                               "$orderby": "start desc", "$top": "5"},
-                      headers={"Accept": "application/json"}, timeout=20)
+                      headers={"Accept": "application/json"}, timeout=_AU_API_WAIT_S)
         items = r.json().get("value", [])
         items = [it for it in items if it.get("isAuthorised")] or items
         start = (items[0].get("start") or "")[:10] if items else None
@@ -1103,7 +1114,7 @@ def _au_verify_in_force(d: DiscoveredDoc) -> bool:
     def read():
         import httpx
         r = httpx.get(api, params={"$filter": f"id eq '{tid}'"},
-                      headers={"Accept": "application/json"}, timeout=15)
+                      headers={"Accept": "application/json"}, timeout=_AU_API_WAIT_S)
         return portal.json_of(r).get("value", [])
     try:
         items = portal.counted(asked, read, keep=True)

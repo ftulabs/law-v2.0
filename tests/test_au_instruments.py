@@ -92,3 +92,22 @@ def test_an_instrument_entered_later_is_not_taken_for_a_bill():
     at = "https://www.legislation.gov.au/"
     assert discovery._au_title_id(at + "F2001B00274") == "F2001B00274"
     assert discovery._au_title_id(at + "C2004B00274") is None
+
+
+def test_a_slow_title_search_is_waited_for_and_not_asked_twice():
+    """On 2026-12-27 the API took 38 to 52 s a search; at 30 s every search was dropped."""
+    import httpx
+
+    from backend.pipeline import discovery
+    from backend.schemas import Economy
+    asked = []
+
+    class Slow:
+        def get(self, url, **kw):
+            asked.append(kw["timeout"])
+            raise httpx.ReadTimeout("slow")
+    log = []
+    assert discovery._search_au_api(Slow(), {"api_base": "https://api.example/titles"}, "privacy act",
+                                    Economy.AU, None, log.append) == []
+    assert asked == [discovery._AU_API_WAIT_S] and asked[0] >= 90
+    assert "skipping" in log[0]
