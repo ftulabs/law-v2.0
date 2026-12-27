@@ -185,6 +185,14 @@ Priority order. `[ ]` not started · `[~]` in progress · `[x]` done (move to §
   consolidation renamed the directions the gold cites; Thai gazette PDFs had a garbled text
   layer (title-only screening; repaired 2026-12-23, `thai_text.py`, screening not re-measured). **Nothing in the discovery work has been graded end to end —
   the 93/448 hit baseline is unchanged until a full run on `ml`.**
+- **MEASURED RUN 2026-12-27, EIGHT ECONOMIES, ON SAGER WITH THE QWEN GRADER (dev split, both runs
+  counted the same way).** Panel items extracted under the right indicator, 25-26 Dec run to this one:
+  IN 26 to 35 of 64, CN 26 to 27 of 47, ID 26 to 27 of 104, MY 17/60, TH 17/75, SG 14/27, RU 10/28,
+  AU 10/24 unchanged; together 146 to 157 of 429. Items whose law was not read: 50 to 34 (IN 22 to
+  11, CN 7 to 4, ID 10 to 8). Exported rows 2,422 to 2,513; precision was not measured. Of ID's 402
+  rows 54, and of IN's 470 rows 33, cite a text no longer in force and say so in the Notes. Most
+  answers came from the stored grading cache, so the change is discovery, splitting and OCR, not
+  the grader. pravo.gov.ru answered from neither machine in either run.
 - **SCANNED ENGLISH AND MALAY CAME OUT WITH ITS WORDS RUN TOGETHER (2026-12-27).** RapidOCR's built-in
   model drops spaces on some scans ("TheLICENSEEshallmaintain"), so no search term matched: 40 of 133
   stored scans, most of them Malaysian codes of practice, and India's access licence. Pages that come
