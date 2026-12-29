@@ -88,6 +88,10 @@ def running(user_id: str) -> Job | None:
     return job if job and not job.done else None
 
 
+def any_running() -> bool:
+    return any(not job.done for job in list(_JOBS.values()))
+
+
 def clear(user_id: str) -> None:
     """Forget a finished job. The result it filed is untouched."""
     with _GUARD:

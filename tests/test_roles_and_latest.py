@@ -220,7 +220,8 @@ def test_each_role_has_its_own_sections_and_lands_on_the_first():
     from frontend import nav
     admin, res = nav.sections("admin"), nav.sections("researcher")
     assert [s[0] for s in admin.values()] == [
-        "Overview", "Run an analysis", "Results", "Compare two models", "Reviewer decisions",
+        "Overview", "Run an analysis", "Results", "Compare two models", "Law library",
+        "Reviewer decisions",
         "Engines and settings", "Accounts"]
     assert list(res) == ["arrive", "results"]
     assert next(iter(admin.values()))[2] == next(iter(res.values()))[2] == ""
@@ -342,7 +343,7 @@ def test_the_run_service_refuses_a_researcher():
     assert runner.current(who) is None
 
 
-@pytest.mark.parametrize("section", ["overview", "run", "results", "compare", "decisions",
+@pytest.mark.parametrize("section", ["overview", "run", "results", "compare", "library", "decisions",
                                      "engines", "accounts"])
 def test_every_admin_section_opens_on_an_empty_database(section, store, monkeypatch, _restore_main):
     at, calls = _app(monkeypatch, "admin", section)

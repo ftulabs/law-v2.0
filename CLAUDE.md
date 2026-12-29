@@ -164,6 +164,7 @@ Input: (economy, pillar)
 | **Export** | `backend/export/csv_export.py`, `json_export.py` | Official CSV template (14 cols) + JSON trace |
 | **Orchestrator** | `backend/pipeline/orchestrator.py` | End-to-end run, SQLite audit trail |
 | **Corpus (precompute)** | `backend/corpus/` | L0 catalogue → L1 fetch → L2 extract → L3 split, stored per LAW VERSION. `store.py` `catalogue.py` `build.py` `version.py` `cli.py`. Stops at L3 — candidate selection (L4) and grading (L5) are not wired yet. See `docs/precompute-corpus.md` |
+| **Periodic check of the laws** | `backend/corpus/refresh.py` | Per economy: discover, download and split again, store a new version only where the articles changed. No model, no paid service. Schedule off by default; one check at a time across processes. `docs/COLLECTING_LAWS.md` |
 | **Evaluation** | `backend/eval/` | Labels from the judges' Database (`ground_truth.py`), law linkage, stratified eval corpus, retrieval metrics (`harness.py`), sweepable ranker (`rank_lab.py`), grader/confidence experiment (`grader_eval.py`). See `docs/retrieval-redesign.md` |
 | **CLI** | `main.py`, `backend/cli.py` | Command-line interface |
 | **Frontend** | `frontend/app.py`, `nav.py` | Sign-in and routing; one module per screen (table in §5) |
@@ -328,6 +329,7 @@ every section has an address and Back works).
 | Run an analysis | `home.py`, `runner.py`, `runview.py` | Country, topic, run; then five stages, not a log |
 | Results | `results.py`, `matrix.py`, `evidence.py`, `sourcecheck.py` | The coverage matrix, the evidence, the guided check, downloads |
 | Compare two models | `compare.py` | Same documents, two models: where do they agree |
+| Law library | `library.py` | Are the stored law texts current: periodic check, what changed, what could not be checked |
 | Reviewer decisions | `decisions.py` | What researchers accepted and rejected, and why |
 | Engines and settings | `enginebench.py` | Which model judges, what reads scans |
 | Accounts | `accounts.py` | Who can sign in and who may run analyses |
@@ -565,6 +567,7 @@ Use this as if you're a judge reviewing VeriTrade for the RDTII hackathon:
 | Enumerate an economy's whole corpus | `python -m backend.corpus.cli catalogue --economy MY` |
 | Fetch/extract/split it | `python -m backend.corpus.cli build --economy MY` |
 | Corpus contents | `python -m backend.corpus.cli stats` |
+| Check an economy's laws for changes | `python -m backend.corpus.cli refresh --economy SG` (or `--due`) |
 | Rebuild eval labels | `python -m backend.eval.ground_truth` · `python -m backend.eval.linkage` |
 | Ground-truth reference (6 economies) | `python tools/build_reference_dataset.py` → `data/ground_truth/rdtii_reference_p67.csv` |
 | Laws + articles to files, no LLM | `python tools/collect_laws.py --economy ID --out outputs/laws` · `docs/COLLECTING_LAWS.md` |

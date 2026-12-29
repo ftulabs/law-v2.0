@@ -57,6 +57,21 @@ sources are read once in full (NPC about 19 minutes); fill them beforehand with
 `python -m backend.pipeline.adapter_cn_listing --warm` (about an hour together). India's first search took about two hours on
 2026-12-25 and four minutes for one pillar once its texts were stored. Run one economy at a time.
 
+## Keeping a stored library current
+
+`python -m backend.corpus.cli refresh --economy SG` searches the portals again, asks the source of
+every law it finds or already holds for its text, splits it, and stores a new version only where
+the articles differ. No language model and no paid service is used. `--due` does the countries whose
+turn it is; `--limit 3` tries the first three laws.
+
+- The previous version is kept, marked as replaced. A failed download, a page that is not a law or a
+  law with a volume missing replaces nothing, and a law today's search misses is never deleted.
+- An administrator follows it under **Law library** in the dashboard: what is stored for each
+  country, what the last check found, what could not be checked, "Check now", "Stop this check",
+  and a schedule (off until turned on). One check runs at a time, in a process of its own.
+- An analysis run within 24 hours of a check reads the same downloads without asking the portal.
+  Later it asks again, but a file that has not changed is not extracted twice.
+
 ## Switches, for ablations
 
 Set in `.env` or the environment.

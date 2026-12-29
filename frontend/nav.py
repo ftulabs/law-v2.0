@@ -20,6 +20,7 @@ ADMIN_SECTIONS: dict[str, tuple[str, str, str, str]] = {
     "run": ("Run an analysis", ":material/play_arrow:", "run", "Work"),
     "results": ("Results", ":material/table_chart:", "results", "Work"),
     "compare": ("Compare two models", ":material/compare_arrows:", "compare", "Work"),
+    "library": ("Law library", ":material/library_books:", "library", "Work"),
     "decisions": ("Reviewer decisions", ":material/rule:", "decisions", "Review"),
     "engines": ("Engines and settings", ":material/tune:", "engines", "Set up"),
     "accounts": ("Accounts", ":material/group:", "accounts", "Set up"),

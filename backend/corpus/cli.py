@@ -7,6 +7,8 @@
     python -m backend.corpus.cli resplit   --economy MY [--laws ID ...] [--dry-run]
     python -m backend.corpus.cli select    --economy MY [--pillar 6] [--k-mult 2] [--selector v1]
     python -m backend.corpus.cli stats
+    python -m backend.corpus.cli refresh   --economy SG [--limit 3]    # check for new and changed laws
+    python -m backend.corpus.cli refresh   --due                       # every one the schedule says
 """
 from __future__ import annotations
 
@@ -64,6 +66,14 @@ def main(argv=None) -> int:
     f.add_argument("--economy", required=True)
     f.add_argument("--limit", type=int, default=20)
 
+    u = sub.add_parser("refresh", help="search and download again, keep what changed "
+                                       "(no language model, no paid service)")
+    which = u.add_mutually_exclusive_group(required=True)
+    which.add_argument("--economy")
+    which.add_argument("--due", action="store_true", help="all economies due by the saved schedule")
+    u.add_argument("--limit", type=int, default=None, help="check the first N laws only")
+    u.add_argument("--run-id", default=None, help=argparse.SUPPRESS)   # opened by the dashboard
+
     a = ap.parse_args(argv)
     from . import store
     store.init()
@@ -108,6 +118,22 @@ def main(argv=None) -> int:
         print(json.dumps(res, indent=1))
     elif a.cmd == "stats":
         print(json.dumps(store.stats(a.economy.upper() if a.economy else None), indent=1))
+    elif a.cmd == "refresh":
+        import psutil
+
+        from ..console import enable_utf8_stdio
+        from . import refresh as R
+        enable_utf8_stdio()
+        psutil.Process().nice(getattr(psutil, "BELOW_NORMAL_PRIORITY_CLASS", 15))
+        code = 0
+        for economy in (R.due() if a.due else [a.economy]):
+            try:
+                print(json.dumps(R.refresh(economy, trigger="schedule" if a.due else "manual",
+                                           run_id=a.run_id, limit=a.limit), indent=1), flush=True)
+            except Exception as e:  # noqa: BLE001 - recorded; the next economy still gets its turn
+                print(f"[refresh] {economy}: {type(e).__name__}: {e}", flush=True)
+                code = 1
+        return code
     elif a.cmd == "freshness":
         from .version import check_freshness
         laws = store.list_laws(a.economy.upper())[: a.limit]

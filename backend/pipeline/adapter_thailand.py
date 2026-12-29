@@ -437,8 +437,8 @@ def _cached_articles(tid) -> tuple[str, int] | None:
         p = _articles_cache(tid)
         if not p.exists():
             return None
-        if settings.fetch_ttl_hours > 0 and \
-                time.time() - p.stat().st_mtime > settings.fetch_ttl_hours * 3600:
+        from .fetch import is_fresh
+        if settings.fetch_ttl_hours > 0 and not is_fresh(p):
             return None
         blob = json.loads(p.read_text(encoding="utf-8"))
         return blob.get("text") or "", int(blob.get("articles") or 0)

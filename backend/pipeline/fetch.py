@@ -20,6 +20,7 @@ import json
 import os
 import re
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
@@ -32,6 +33,27 @@ from .. import metering
 
 _INDEX_NAME = "_index.json"
 _last_request: dict[str, float] = {}   # host → monotonic timestamp of last hit (politeness)
+_ask_since = 0.0                        # copies older than this are asked for again (`asking_again`)
+
+
+@contextmanager
+def asking_again():
+    """Inside this block a copy kept from BEFORE it is asked for again, however young it is; one
+    received inside it is not asked for twice. Robots, delays and pauses hold as always. For the
+    whole process, not one thread (adapters use worker threads): the periodic check, the one user,
+    has a process of its own (`corpus/refresh.py`)."""
+    global _ask_since
+    before, _ask_since = _ask_since, time.time() - 1       # file clocks lag time.time() slightly
+    try:
+        yield
+    finally:
+        _ask_since = before
+
+
+def is_fresh(path: Path) -> bool:
+    """May this stored copy be used without asking its source?"""
+    kept = path.stat().st_mtime if path.exists() else 0.0
+    return kept >= _ask_since and time.time() - kept < settings.fetch_ttl_hours * 3600
 
 
 # ── documents we asked for and did not get ───────────────────────────────────────────
@@ -265,7 +287,7 @@ def fetch_to_cache(url: str, log: Callable[[str], None] = print,
         prior = None
     if prior and settings.fetch_ttl_hours > 0:
         cached = settings.cache_path / prior["file"]
-        if cached.exists() and (time.time() - cached.stat().st_mtime) < settings.fetch_ttl_hours * 3600:
+        if is_fresh(cached):
             log(f"[fetch] cache hit (<{settings.fetch_ttl_hours:g}h TTL): {url}")
             res = FetchResult(str(cached), DocFormat(prior["fmt"]), prior["sha256"],
                               prior.get("content_type", ""), True)
@@ -310,6 +332,25 @@ def fetch_to_cache(url: str, log: Callable[[str], None] = print,
             log(f"[error] {host} refused {n + 1} documents in a row; it is not asked again for "
                 f"{_PAUSE_SECONDS / 60:.0f} minutes, and what it holds is NOT in this run")
     return None
+
+
+def text_came_with_search(url: str) -> bool:
+    """The copy kept for `url` was handed out by the portal's search, not by that address (India,
+    Thailand, Mongolia, Russia), and is not from now: asking the address would bring a web page."""
+    entry = _load_index().get(url) or {}
+    return (entry.get("engine") == "api" and entry.get("fmt") != DocFormat.PDF_TEXT.value
+            and not is_fresh(settings.cache_path / entry["file"]))
+
+
+def forget_body(sha256: str) -> None:
+    """Drop the index entries of a body that proved not to be the law, so the next run asks
+    again instead of reading it for the rest of its day. The file itself stays."""
+    from filelock import FileLock          # noqa: PLC0415
+    with FileLock(str(_index_file()) + ".lock", timeout=120):
+        idx = _load_index()
+        kept = {u: e for u, e in idx.items() if e.get("sha256") != sha256}
+        if len(kept) < len(idx):
+            _save_index(kept)
 
 
 def landing_page(url: str, log: Callable[[str], None] = print) -> str | None:

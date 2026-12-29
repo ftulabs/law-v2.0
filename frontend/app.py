@@ -4,7 +4,8 @@ This file does four things and nothing else: prepare the process, find out who i
 register the sections of that person's role, and draw the header around the one they opened.
 Each section is its own module:
 
-    administrator   overview · home (Run) · results · compare · decisions · enginebench · accounts
+    administrator   overview · home (Run) · results · compare · library · decisions ·
+                    enginebench · accounts
     researcher      researcher (arrival) · results
 
 `nav.py` owns the list of sections, `runner.py` the analyses, `shell.py` and `theme.py` the look.
@@ -48,8 +49,8 @@ enable_utf8_stdio()
 from backend import auth  # noqa: E402
 from backend.storage import db  # noqa: E402
 from frontend import (  # noqa: E402
-    accounts, auth_ui, compare, decisions, enginebench, home, nav, overview, researcher, results,
-    runner, shell, theme,
+    accounts, auth_ui, compare, decisions, enginebench, home, library, nav, overview, researcher,
+    results, runner, shell, theme,
 )
 
 # Load the retrieval models on a background thread as soon as the server process starts, so
@@ -57,7 +58,10 @@ from frontend import (  # noqa: E402
 from backend.pipeline import retrieval as _retrieval  # noqa: E402
 _retrieval.start_preload()
 
+from backend.corpus import refresh as _library_check  # noqa: E402
+
 db.init_db()  # ensure schema exists on fresh mounts (no-op if tables already present)
+_library_check.start_scheduler(busy=runner.any_running)     # does nothing until it is turned on
 for _doc in ("whitepaper.html", "landing.html", "fonts.html", "redesign-2026-12.html"):
     shell.sync_static(_doc)
 
@@ -72,7 +76,7 @@ IS_ADMIN = auth.can_run(USER)
 shell.inject()
 
 _RENDER = {"overview": overview.render, "run": home.render, "results": results.render,
-           "compare": compare.render, "decisions": decisions.render,
+           "compare": compare.render, "library": library.render, "decisions": decisions.render,
            "engines": enginebench.render, "accounts": accounts.render,
            "arrive": researcher.render}
 

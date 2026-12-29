@@ -49,6 +49,7 @@ docker rm -f veritrade 2>/dev/null || true
 docker run -d --name veritrade --restart unless-stopped \
   -p 8501:8501 \
   --env-file "${ENV_FILE}" \
+  -e TZ="${VERITRADE_TZ:-Asia/Ho_Chi_Minh}" \
   --memory=6g --memory-swap=10g \
   -v "${BASE}/outputs:/app/outputs" \
   -v "${BASE}/cache:/app/data/cache" \

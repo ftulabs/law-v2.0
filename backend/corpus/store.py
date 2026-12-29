@@ -208,7 +208,8 @@ def save_version(values: dict) -> None:
     Without this, a law that has been rebuilt (portal amended it, or an extraction bug was
     fixed) keeps every historical version in the store, and a retrieval pass over the economy
     sees the same provision several times — inflating recall and duplicating output rows. The
-    old rows are kept for audit; they are simply no longer 'current'."""
+    old rows are kept for audit; they are simply no longer 'current'. A download that FAILED
+    supersedes nothing: the text already stored is still the best we have."""
     from sqlalchemy import update
     values = dict(values)
     values["updated_at"] = now()
@@ -217,7 +218,7 @@ def save_version(values: dict) -> None:
     def _w():
         with get_engine().begin() as c:
             c.execute(_upsert(corpus_version, values, ["version_id"]))
-            if lid and vid:
+            if lid and vid and values.get("state") != "failed":
                 c.execute(update(corpus_version)
                           .where(corpus_version.c.law_id == lid,
                                  corpus_version.c.version_id != vid,
