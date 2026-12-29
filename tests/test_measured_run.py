@@ -14,10 +14,11 @@ class _Refused(Exception):
 
 
 def _guard(clock=lambda: True):
-    return mr.HostGuard(LLMTerminalError, lambda e: isinstance(e, _Refused), {"G": "grading"}, clock)
+    return mr.HostGuard(LLMTerminalError, lambda e: isinstance(e, _Refused), {"G": "grading"}, clock,
+                        sleep=lambda _s: None)
 
 
-def test_the_first_connection_error_stops_every_later_call():
+def test_a_request_is_sent_again_and_only_the_fourth_failure_stops_the_run():
     g, sent = _guard(), []
 
     def call(_s, u):
@@ -27,8 +28,21 @@ def test_the_first_connection_error_stops_every_later_call():
     for _ in range(3):
         with pytest.raises(LLMTerminalError):
             f("G", "u")
-    assert sent == ["u"] and g.halted == "connection"
-    assert g.sent == {"grading": 1} and g.failed == {"grading": 1}
+    assert sent == ["u"] * 4 and g.halted == "connection"
+    assert g.sent == {"grading": 4} and g.failed == {"grading": 1} and g.retried == {"grading": 3}
+
+
+def test_one_lost_answer_costs_nothing_but_a_retry():
+    answers = iter([_Refused("timed out"), {"ok": 1}])
+
+    def call(_s, _u):
+        x = next(answers)
+        if isinstance(x, Exception):
+            raise x
+        return x
+    g = _guard()
+    assert g.wrap(call)("G", "u") == {"ok": 1}
+    assert not g.halted and not g.failed and g.retried == {"grading": 1}
 
 
 def test_other_failures_are_counted_and_do_not_stop_the_run():
@@ -79,15 +93,15 @@ def _night(codes, up=True):
     return out, seen, waits
 
 
-def test_the_night_resumes_once_and_a_second_connection_error_ends_it():
+def test_the_night_resumes_an_economy_three_times_before_it_ends():
     c = mr.EXIT_CONNECTION
-    out, seen, waits = _night([0, c, 0, c])
-    assert seen == ["A", "B", "B", "C"] and waits == [600]
-    assert out["B"] == "done after one resume" and out["C"].startswith("halted")
-    out, seen, _w = _night([c, c])
-    assert seen == ["A", "A"] and out["B"].startswith("not started")
-    out, seen, _w = _night([c], up=False)
-    assert seen == ["A"] and "did not come back" in out["A"]
+    out, seen, waits = _night([0, c, 0, c, c, 0])
+    assert seen == ["A", "B", "B", "C", "C", "C"] and waits == [600] * 3
+    assert out["B"] == "done after 1 resume(s)" and out["C"] == "done after 2 resume(s)"
+    out, seen, _w = _night([c] * 4)
+    assert seen == ["A"] * 4 and out["A"].startswith("halted") and out["B"].startswith("not started")
+    out, seen, waits = _night([c], up=False)             # the host never comes back
+    assert seen == ["A"] and len(waits) == 3 and out["A"].startswith("halted")
 
 
 def test_a_failed_economy_does_not_stop_the_others():

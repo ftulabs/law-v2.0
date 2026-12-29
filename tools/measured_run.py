@@ -11,8 +11,8 @@ things added, none of which changes a parameter of the pipeline:
   · the paid providers cannot be reached: their keys are blanked in THIS process (environment
     variables win over `.env`), and the run refuses to start unless the grader is `local`;
   · HOST RULES, enforced per request, not per run: Monday to Friday only 18:00-07:00 local time,
-    Saturday and Sunday all day, at most 16
-    requests in flight, no client-side retry, and the first connection error halts the run;
+    Saturday and Sunday all day, at most 16 requests in flight. A request that gets no answer is
+    sent again after 5, 30 and 120 seconds; the run halts only when all four attempts fail;
   · a halted run EXPORTS NOTHING. The pipeline would finish and write "Not assessed" rows; that
     file looks like a result and is not one;
   · every request is counted by what it asked (grading / second-pass check / absence / other),
@@ -22,9 +22,9 @@ The verdict cache is on, so a resumed run does not send a question twice (`cache
 answers came from it). Working translations are off: nothing scored reads them. Rows go to the
 run's own database under --out, not to the one the dashboard shows.
 
-`night` runs the economies one after another. After a connection error it waits ten minutes,
-asks `/v1/models` once, and resumes the same economy ONCE; a second connection error ends the
-night. It starts no economy after --last-start.
+`night` runs the economies one after another. After a halt for lack of an answer it waits ten
+minutes, asks `/v1/models`, and resumes the same economy, up to three times; after that the night
+ends. It starts no economy after --last-start.
 
 `--documents-from FOLDER ...` re-reads the documents of the newest run of the economy found in
 those folders and asks no portal: a change to selection or grading is then measured on the same
@@ -60,6 +60,9 @@ sys.path.insert(0, str(ROOT))
 
 OPEN_HOUR, CLOSE_HOUR = 18, 7
 MAX_IN_FLIGHT = 16
+RETRY_WAITS = (5, 30, 120)          # seconds before the 2nd, 3rd and 4th attempt of one request
+READ_TIMEOUT = 300                  # an answer takes well under a minute; a lost one never comes
+RESUMES, RESUME_WAIT = 3, 600       # of one economy, after a halt
 EXIT_CONNECTION, EXIT_WINDOW, EXIT_REFUSED, EXIT_NOTHING_READ, EXIT_MEMORY = 3, 4, 5, 6, 7
 EXIT_INCOMPLETE = 8
 MAX_PRIVATE_GB, THREADS = 12.0, 4
@@ -96,13 +99,13 @@ class HostGuard:
     """Wraps a provider's `complete_json` with the host's rules and counts what went through."""
 
     def __init__(self, terminal, is_connection_error, kinds: dict[str, str] | None = None,
-                 clock=window_open, limit: int = MAX_IN_FLIGHT):
+                 clock=window_open, limit: int = MAX_IN_FLIGHT, sleep=time.sleep):
         self.terminal, self.is_connection_error = terminal, is_connection_error
-        self.kinds, self.clock = kinds or {}, clock
+        self.kinds, self.clock, self.sleep = kinds or {}, clock, sleep
         self.slots, self.lock = threading.BoundedSemaphore(limit), threading.Lock()
         self.halted = ""                     # "" | "connection" | "window"
         self.detail = ""
-        self.sent, self.failed = Counter(), Counter()
+        self.sent, self.failed, self.retried = Counter(), Counter(), Counter()
 
     def _halt(self, why: str, detail: str) -> None:
         with self.lock:
@@ -116,22 +119,34 @@ class HostGuard:
     def wrap(self, call):
         def guarded(system: str, user: str):
             kind = self.kinds.get(system, "other")
+            # The slot is kept while waiting, so a host in trouble is asked less, not more.
             with self.slots:
-                if not self.halted and not self.clock():
-                    self._halt("window", f"the {OPEN_HOUR}:00-0{CLOSE_HOUR}:00 window closed")
-                if self.halted:
-                    self._refuse()
-                with self.lock:
-                    self.sent[kind] += 1
-                try:
-                    got = call(system, user)
-                except Exception as e:  # noqa: BLE001 — classified, counted, re-raised
-                    with self.lock:
-                        self.failed[kind] += 1
-                    if self.is_connection_error(e):
-                        self._halt("connection", f"{type(e).__name__}: {e}"[:200])
+                for wait in (*RETRY_WAITS, None):
+                    if not self.halted and not self.clock():
+                        self._halt("window", f"the {OPEN_HOUR}:00-0{CLOSE_HOUR}:00 window closed")
+                    if self.halted:
                         self._refuse()
-                    raise
+                    with self.lock:
+                        self.sent[kind] += 1
+                    try:
+                        got = call(system, user)
+                        break
+                    except Exception as e:  # noqa: BLE001 — classified, counted, re-raised
+                        lost = self.is_connection_error(e)
+                        with self.lock:
+                            if not lost or wait is None:
+                                self.failed[kind] += 1
+                            else:
+                                self.retried[kind] += 1
+                        if not lost:
+                            raise
+                        what = f"{type(e).__name__}: {e}"[:200]
+                        if wait is None:
+                            self._halt("connection", what)
+                            self._refuse()
+                        print(f"[retry] {time.strftime('%H:%M:%S')} {kind}: {what}; "
+                              f"again in {wait}s", flush=True)
+                        self.sleep(wait)
                 if not got or got.get("_parse_error"):
                     with self.lock:
                         self.failed[kind] += 1
@@ -161,7 +176,7 @@ def install_guard():
     def patched(self, *a, **k):
         init(self, *a, **k)
         urls = [self._url_of[id(c)] for c in self._clients]
-        self._clients = [c.with_options(max_retries=0) for c in self._clients]
+        self._clients = [c.with_options(max_retries=0, timeout=llm_local._timeout(READ_TIMEOUT)) for c in self._clients]
         self._url_of = {id(c): u for c, u in zip(self._clients, urls)}
         self._reset_rotation()
         self.complete_json = guard.wrap(self.complete_json)
@@ -273,10 +288,11 @@ def cmd_run(a) -> int:
     stats = getattr(grade_cache, "_stats", {})
     (out / f"{stem}_calls.json").write_text(json.dumps(
         {"economy": econ.value, "sent": dict(guard.sent), "failed": dict(guard.failed),
+         "retried": dict(guard.retried),
          "cached": stats.get("hit", 0), "seconds": result.meta.processing_time_seconds},
         indent=1), encoding="utf-8")
     print(f"[measured] {econ.value} done -> {stem} sent={dict(guard.sent)} "
-          f"failed={dict(guard.failed)} cached={stats.get('hit', 0)}", flush=True)
+          f"failed={dict(guard.failed)} retried={dict(guard.retried)} cached={stats.get('hit', 0)}", flush=True)
     if reach.state == run_reach.INCOMPLETE:
         # Its files are named so that the scoring tools do not pick them up.
         print(f"[measured] {econ.value} NOT TO BE SCORED. {reach.reason}", flush=True)
@@ -353,24 +369,21 @@ def run_night(economies, last_start, start_one, probe_=probe, sleep=time.sleep,
               allowed=may_start) -> dict[str, str]:
     """{economy: outcome}. `start_one(ec)` → exit code; the resume rule lives here."""
     done: dict[str, str] = {}
-    resumed = False
     for n, ec in enumerate(economies):
         if not allowed(last_start):
             done.update({e: "not started: too late" for e in economies[n:]})
             break
-        rc = start_one(ec)
-        if rc == EXIT_CONNECTION and not resumed:
-            resumed = True
-            sleep(600)
-            if probe_() and allowed(last_start):
-                rc = start_one(ec)
-                if rc == 0:
-                    done[ec] = "done after one resume"
-                    continue
-            else:
-                done[ec] = "halted: the host did not come back"
-                done.update({e: "not started: host down" for e in economies[n + 1:]})
+        rc, resumes = start_one(ec), 0
+        while rc == EXIT_CONNECTION and resumes < RESUMES:
+            resumes += 1
+            sleep(RESUME_WAIT)
+            if not allowed(last_start):
                 break
+            if probe_():
+                rc = start_one(ec)
+        if rc == 0 and resumes:
+            done[ec] = f"done after {resumes} resume(s)"
+            continue
         done[ec] = {0: "done", EXIT_CONNECTION: "halted: connection error",
                     EXIT_WINDOW: "halted: window closed",
                     EXIT_REFUSED: "stopped: a listing host refused us",
