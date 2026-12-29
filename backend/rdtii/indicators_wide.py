@@ -48,6 +48,7 @@ distinction; the frontend reports it per pillar rather than presenting all twelv
 from __future__ import annotations
 
 from ..schemas import Indicator
+from .wide_elements import WIDE_ELEMENTS
 
 #: Indicators whose score rises when the framework is ABSENT. Finding the law is a real result
 #: — it is the evidence that the economy scores 0 — and must not be discarded as a non-answer.
@@ -848,7 +849,8 @@ _SPEC: list[tuple[str, int, str, str, str, list[str]]] = [
 
 INDICATORS_WIDE: list[Indicator] = [
     Indicator(indicator_id=code, pillar=pillar, title=title, description=description,
-              legal_test=legal_test, scope="national", query_terms=terms)
+              legal_test=legal_test, scope="national", query_terms=terms,
+              verify_elements=WIDE_ELEMENTS.get(code, []))
     for code, pillar, title, description, legal_test, terms in _SPEC
 ]
 

@@ -254,7 +254,7 @@ def cmd_run(a) -> int:
     enable_utf8_stdio()
     guard, settings = install_guard()
     from backend import run_reach
-    from backend.export import export_csv, export_json
+    from backend.export import export_by_law_csv, export_csv, export_json
     from backend.pipeline import grade_cache
     from backend.pipeline.orchestrator import run_pipeline
     from main import parse_economy
@@ -287,6 +287,7 @@ def cmd_run(a) -> int:
         return EXIT_NOTHING_READ
     stem = f"{econ.value}_P67_{datetime.now(timezone.utc).strftime('%Y%m%d-%H%M%S')}"
     export_csv(result.mappings, result.meta.run_id, out, out_stem=stem, meta=result.meta)
+    export_by_law_csv(result.mappings, result.meta.run_id, out, out_stem=stem, meta=result.meta)
     export_json(result, out, out_stem=stem)
     stats = getattr(grade_cache, "_stats", {})
     (out / f"{stem}_calls.json").write_text(json.dumps(

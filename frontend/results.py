@@ -16,7 +16,7 @@ import pandas as pd
 import streamlit as st
 
 from backend import auth, run_reach
-from backend.export import export_csv, export_json, export_scored_csv
+from backend.export import export_by_law_csv, export_csv, export_json, export_scored_csv
 from backend.rdtii.indicators import get_indicator
 from backend.review import workflow
 from backend.schemas import RunResult, SUBMISSION_COLUMNS, SUBMITTABLE_STATUSES, Economy
@@ -516,12 +516,14 @@ def _download(mappings, meta, run_id: str, admin: bool) -> None:
         with st.expander("Cost by component"):
             st.code(_meter_table(_cost), language="markdown")
     st.markdown('<dl class="vt-kv"><dt>Submission CSV</dt><dd>The official RDTII file, exact template '
-                'columns</dd><dt>Evidence JSON</dt><dd>The full trace behind every row</dd>'
+                'columns</dd><dt>One row per law</dt><dd>The same rows folded: each law once under an '
+                'indicator, with all its articles, as the RDTII database lists them</dd><dt>Evidence JSON</dt><dd>The full trace behind every row</dd>'
                 '<dt>Scored CSV</dt><dd>The same rows with RDTII scores, when they were rated</dd></dl>',
                 unsafe_allow_html=True)
     sub_only = st.toggle("Submission set only — leave out rejected & set-aside rows", value=True,
                          help="Keeps sector-flagged and low-confidence rows out of the official submission.")
     csv_path = export_csv(mappings, run_id, submission_only=sub_only, meta=meta)
+    law_path = export_by_law_csv(mappings, run_id, submission_only=sub_only, meta=meta)
     json_path = export_json(result)
     has_scores = any(m.raw_score is not None for m in mappings)
     scored_path = export_scored_csv(mappings, run_id, submission_only=sub_only, meta=meta) if has_scores else None
@@ -532,13 +534,15 @@ def _download(mappings, meta, run_id: str, admin: bool) -> None:
     st.markdown(f'<div class="kicker">{n_rows} rows · {len(SUBMISSION_COLUMNS)} columns'
                 + (f' · {len(_exported[1])} of them cite a law to show a measure is not imposed'
                    if _exported[1] else "") + '</div>', unsafe_allow_html=True)
-    cols = st.columns(3 if scored_path else 2)
+    cols = st.columns(4 if scored_path else 3)
     cols[0].download_button("Submission CSV", Path(csv_path).read_bytes(),
                             file_name=Path(csv_path).name, mime="text/csv", width="stretch")
-    cols[1].download_button("Evidence JSON", Path(json_path).read_bytes(),
+    cols[1].download_button("One row per law", Path(law_path).read_bytes(),
+                            file_name=Path(law_path).name, mime="text/csv", width="stretch")
+    cols[2].download_button("Evidence JSON", Path(json_path).read_bytes(),
                             file_name=Path(json_path).name, mime="application/json", width="stretch")
     if scored_path:
-        cols[2].download_button("Scored CSV", Path(scored_path).read_bytes(),
+        cols[3].download_button("Scored CSV", Path(scored_path).read_bytes(),
                                 file_name=Path(scored_path).name, mime="text/csv", width="stretch")
     if any(d["verdict"] == "reject" for d in verdicts.latest_for_many(mappings).values()):
         st.info("Some of these rows were rejected by a reviewer. They stay in the file until an "

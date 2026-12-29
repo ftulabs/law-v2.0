@@ -117,10 +117,12 @@ def start(user, *, kind: str, economy: str, pillars: list[int], passes: list[Pas
 
 def _file(job: Job, result) -> None:
     """Attribute the run to the account and write its files."""
-    from backend.export import export_csv, export_json, export_scored_csv   # noqa: PLC0415
+    from backend.export import (export_by_law_csv, export_csv, export_json,   # noqa: PLC0415
+                                export_scored_csv)
     from backend.storage import db                                          # noqa: PLC0415
     db.claim_run(result.meta.run_id, job.user_id)
     export_csv(result.mappings, result.meta.run_id, meta=result.meta)
+    export_by_law_csv(result.mappings, result.meta.run_id, meta=result.meta)
     export_json(result)
     if any(m.raw_score is not None for m in result.mappings):
         export_scored_csv(result.mappings, result.meta.run_id, meta=result.meta)

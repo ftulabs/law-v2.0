@@ -21,7 +21,7 @@ from backend.console import enable_utf8_stdio  # noqa: E402 — must precede any
 enable_utf8_stdio()
 
 from backend.config import settings
-from backend.export import export_csv, export_json, export_scored_csv
+from backend.export import export_by_law_csv, export_csv, export_json, export_scored_csv
 from backend.pipeline.orchestrator import run_pipeline
 from backend.schemas import ECONOMY_UN_NAME, Economy, resolve_economy
 
@@ -105,6 +105,8 @@ def main() -> None:
     if args.format in ("csv", "both"):
         print("CSV ", export_csv(result.mappings, result.meta.run_id, out_dir, out_stem=stem,
                                   meta=result.meta))
+        print("BY LAW", export_by_law_csv(result.mappings, result.meta.run_id, out_dir, out_stem=stem,
+                                          meta=result.meta))
         if any(m.raw_score is not None for m in result.mappings):
             print("SCORED CSV", export_scored_csv(result.mappings, result.meta.run_id, out_dir,
                                                   out_stem=stem, meta=result.meta))

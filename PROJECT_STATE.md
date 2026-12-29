@@ -185,6 +185,27 @@ Priority order. `[ ]` not started · `[~]` in progress · `[x]` done (move to §
   consolidation renamed the directions the gold cites; Thai gazette PDFs had a garbled text
   layer (title-only screening; repaired 2026-12-23, `thai_text.py`, screening not re-measured). **Nothing in the discovery work has been graded end to end —
   the 93/448 hit baseline is unchanged until a full run on `ml`.**
+- **WHAT A ROW MEANS, AND THE OTHER TEN PILLARS (2026-12-30; built and unit-tested, NOT graded: Sager,
+  which runs the graded runs, has been off the network since about 21:37 on 29 December).**
+  - The template orders one row per PROVISION; ESCAP's Database has one row per LAW under an indicator,
+    its articles together. `export/by_law_export.py` now also writes that shape (`ByLaw_*.csv`; the
+    name keeps it out of the scoring tools' globs). Stored runs of eight economies: 5,546 rows to 1,275.
+  - Folded, 7.1 and 7.2 are still broad: 344 laws under 7.2 where the panel has 33 rows, 167 under 7.1
+    where it has 29 (the panel's side also counts Mongolia). Keeping only laws with three or more
+    accepted provisions: 7.2 to 145 laws, 49 to 45 items; 7.1 to 82 laws, 18 to 17. NOT applied: the
+    team decides. The file only puts the laws with most provisions first.
+  - A run outside pillars 6-7 was screened with the nine topics of 6-7, so the screening could add
+    nothing. It now asks about the indicators being run (`screen.plan`); the 6-7 prompt is unchanged.
+  - 40 of the 52 other indicators now have a quote check (`rdtii/wide_elements.py`); before, the
+    grader's word was enough. The eleven inverted ones and 5.3 have none, on purpose.
+  - Still missing there: native search terms (every language), any graded run, any figure.
+- **RUNAWAY ANSWERS AND LOST FLAGS (2026-12-29).** Qwen at times writes on for ever, which looked like a lost
+  connection; answers are now capped and what was said is kept, and a request is sent up to four
+  times. Screening answers keyed by article number were ignored: 1,190 flags (about 6%) in five
+  economies, which must be run again. A wider 7.2 wording was tried and withdrawn: it let in
+  personal-data duties that belong to 7.1. **Russia, first screened run: 10 to 19 of 28 items, rows
+  152 to 262, none lost; the added rows were not read.** Australia was cut off; India, Mongolia,
+  Laos and Timor-Leste not run.
 - **MEASURED RUN 2026-12-27, EIGHT ECONOMIES, ON SAGER WITH THE QWEN GRADER (dev split, both runs
   counted the same way).** Panel items extracted under the right indicator, 25-26 Dec run to this one:
   IN 26 to 35 of 64, CN 26 to 27 of 47, ID 26 to 27 of 104, MY 17/60, TH 17/75, SG 14/27, RU 10/28,

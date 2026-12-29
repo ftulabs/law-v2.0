@@ -976,7 +976,7 @@ def map_provisions(
     screened: dict[str, set[str]] = {}
     if ranked_by_ind is None and screen.wanted(llm, n):
         _t_screen = time.perf_counter()
-        screened = screen.screen(provisions, llm, log)
+        screened = screen.screen(provisions, llm, log, indicators)
         log(f"[timing] screening {time.perf_counter() - _t_screen:.1f}s")
     for ind in indicators:
         picked = screened.get(ind.indicator_id) or set()

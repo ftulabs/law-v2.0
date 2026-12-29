@@ -25,6 +25,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 from ..config import settings
 from ..providers.llm_base import LLMTerminalError
+from ..rdtii.indicators_wide import INVERTED, WIDE_PILLARS
 from ..schemas import Provision
 from . import grade_cache
 
@@ -49,7 +50,24 @@ Return ONLY a JSON object from provision number to a list of topics, leaving out
 #: 7.1 asks whether a LAW is a data-protection framework, so a few of its provisions answer it.
 #: The screening may bring a law up to this many in the shortlist, and no further. Unlimited, one
 #: run gained 900 rows of 7.1, clause after clause of the same codes of practice.
-PER_LAW = {"P7-I1": 3}
+PER_LAW = {"P7-I1": 3} | {code: 3 for code in INVERTED}
+
+
+def plan(indicators=None) -> tuple[str, dict[str, str]]:
+    """(system prompt, {topic: indicator}) for a run. Pillars 6 and 7 keep the one prompt they were
+    measured with, whichever of the two is run, so their cached answers stay good. Until 2026-12-30
+    a run of any other pillar was asked these same nine topics, and got no candidate from them."""
+    wide = [i for i in indicators or () if i.pillar in WIDE_PILLARS]
+    if not wide:
+        return SYSTEM, TOPICS
+    head, rest = SYSTEM.split("\n\n6.1 ", 1)
+    rules = rest[rest.index("\n\nProvisions may be in any language"):]
+    a, b = wide[0].indicator_id, wide[-1].indicator_id
+    rules = rules.replace('{"2":["7.3","7.5"],"5":["6.4"]}', f'{{"2":["{a}","{b}"],"5":["{b}"]}}'
+                          if a != b else f'{{"2":["{a}"]}}')
+    lines = [f"{i.indicator_id} {i.title}. {i.description} Signs: {', '.join(i.query_terms[:8])}."
+             for i in wide]
+    return head + "\n\n" + "\n".join(lines) + rules, {i.indicator_id: i.indicator_id for i in wide}
 
 _BATCH_CHARS = 5000        # text per call; a longer provision has a call of its own
 _BATCH_ITEMS = 8
@@ -106,10 +124,10 @@ def whole(got):
     if not isinstance(got, dict) or not got.get("_parse_error"):
         return got
     said = _PAIR_RE.findall(got.get("_raw") or "")
-    return {n: re.findall(r"\d+\.\d+", t) for n, t in said} if said else got
+    return {n: re.findall(r"\d+(?:\.\d+)+", t) for n, t in said} if said else got
 
 
-def read_answer(got, batch) -> dict[str, set[str]] | None:
+def read_answer(got, batch, topics_of=TOPICS) -> dict[str, set[str]] | None:
     """{indicator: provision ids} of one answer; None when it is not an answer."""
     if not isinstance(got, dict) or got.get("_parse_error"):
         return None
@@ -119,13 +137,26 @@ def read_answer(got, batch) -> dict[str, set[str]] | None:
         if n is None:
             continue
         for t in topics if isinstance(topics, list) else [topics]:
-            ind = TOPICS.get(str(t).strip())
+            ind = topics_of.get(str(t).strip())
             if ind:
                 out[ind].add(batch[n][0].provision_id)
     return out
 
 
-def screen(provisions: list[Provision], llm, log=lambda *_: None) -> dict[str, set[str]]:
+def screen(provisions: list[Provision], llm, log=lambda *_: None,
+           indicators=None) -> dict[str, set[str]]:
+    """The pillars-6-7 topics and the other pillars' are asked apart: two short questions."""
+    core = [i for i in indicators or () if i.pillar not in WIDE_PILLARS]
+    wide = [i for i in indicators or () if i.pillar in WIDE_PILLARS]
+    found: dict[str, set[str]] = {}
+    if core or not wide:
+        found |= _screen(provisions, llm, log, *plan())
+    if wide:
+        found |= _screen(provisions, llm, log, *plan(wide))
+    return found
+
+
+def _screen(provisions, llm, log, system: str, topics_of: dict[str, str]) -> dict[str, set[str]]:
     """{indicator: ids of the provisions worth grading for it}. A batch that could not be asked
     leaves its provisions to the ranking alone, and the log says how many."""
     todo = batches(provisions)
@@ -135,26 +166,26 @@ def screen(provisions: list[Provision], llm, log=lambda *_: None) -> dict[str, s
 
     def ask(batch):
         user = user_prompt(batch)
-        got, how = grade_cache.get(llm.model_version, SYSTEM, user, llm.name), "cached"
+        got, how = grade_cache.get(llm.model_version, system, user, llm.name), "cached"
         if got is None:
             how = "asked"
             if stop.is_set():
                 how = "lost"
             else:
                 try:
-                    got = whole(llm.complete_json(SYSTEM, user))
+                    got = whole(llm.complete_json(system, user))
                 except LLMTerminalError as e:
                     stop.set()
                     log(f"[error] screening stopped: {str(e)[:160]}")
                 except Exception as e:  # noqa: BLE001 — one lost call must not end the run
                     log(f"[warn] screening call failed ({type(e).__name__}: {str(e)[:120]})")
-        ans = read_answer(got, batch)
+        ans = read_answer(got, batch, topics_of)
         if ans is None:
             how = "lost"
         elif how == "asked":
             # An empty answer is an answer here ("none of these"), but the cache takes {} for a
             # failed call, so the marker keeps it. `read_answer` skips a key that is no number.
-            grade_cache.put(llm.model_version, SYSTEM, user, {**got, "read": len(batch)}, llm.name)
+            grade_cache.put(llm.model_version, system, user, {**got, "read": len(batch)}, llm.name)
         with lock:
             count[how] += 1
             for ind, ids in (ans or {}).items():
@@ -167,7 +198,7 @@ def screen(provisions: list[Provision], llm, log=lambda *_: None) -> dict[str, s
     with ThreadPoolExecutor(max_workers=max(1, workers)) as ex:
         list(ex.map(ask, todo))
     log(f"[screen] {len(provisions)} provisions in {len(todo)} calls ({count['cached']} from the "
-        f"cache): " + ", ".join(f"{i} {len(found.get(i, ()))}" for i in TOPICS.values()))
+        f"cache): " + ", ".join(f"{i} {len(found.get(i, ()))}" for i in topics_of.values()))
     if count["lost"]:
         log(f"[warn] {count['lost']} of {len(todo)} screening call(s) gave no answer; their "
             f"provisions are graded only where the ranking chose them")
