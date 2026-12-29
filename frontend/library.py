@@ -35,6 +35,9 @@ CSS = """
   .st-key-lib_table [class*="st-key-lib_open_"] button > div > span,
   .st-key-lib_table [class*="st-key-lib_open_"] button p{justify-content:flex-start;
     text-align:left;font-weight:600;color:var(--accent) !important;}
+  .st-key-lib_table p{overflow-wrap:normal;word-break:normal;}
+  .st-key-lib_table [class*="st-key-lib_check_"] button{padding-left:.2rem;padding-right:.2rem;min-width:max-content;}
+  .st-key-lib_table [class*="st-key-lib_check_"] button p{white-space:nowrap;font-size:.88rem;}
   .lib-bad{color:var(--bad);font-weight:600;}
   .lib-law{border-bottom:1px solid var(--rule);padding:.55rem 0;max-width:90ch;line-height:1.5;
     overflow-wrap:anywhere;}
@@ -163,7 +166,7 @@ def _settings(user, sched: dict) -> None:
 
 
 def _table(user, rows: dict[str, dict], blocked: bool) -> None:
-    widths = [1.3, .6, .8, 1.3, 1.5, 1.2, 1]
+    widths = [1.3, .7, .9, 1.2, 1.3, 1.1, 1.4]
     with st.container(key="lib_table"):
         for col, text in zip(st.columns(widths), ["Country", "Laws", "Articles", "Last check",
                                                   "What it found", "Problems", ""]):
