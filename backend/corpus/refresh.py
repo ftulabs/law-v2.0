@@ -89,6 +89,11 @@ def _write(*statements) -> int:
     return store._retry_write(go)
 
 
+def prepare() -> None:
+    """The tables exist after this, also on a new installation."""
+    store.init()
+
+
 def _claim(economy: str, trigger: str, by: str = "") -> str:
     """Take the lock and open the run record, in one transaction. Raises Busy."""
     store.init()

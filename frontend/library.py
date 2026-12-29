@@ -16,7 +16,7 @@ from html import escape
 import streamlit as st
 
 from backend import auth
-from backend.corpus import refresh, store
+from backend.corpus import refresh
 from backend.schemas import Economy
 
 from . import runner, shell, theme
@@ -246,7 +246,7 @@ def render(user) -> None:
     if not auth.can_run(user):
         return
     theme.inject_style(CSS)
-    store.init()
+    refresh.prepare()
     sched, rows, run = refresh.schedule(), refresh.overview(), refresh.active()
     error = st.session_state.pop("lib_error", None)
     if error:
