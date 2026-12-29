@@ -193,6 +193,10 @@ class Settings(BaseSettings):
     # 120s and every call over the line returns APITimeoutError, which reads as a
     # broken measurement rather than a slow one (2026-09-06: 78 of 90 replay rows).
     local_llm_timeout_seconds: float = 600.0
+    # Longest answer asked for, in tokens (0 = no limit). A small model sometimes counts for ever
+    # ({"1":…,"2":…, … "90":…) and then ends in a timeout that looks like a lost connection.
+    # 99.9% of 58,000 stored verdicts are under 1,600 bytes; the rest is room for a "think" chain.
+    local_llm_max_tokens: int = 8192
     # How long to wait for the TCP handshake, as opposed to the answer. These are different
     # questions and collapsing them into one number is expensive: a node that has left the
     # tailnet does not refuse the connection, it swallows the SYN, so the client waits out the
@@ -322,6 +326,9 @@ class Settings(BaseSettings):
     result_cache_enabled: bool = True
     result_cache_ttl_hours: float = 720.0
     crawl_timeout_seconds: float = 30.0
+    # The dashboard may start due checks of the law library (`corpus/refresh.py`). It starts none
+    # until an administrator turns the schedule on; false removes the thread as well.
+    library_scheduler: bool = True
     # Zone-1 fetch engine: scrapling (default) | httpx | auto.
     #   scrapling = Scrapling primary (real-browser TLS impersonation — the more reliable
     #               crawler against bot-protected portals), httpx fallback

@@ -57,6 +57,19 @@ def test_answer_reading_ignores_what_was_not_asked():
     assert screen.read_answer({"_parse_error": True}, batch) is None
 
 
+def test_an_article_number_used_as_the_key_still_names_its_provision():
+    batch = [(_prov(28), "a"), (_prov(29), "b")]
+    assert screen.read_answer({"28": ["6.4"], "30": ["7.1"]}, batch) == {"P6-I4": {"d1#p28"}}
+    assert screen.read_answer({"28.1": ["7.1"], "read": 1}, batch[:1]) == {"P7-I1": {"d1#p28"}}
+
+
+def test_an_answer_that_counts_on_for_ever_keeps_what_it_said_first():
+    cut = {"_parse_error": True, "_raw": '{"1":["7.3"],"2":["7.3","6.4"],"3":["7.'}
+    assert screen.whole(cut) == {"1": ["7.3"], "2": ["7.3", "6.4"]}
+    lost = {"_parse_error": True, "_raw": "I cannot"}
+    assert screen.whole(lost) is lost
+
+
 def test_an_empty_answer_is_kept_in_the_cache(monkeypatch, tmp_path):
     monkeypatch.setattr(settings, "grading_cache_enabled", True)
     monkeypatch.setattr(settings, "cache_dir", str(tmp_path), raising=False)

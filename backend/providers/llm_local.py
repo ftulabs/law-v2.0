@@ -397,6 +397,7 @@ class LocalLLM(LLMProvider):
         # firmly and rely on the robust parser in LLMProvider._parse_json.
         self._preflight()
         sys_msg = system + "\nReturn ONLY a valid JSON object, no prose, no code fences."
+        cap = int(settings.local_llm_max_tokens)
         last: Exception | None = None
         for _ in range(max(1, len(self._healthy))):
             client = self._next_client()
@@ -408,6 +409,7 @@ class LocalLLM(LLMProvider):
                         {"role": "system", "content": sys_msg},
                         {"role": "user", "content": user},
                     ],
+                    **({"max_tokens": cap} if cap > 0 else {}),
                 )
             except Exception as exc:                              # noqa: BLE001
                 last = exc

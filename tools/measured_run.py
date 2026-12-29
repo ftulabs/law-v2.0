@@ -62,6 +62,7 @@ OPEN_HOUR, CLOSE_HOUR = 18, 7
 MAX_IN_FLIGHT = 16
 RETRY_WAITS = (5, 30, 120)          # seconds before the 2nd, 3rd and 4th attempt of one request
 READ_TIMEOUT = 300                  # an answer takes well under a minute; a lost one never comes
+MAX_TOKENS = 2000                   # of one answer; must fit in READ_TIMEOUT on a busy host
 RESUMES, RESUME_WAIT = 3, 600       # of one economy, after a halt
 EXIT_CONNECTION, EXIT_WINDOW, EXIT_REFUSED, EXIT_NOTHING_READ, EXIT_MEMORY = 3, 4, 5, 6, 7
 EXIT_INCOMPLETE = 8
@@ -91,6 +92,7 @@ def isolate(out: Path) -> None:
         os.environ[k] = ""
     os.environ.update(LLM_PROVIDER="local", VLM_OCR_AUTO_FALLBACK="false",
                       GRADING_CACHE_ENABLED="true", TRANSLATION_ENABLED="false",
+                      LOCAL_LLM_MAX_TOKENS=str(MAX_TOKENS),
                       DATABASE_URL=f"sqlite:///{(out / 'runs.db').resolve().as_posix()}")
 
 
@@ -176,7 +178,8 @@ def install_guard():
     def patched(self, *a, **k):
         init(self, *a, **k)
         urls = [self._url_of[id(c)] for c in self._clients]
-        self._clients = [c.with_options(max_retries=0, timeout=llm_local._timeout(READ_TIMEOUT)) for c in self._clients]
+        self._clients = [c.with_options(max_retries=0, timeout=llm_local._timeout(READ_TIMEOUT))
+                         for c in self._clients]
         self._url_of = {id(c): u for c, u in zip(self._clients, urls)}
         self._reset_rotation()
         self.complete_json = guard.wrap(self.complete_json)

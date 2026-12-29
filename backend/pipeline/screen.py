@@ -18,6 +18,7 @@ verdict cache, so a repeated run asks nothing twice.
 """
 from __future__ import annotations
 
+import re
 import threading
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
@@ -83,18 +84,44 @@ def user_prompt(batch: list[tuple[Provision, str]]) -> str:
         f"[{n}] {p.article_section}\n{text}" for n, (p, text) in enumerate(batch, 1))
 
 
+_PAIR_RE = re.compile(r'"(\d+)"\s*:\s*\[([^\]]*)\]')
+
+
+def _item(number: str, batch) -> int | None:
+    """Which provision an answer's key means. The model is told to use the number in brackets, but
+    at times it writes the article's own number instead, or, asked about one provision, anything."""
+    if number == "read":
+        return None
+    if len(batch) == 1:
+        return 0
+    if number.isdigit() and 1 <= int(number) <= len(batch):
+        return int(number) - 1
+    named = [n for n, (p, _t) in enumerate(batch)
+             if number in re.findall(r"\d+(?:\.\d+)*", p.article_section or "")]
+    return named[0] if len(named) == 1 else None
+
+
+def whole(got):
+    """An answer cut off while the model counted on for ever: what it said first still counts."""
+    if not isinstance(got, dict) or not got.get("_parse_error"):
+        return got
+    said = _PAIR_RE.findall(got.get("_raw") or "")
+    return {n: re.findall(r"\d+\.\d+", t) for n, t in said} if said else got
+
+
 def read_answer(got, batch) -> dict[str, set[str]] | None:
     """{indicator: provision ids} of one answer; None when it is not an answer."""
     if not isinstance(got, dict) or got.get("_parse_error"):
         return None
     out: dict[str, set[str]] = defaultdict(set)
     for number, topics in got.items():
-        if not str(number).isdigit() or not 1 <= int(number) <= len(batch):
+        n = _item(str(number), batch)
+        if n is None:
             continue
         for t in topics if isinstance(topics, list) else [topics]:
             ind = TOPICS.get(str(t).strip())
             if ind:
-                out[ind].add(batch[int(number) - 1][0].provision_id)
+                out[ind].add(batch[n][0].provision_id)
     return out
 
 
@@ -115,7 +142,7 @@ def screen(provisions: list[Provision], llm, log=lambda *_: None) -> dict[str, s
                 how = "lost"
             else:
                 try:
-                    got = llm.complete_json(SYSTEM, user)
+                    got = whole(llm.complete_json(SYSTEM, user))
                 except LLMTerminalError as e:
                     stop.set()
                     log(f"[error] screening stopped: {str(e)[:160]}")
