@@ -437,8 +437,11 @@ def evidence_panel_html(m, split: bool = False):
         f'{legal_test_html(m.indicator_id)}'
         f'<blockquote{lang_attr(m.economy.value)}>{esc(m.verbatim_snippet)}</blockquote>'
         + translation_html(m))
+    role = m.evidence_role_reason if getattr(m, "evidence_role", None) == "core" else None
     rest_part = (
-        f'<p class="why"><b>Why this mapping.</b> {esc(m.mapping_rationale)}</p>{flag}'
+        f'<p class="why"><b>Why this mapping.</b> {esc(m.mapping_rationale)}</p>'
+        + (f'<p class="why"><b>Why it is core evidence.</b> {esc(role)}</p>' if role else "")
+        + f'{flag}'
         f'<div class="bars">{bars}</div>'
         f'<div style="margin-top:.7rem">{score}</div>'
         f'<a class="evlink" href="{m.source_url}" target="_blank">{m.source_url}</a>')

@@ -306,6 +306,10 @@ class EvidenceMapping(BaseModel):
     # findings are switched off or the row predates them. A consumer that counts evidence must
     # skip "absence": its citation is real, but it is evidence of the opposite.
     finding: Optional[str] = None
+    # "core": the analyst cites it to decide the score or show the measure. "reference": related,
+    # kept in the indicator's extended reference. None (not marked, or an older row) reads as core.
+    evidence_role: Optional[str] = None
+    evidence_role_reason: Optional[str] = None
 
     # ── Zone 3 (optional scoring layer) — RDTII Raw Score for THIS measure ──
     # raw_score ∈ {0, 0.5, 1}: compliance-cost / restrictiveness grade per the methodology
@@ -469,6 +473,9 @@ PLACEHOLDER_LAW_NAMES = frozenset({"No provision found", "Not assessed"})
 #: fixed words a reader and a program can both recognise.
 FINDING_MEASURE, FINDING_ABSENCE, FINDING_NOT_ASSESSED = "measure", "absence", "not_assessed"
 ABSENCE_NOTE_PREFIX = "ABSENCE FINDING"
+
+#: `evidence_role` values (backend/evidence_role.py).
+EVIDENCE_CORE, EVIDENCE_REFERENCE = "core", "reference"
 
 
 def is_absence_note(notes: str | None) -> bool:

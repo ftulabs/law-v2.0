@@ -486,6 +486,13 @@ DiscoveredDoc.fmt ──► html         → lxml / BeautifulSoup strip → text
   quote-checked like any other. Under 7.1, a question about the law as a whole, it brings a law
   up to three provisions in the shortlist and no further. It adds candidates only: it accepts nothing and removes nothing.
   It roughly doubles the number of calls. Off with the `mock` provider.
+- **Core evidence and extended reference** (`pipeline/role_step.py`, `backend/evidence_role.py`,
+  `EVIDENCE_ROLE_ENABLED`, on by default): after the quote check, one call per law and indicator (20
+  provisions at most) asks which accepted provisions the analyst needs to decide the score. The rest
+  are marked `reference`: they leave the submission CSV, the matrix, the counts and the score, and go
+  to `ExtendedReference_*.csv` and the "Extended reference" tab, each with its reason. A failed call
+  leaves its rows core; an indicator never loses its last core row; a reviewer can move a row either
+  way. Off with the `mock` provider.
 - The mapper only sees provisions surfaced here → mappings stay citation-bound.
 - **LightRAG** (`RETRIEVER=lightrag|auto`) is a drop-in graph-RAG alternative at
   live-crawl scale; it degrades to this hybrid retriever on any failure.

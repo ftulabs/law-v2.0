@@ -16,7 +16,7 @@ from __future__ import annotations
 import csv
 from pathlib import Path
 
-from .. import run_reach
+from .. import evidence_role, run_reach
 from ..config import settings
 from ..pipeline.scoring import aggregate_indicator_scores
 from ..schemas import ECONOMY_UN_NAME, SUBMITTABLE_STATUSES, EvidenceMapping, RunMeta
@@ -70,7 +70,7 @@ def export_scored_csv(mappings: list[EvidenceMapping], run_id: str, out_dir: Pat
     (scoring may be disabled). Sorted by (pillar, indicator, score desc) for readability."""
     out_dir = out_dir or settings.output_path
     reach = run_reach.of(meta)
-    rows = [m for m in run_reach.withhold(mappings, reach)
+    rows = [m for m in evidence_role.split(run_reach.withhold(mappings, reach))[0]
             if m.raw_score is not None
             and (not submission_only or m.review_status.value in SUBMITTABLE_STATUSES)]
     rows.sort(key=lambda m: (m.pillar, _indicator_num(m.indicator_id), -(m.raw_score or 0)))

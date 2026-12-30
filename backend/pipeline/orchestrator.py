@@ -10,7 +10,7 @@ import time
 import uuid
 from datetime import datetime, timezone
 
-from .. import metering, run_reach
+from .. import evidence_role, metering, run_reach
 from ..config import settings
 from ..console import safe_log
 from ..schemas import ECONOMY_UN_NAME
@@ -19,8 +19,8 @@ from ..rdtii import selection
 from ..schemas import (FINDING_MEASURE, FINDING_NOT_ASSESSED, PLACEHOLDER_LAW_NAMES, Economy,
                        OCRMetrics, OCRReport, RunMeta, RunReach, RunResult)
 from ..storage import db
-from . import (absence, discovery, discovery_unit, extraction, mapping, portal, scoring, translate,
-               volumes, websearch)
+from . import (absence, discovery, discovery_unit, extraction, mapping, portal, role_step, scoring,
+               translate, volumes, websearch)
 
 
 def _now() -> str:
@@ -428,7 +428,8 @@ def _result_cache_file(economy, pillars, use_samples, ocr, llm, top_k, do_score,
     # evidence panel. Without it, a run with translation off answered a request with it on.
     fp = _code_fingerprint()
     absent = (f"{settings.absence_findings}/{settings.absence_alongside_measures}/"
-              f"{settings.absence_max_provisions}/{settings.absence_max_rows}")
+              f"{settings.absence_max_provisions}/{settings.absence_max_rows}/"
+              f"{settings.evidence_role_enabled}")
     key = (f"{economy.value}|{sorted(pillars)}|{use_samples}|{ocr.name}|{llm.name}|"
            f"{llm.model_version}|{top_k}|{do_score}|{pdf_path or ''}|"
            f"{do_translate}|{settings.translation_target_lang if do_translate else ''}|{absent}|{fp}")
@@ -823,6 +824,15 @@ def run_pipeline(
 
     # A draft or a repealed instrument is not evidence, whatever it says.
     mappings = _drop_instruments_with_no_force(mappings, log)
+
+    # Core evidence or extended reference (pipeline/role_step.py). After the force filter, so that
+    # the row kept for an indicator is one that stays. What a reviewer moved earlier stays moved.
+    if role_step.wanted(llm):
+        _t = time.perf_counter()
+        role_step.mark_roles(mappings, llm, log)
+        log(f"[timing] evidence roles {time.perf_counter() - _t:.1f}s")
+    mappings = evidence_role.with_reviewer_moves(mappings)
+    evidence_role.promote(mappings)
 
     # Absence findings: for an indicator left with no accepted measure, the provisions that show
     # the measure is not imposed. After the force filter, because dropping a draft can empty an

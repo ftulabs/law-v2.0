@@ -25,7 +25,7 @@ STAGES = [
     ("Fetch", "download documents", ("fetch", "scrapling", "cache")),
     ("Read", "text layer & OCR", ("ocr", "extract", "placeholder")),
     ("Match", "law → indicator",
-     ("map", "mapping", "retrieve", "retrieval", "lightrag", "result")),
+     ("map", "mapping", "retrieve", "retrieval", "lightrag", "result", "role")),
     ("Score", "confidence & export", ("score", "done", "export")),
 ]
 _STAGE_OF = {p: i for i, (_, _, prefixes) in enumerate(STAGES) for p in prefixes}
@@ -112,6 +112,10 @@ def absorb(st_: dict, msg: str) -> None:
 
     elif tag in ("map", "mapping"):
         st_["now"] = "Testing every provision against the indicators"
+        st_["sub"] = rest[:110]
+
+    elif tag == "role":
+        st_["now"] = "Separating the main evidence from background"
         st_["sub"] = rest[:110]
 
     elif tag == "result":

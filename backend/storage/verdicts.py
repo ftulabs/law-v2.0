@@ -29,6 +29,9 @@ from sqlalchemy import Column, Integer, String, Table, Text, func, insert, selec
 from .engine import get_engine, metadata
 
 VERDICTS = ("accept", "reject")
+#: The other decision kept here: which section a row belongs to. It has a key of its own
+#: (`role_key`), so moving a row never overwrites what was said about its quote.
+ROLES = ("core", "reference")
 REASON_MAX = 500
 
 quote_verdicts = Table(
@@ -42,7 +45,7 @@ quote_verdicts = Table(
     Column("indicator_id", String, index=True),
     Column("snippet_sha", String(64)),
     Column("snippet", Text),               # the words judged, so an export reads on its own
-    Column("verdict", String, nullable=False),   # "accept" | "reject"
+    Column("verdict", String, nullable=False),   # "accept" | "reject"; "core" | "reference" for a move
     Column("reason", Text),
     Column("reviewer_id", String, index=True),
     Column("reviewer_name", String),
@@ -113,16 +116,20 @@ def key_for(m) -> str:
                        m.verbatim_snippet)
 
 
+def role_key(m) -> str:
+    return hashlib.sha256(f"role\x1f{key_for(m)}".encode("utf-8")).hexdigest()
+
+
 # ─────────────────────────── write ───────────────────────────
 def record(m, verdict: str, *, reason: str = "", reviewer_id: str = "",
            reviewer_name: str = "", match_status: str | None = None,
            when: datetime | None = None) -> dict:
     """Save one decision on row `m`. Returns the stored record."""
-    if verdict not in VERDICTS:
-        raise ValueError(f"verdict must be one of {VERDICTS}, got {verdict!r}")
+    if verdict not in VERDICTS + ROLES:
+        raise ValueError(f"verdict must be one of {VERDICTS + ROLES}, got {verdict!r}")
     ensure_table()
     row = {
-        "verdict_key": key_for(m),
+        "verdict_key": role_key(m) if verdict in ROLES else key_for(m),
         "economy": _econ(m.economy),
         "law_url": canonical_url(m.source_url),
         "law_name": m.law_name,
@@ -179,14 +186,21 @@ def latest_for_many(rows) -> dict[str, dict]:
     return out
 
 
+def role_moves() -> dict[str, dict]:
+    """{role_key: latest move} of every row a reviewer moved between the two sections."""
+    return {r["verdict_key"]: r for r in reversed(list_verdicts(kind=ROLES))}
+
+
 def list_verdicts(*, economy: str | None = None, indicator_id: str | None = None,
                   verdict: str | None = None, reviewer_id: str | None = None,
                   since: str | None = None, until: str | None = None,
-                  latest_only: bool = True, limit: int | None = None) -> list[dict]:
+                  latest_only: bool = True, limit: int | None = None,
+                  kind: tuple = VERDICTS) -> list[dict]:
     """Decisions, newest first. `latest_only` collapses each key to its current verdict
-    (the filters then apply to that current verdict); off, every decision is listed."""
+    (the filters then apply to that current verdict); off, every decision is listed. `kind` is
+    `VERDICTS` (checks of the quote) or `ROLES` (moves between core and extended reference)."""
     t = quote_verdicts
-    q = select(t)
+    q = select(t).where(t.c.verdict.in_(kind))
     if latest_only:
         newest = (select(t.c.verdict_key, func.max(t.c.id).label("mx"))
                   .group_by(t.c.verdict_key).subquery())

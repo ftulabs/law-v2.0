@@ -25,6 +25,7 @@ import re
 import unicodedata
 from dataclasses import dataclass, field
 
+from ..evidence_role import split
 from ..rdtii.codes import to_rdtii_code
 from ..schemas import FINDING_ABSENCE, PLACEHOLDER_LAW_NAMES, SUBMITTABLE_STATUSES
 
@@ -52,7 +53,7 @@ def exported(mappings) -> list:
     nor an absence row. Both of those are in the evidence file too, but they state that
     something was NOT found, so counting them as evidence would credit an engine for a gap."""
     out = []
-    for m in mappings or []:
+    for m in split(mappings or [])[0]:            # the core rows: what the evidence file holds
         if (getattr(m, "law_name", "") or "") in PLACEHOLDER_LAW_NAMES \
                 or getattr(m, "finding", None) == FINDING_ABSENCE:
             continue

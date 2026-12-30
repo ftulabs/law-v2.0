@@ -136,6 +136,11 @@ def aggregate_indicator_scores(mappings: list[EvidenceMapping]) -> dict[str, dic
     takes the absence score (0; 1 when inverted); beside a measure they never count. Indicators
     with no scored row are absent.
     Returns {indicator_id: {score, n_measures, n_half, basis}}."""
+    from ..evidence_role import split
+    core, reference = split(mappings)
+    # Core rows decide the score. If none of an indicator's was scored, its reference rows do.
+    scored = {m.indicator_id for m in core if m.raw_score is not None}
+    mappings = core + [m for m in reference if m.indicator_id not in scored]
     by_ind: dict[str, list[EvidenceMapping]] = defaultdict(list)
     for m in mappings:
         if m.raw_score is not None:

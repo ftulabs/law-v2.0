@@ -20,8 +20,9 @@ from backend.storage import db, verdicts
 
 #: Tabs of a result per role. A researcher reads, checks and downloads; what exposes the
 #: pipeline's internals belongs to the administrator.
-TABS = {ADMIN: ("Matrix", "Needs review", "Details", "Download"),
-        RESEARCHER: ("Matrix", "Download")}
+REFERENCE_TAB = "Extended reference"
+TABS = {ADMIN: ("Matrix", REFERENCE_TAB, "Needs review", "Details", "Download"),
+        RESEARCHER: ("Matrix", REFERENCE_TAB, "Download")}
 
 
 def surface(role: str) -> dict:

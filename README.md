@@ -241,7 +241,7 @@ In the interface: **Compare two models** → **Run both models**. Model B re-rea
 documents model A downloaded — discovery and fetching are skipped, no portal is contacted, and
 the run log says *"second pass — reusing N documents from the first, no portal was contacted"*.
 Code path: `run_pipeline(reuse_documents=...)` in
-[`backend/pipeline/orchestrator.py`](backend/pipeline/orchestrator.py#L488).
+[`backend/pipeline/orchestrator.py`](backend/pipeline/orchestrator.py#L489).
 
 Where downloaded documents are cached: **`data/cache/`** — one file per document named by the
 SHA-256 of its content, indexed by URL in `data/cache/_index.json` (`CACHE_DIR` in `.env`).
@@ -275,7 +275,7 @@ Built in and on by default — nothing to configure.
 | Setting | Value | Where it is set |
 | :--- | :--- | :--- |
 | Max requests per second per host | 1 (a 1-second gap per host; 2 s for `sso.agc.gov.sg`, which answers pressure with empty pages; a larger `Crawl-delay` from the host wins) | [`backend/config.py:301`](backend/config.py#L301) `crawl_delay_seconds`, applied in [`backend/pipeline/fetch.py:183`](backend/pipeline/fetch.py#L183) `_polite_wait` |
-| Parallel requests per host | 1 (documents are fetched one after another) | [`backend/pipeline/orchestrator.py:699`](backend/pipeline/orchestrator.py#L699) — sequential fetch loop |
+| Parallel requests per host | 1 (documents are fetched one after another) | [`backend/pipeline/orchestrator.py:699`](backend/pipeline/orchestrator.py#L700) — sequential fetch loop |
 | robots.txt respected | yes | [`backend/config.py:314`](backend/config.py#L314) `crawl_respect_robots`; enforced at [`backend/pipeline/fetch.py:264`](backend/pipeline/fetch.py#L264) (downloads) and [`backend/pipeline/portal.py:97`](backend/pipeline/portal.py#L97) (portal listing pages) |
 
 - A skipped URL is logged with its reason, never dropped silently.
@@ -406,7 +406,7 @@ are in [`data/sources.yaml`](data/sources.yaml).
 
 Fourteen columns in this exact order: the thirteen Round 1 columns unchanged, plus **Language of
 Source**. The source of truth is `SUBMISSION_COLUMNS` in
-[`backend/schemas.py`](backend/schemas.py#L417); the order below was checked by hand against the
+[`backend/schemas.py`](backend/schemas.py#L421); the order below was checked by hand against the
 *Output Data* sheet of `OUTPUT_TEMPLATE_FINAL_ROUND.xlsx` on 2026-09-29, and the exporter's
 header row is pinned by `tests/test_output.py` and `tests/test_final_round.py`.
 

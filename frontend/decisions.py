@@ -119,6 +119,21 @@ def rejection_html(r: dict, quote: bool = True) -> str:
             + '</div>')
 
 
+def _moves() -> None:
+    """Rows a reviewer moved between core evidence and extended reference; latest move each."""
+    rows = verdicts.list_verdicts(kind=verdicts.ROLES)
+    if not rows:
+        return
+    with st.expander(f"Moved between core evidence and extended reference ({len(rows)})"):
+        st.dataframe(pd.DataFrame([{
+            "Moved (UTC)": (r.get("decided_at") or "")[:16].replace("T", " "),
+            "Country": r.get("economy"), "Indicator": _num(r.get("indicator_id") or ""),
+            "Now in": "Core evidence" if r["verdict"] == "core" else "Extended reference",
+            "Law": r.get("law_name") or "", "Provision": r.get("provision_label") or "",
+            "Reviewer": r.get("reviewer_name") or r.get("reviewer_id") or "",
+        } for r in rows]), hide_index=True, width="stretch")
+
+
 def render(user=None) -> None:
     theme.inject_style(CSS)
     st.markdown('<div class="rd-lead">What researchers decided when they checked quotes '
@@ -133,6 +148,7 @@ def render(user=None) -> None:
     if not everything:
         st.info("No decisions yet. They appear here once a researcher accepts or rejects a "
                 "result with “Check the quote”.")
+        _moves()
         return
 
     names = reviewers(everything)
@@ -194,3 +210,4 @@ def render(user=None) -> None:
         "Quote check": r.get("match_status") or "",
     } for r in rows])
     st.dataframe(table, hide_index=True, width="stretch", height=360)
+    _moves()

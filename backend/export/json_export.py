@@ -44,7 +44,9 @@ def _summary(mappings: list[EvidenceMapping]) -> dict:
     by_status: dict[str, int] = {}
     for m in mappings:
         by_status[m.review_status.value] = by_status.get(m.review_status.value, 0) + 1
-    return {"total": len(mappings), "by_status": by_status}
+    roles = [m.evidence_role for m in mappings if m.evidence_role]
+    return {"total": len(mappings), "by_status": by_status,
+            **({"by_evidence_role": {r: roles.count(r) for r in sorted(set(roles))}} if roles else {})}
 
 
 def _mapping_payload(m: EvidenceMapping) -> dict:
@@ -53,6 +55,9 @@ def _mapping_payload(m: EvidenceMapping) -> dict:
         # "measure" | "absence" | "not_assessed" — written only when the run made absence
         # findings, so a run with them switched off keeps its old payload.
         **({"finding": m.finding} if m.finding else {}),
+        # "core" | "reference" and why; only on rows the evidence-role step or a reviewer marked
+        **({"evidence_role": m.evidence_role, "evidence_role_reason": m.evidence_role_reason}
+           if m.evidence_role else {}),
         "mapping_id": m.mapping_id,
         "economy": m.economy.value,
         "pillar": m.pillar,

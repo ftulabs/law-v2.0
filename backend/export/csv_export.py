@@ -11,7 +11,7 @@ from __future__ import annotations
 import csv
 from pathlib import Path
 
-from .. import run_reach
+from .. import evidence_role, run_reach
 from ..config import settings
 from ..rdtii import codes, instrument
 from ..schemas import (ECONOMY_UN_NAME, PLACEHOLDER_LAW_NAMES, SUBMISSION_COLUMNS,
@@ -92,6 +92,29 @@ def _with_translations(mappings: list[EvidenceMapping]) -> bool:
     return any(m.law_name_translated or m.snippet_translated for m in mappings)
 
 
+#: The extra column of the extended-reference file, last.
+REASON_COLUMN = "Why Extended Reference"
+
+
+def _write(rows: list[EvidenceMapping], reason: bool = False) -> str:
+    import io                                                          # noqa: PLC0415
+    buf = io.StringIO()
+    translated = _with_translations(rows)
+    cols = (SUBMISSION_COLUMNS + (TRANSLATION_COLUMNS if translated else [])
+            + ([REASON_COLUMN] if reason else []))
+    writer = csv.DictWriter(buf, fieldnames=cols, quoting=csv.QUOTE_ALL,
+                            lineterminator="\r\n")
+    writer.writeheader()
+    for m in rows:
+        row = _row(m)
+        if translated:
+            row.update(_translation_cells(m))
+        if reason:
+            row[REASON_COLUMN] = m.evidence_role_reason or ""
+        writer.writerow(row)
+    return buf.getvalue()
+
+
 def csv_text(mappings: list[EvidenceMapping], submission_only: bool = True,
              meta: RunMeta | None = None) -> str:
     """The submission CSV as a string, for a caller that has nowhere to put a file.
@@ -103,22 +126,23 @@ def csv_text(mappings: list[EvidenceMapping], submission_only: bool = True,
     `meta` is the run the rows come from: a run that did not read enough law states no absence
     here (`run_reach.withhold`), including one stored before the pipeline knew the difference.
     """
-    import io                                                          # noqa: PLC0415
+    core, _ = evidence_role.split(run_reach.withhold(mappings, run_reach.of(meta)))
+    return _write([m for m in core
+                   if not submission_only or m.review_status.value in SUBMITTABLE_STATUSES])
 
-    rows = [m for m in run_reach.withhold(mappings, run_reach.of(meta))
-            if (not submission_only or m.review_status.value in SUBMITTABLE_STATUSES)]
-    buf = io.StringIO()
-    translated = _with_translations(rows)
-    cols = SUBMISSION_COLUMNS + (TRANSLATION_COLUMNS if translated else [])
-    writer = csv.DictWriter(buf, fieldnames=cols, quoting=csv.QUOTE_ALL,
-                            lineterminator="\r\n")
-    writer.writeheader()
-    for m in rows:
-        row = _row(m)
-        if translated:
-            row.update(_translation_cells(m))
-        writer.writerow(row)
-    return buf.getvalue()
+
+def reference_csv_text(mappings: list[EvidenceMapping], submission_only: bool = True,
+                       meta: RunMeta | None = None) -> str:
+    """The rows the submission leaves out as extended reference, with the reason; "" when none."""
+    _, rows = evidence_role.split(run_reach.withhold(mappings, run_reach.of(meta)))
+    rows = [m for m in rows if not submission_only or m.review_status.value in SUBMITTABLE_STATUSES]
+    return _write(rows, reason=True) if rows else ""
+
+
+def reference_name(stem: str) -> str:
+    """"ExtendedReference_IN-P67-20261230-155027": no underscore after the prefix, because the
+    scoring tools take every `*_P67_*.csv` for a run."""
+    return "ExtendedReference_" + stem.replace("_", "-")
 
 
 def export_csv(mappings: list[EvidenceMapping], run_id: str, out_dir: Path | None = None,
@@ -128,6 +152,13 @@ def export_csv(mappings: list[EvidenceMapping], run_id: str, out_dir: Path | Non
     tag = run_reach.file_tag(run_reach.of(meta))
     path = Path(out_dir) / f"{out_stem or ('veritrade_' + run_id)}{tag}.csv"
     path.write_text(csv_text(mappings, submission_only, meta), encoding="utf-8-sig", newline="")
+    # Its companion, always in step with it: gone when no row is reference any more.
+    beside = path.with_name(reference_name(path.stem) + ".csv")
+    text = reference_csv_text(mappings, submission_only, meta)
+    if text:
+        beside.write_text(text, encoding="utf-8-sig", newline="")
+    else:
+        beside.unlink(missing_ok=True)
     return path
 
 
@@ -140,7 +171,7 @@ def export_master_csv(mappings: list[EvidenceMapping], out_dir: Path | None = No
                       out_stem: str = "VeriTrade_MASTER", submission_only: bool = True) -> Path:
     """Single consolidated sheet across all economies/pillars, sorted so related rows sit together."""
     out_dir = out_dir or settings.output_path
-    rows = [m for m in mappings if (not submission_only or m.review_status.value in SUBMITTABLE_STATUSES)]
+    rows = [m for m in evidence_role.split(mappings)[0] if (not submission_only or m.review_status.value in SUBMITTABLE_STATUSES)]
     rows.sort(key=lambda m: (m.economy.value, m.pillar, m.indicator_id, m.law_name or "~"))
     path = Path(out_dir) / f"{out_stem}.csv"
     with path.open("w", newline="", encoding="utf-8-sig") as f:

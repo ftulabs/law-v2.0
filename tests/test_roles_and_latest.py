@@ -138,7 +138,7 @@ def test_latest_result_picks_newest_completed_run_with_rows_for_the_pillar(store
 def test_researcher_surface_has_no_run_controls():
     from frontend import researcher
     s = researcher.surface("researcher")
-    assert s == {"tabs": ("Matrix", "Download"), "can_run": False}
+    assert s == {"tabs": ("Matrix", "Extended reference", "Download"), "can_run": False}
     assert researcher.surface("admin")["can_run"]
     assert "ask your administrator" in researcher.empty_state_html("MY", 6).lower()
 
@@ -281,11 +281,34 @@ def test_the_researcher_result_has_the_matrix_and_no_run_control(store, monkeypa
     at.session_state["economy"], at.session_state["pillar"] = "SG", 6
     at.run()
     assert not at.exception, at.exception
-    assert [t.label for t in at.tabs] == ["Matrix", "Download"]
+    assert [t.label for t in at.tabs] == ["Matrix", "Extended reference", "Download"]
     labels = [b.label for b in at.button]
     assert "Change country or topic" in labels
     assert not any("Run" in lab for lab in labels), labels
     assert calls == []
+
+
+def test_extended_reference_is_read_and_moved_in_its_own_tab(store, monkeypatch, _restore_main):
+    from backend.storage import db, verdicts
+    db.init_db()
+    rows = [_mapping("run-sg", n=n) for n in range(3)]
+    for m in rows[1:]:
+        m.evidence_role, m.evidence_role_reason = "reference", "It only mentions transfers."
+        m.verbatim_snippet += m.mapping_id
+    _run("run-sg", "SG", [6], "2026-12-10T10:00:00", "2026-12-10T10:30:00", rows)
+    at, _ = _app(monkeypatch, "researcher", "results")
+    at.session_state["economy"], at.session_state["pillar"] = "SG", 6
+    at.run()
+    assert not at.exception, at.exception
+    section = [e for e in at.expander if "extended reference (2)" in e.label]
+    assert section and not section[0].proto.expanded and "It only mentions transfers." in _text(at)
+    # the only core row of the indicator cannot be moved out
+    assert next(b for b in at.button if b.key == "to_ref_run-sg").disabled
+    next(b for b in at.button if b.label == "Move to core evidence").click().run()
+    assert not at.exception, at.exception
+    assert [e for e in at.expander if "extended reference (1)" in e.label]
+    assert not next(b for b in at.button if b.key == "to_ref_run-sg").disabled
+    assert [r["verdict"] for r in verdicts.role_moves().values()] == ["core"]
 
 
 def _cut_short(run_id, finished, state, reason, rows):
