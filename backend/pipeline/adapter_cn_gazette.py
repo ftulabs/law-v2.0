@@ -66,8 +66,9 @@ from typing import Callable
 from bs4 import BeautifulSoup
 
 from ..config import settings
+from ..rdtii import topic_split
 from ..schemas import DiscoveredDoc, Economy
-from . import portal
+from . import portal, run_requests
 
 Log = Callable[[str], None]
 
@@ -451,7 +452,7 @@ class _Pacer:
         self._done: float | None = None
 
     def get(self, client, url: str, log: Log, **kw):
-        if self._done is not None:
+        if self._done is not None and not run_requests.holds(client, url):
             wait = self.interval - (time.monotonic() - self._done)
             if wait > 0:
                 time.sleep(wait)
@@ -552,6 +553,8 @@ def search_cn_gazette(client, src: dict, query: str, economy: Economy, indicator
     # Step 4 — rank. Newest screened copy per name; a copy that screens 0 does not shadow an
     # older one that screens higher (an amendment page can print only the changed articles).
     pillars = _pillars(indicators)
+    if topic_split.part_of_pillar(indicators):
+        return _for_some(items, screened, indicators, economy, portal_name, log)
     best: dict[str, tuple[int, int, int, str]] = {}     # name -> (hits, local, year, url)
     for y, u, name in items:
         rec = screened.get(u)
@@ -571,6 +574,66 @@ def search_cn_gazette(client, src: dict, query: str, economy: Economy, indicator
     from . import per_indicator
     if per_indicator.enabled():
         _attribute(client, docs, screened, pillars, pacer, _out_of_time, log)
+    return docs
+
+
+def hits_for(rec: dict, ind_ids) -> dict[str, int] | None:
+    """Matching sentences of one screened text per indicator. None: the record is too old to say
+    for pillar 7. The three localisation indicators share one rule and cannot be told apart."""
+    out: dict[str, int] = {}
+    local = int(rec.get("p6_local", 0))
+    split = rec.get("p7_ind")
+    for i in ind_ids:
+        if i in _P6_LOCAL_INDS:
+            n = local
+        elif i in _P6_OUT_INDS:
+            n = int(rec.get("p6", 0)) - 2 * local
+        elif isinstance(split, dict):
+            n = int(split.get(i) or 0)
+        elif int(rec.get("p7", 0)) > 0:
+            return None
+        else:
+            n = 0
+        if n > 0:
+            out[i] = n
+    return out
+
+
+def _for_some(items, screened: dict, indicators, economy, portal_name: str,
+              log: Log) -> list[DiscoveredDoc]:
+    """Step 4 for a pass over some of a pillar's indicators: only their own rules admit and order
+    a text, so the places go to them. No request; a text screened before the counts were split is
+    split from the copy on this machine, or left out and reported."""
+    from . import per_indicator
+    ids = [i.indicator_id for i in indicators]
+    best: dict[str, tuple] = {}
+    unsplit = changed = 0
+    for y, u, name in items:
+        rec = screened.get(u)
+        if name in best or not rec or rec.get("v") != SCREEN_VERSION:
+            continue
+        got = hits_for(rec, ids)
+        if got is None:
+            text = _fetch_cache_text(u)
+            if text is None:
+                unsplit += 1
+                continue
+            rec["p7_ind"] = screen_p7_indicators(text)
+            changed += 1
+            got = hits_for(rec, ids)
+        if got:
+            best[name] = (sum(got.values()), y, u, tuple(got))
+    if changed:
+        _save("screen.json", screened)
+    ranked = sorted(best.items(), key=lambda kv: kv[1][:2], reverse=True)[:_MAX_RETURN]
+    docs = []
+    for name, (hits, _y, u, inds) in ranked:
+        d = portal.make_doc(economy, u, name, portal_name, law_name=name, score=score(hits))
+        per_indicator.attribute(d, per_indicator.Term("cn_gazette full-text screen", inds))
+        docs.append(d)
+    log(f"[cn_gazette] {len(best)} instrument(s) screen positive for {', '.join(ids)}; "
+        f"returning {len(docs)}"
+        + (f"; {unsplit} text(s) not yet split by indicator were left out" if unsplit else ""))
     return docs
 
 
@@ -670,13 +733,18 @@ def search_cn_gazette_subject(client, src: dict, query: str, economy: Economy, i
         _save(_WIDE_CACHE, wide)
 
     pillars = _pillars(indicators)
+    run_ids, some = [i.indicator_id for i in indicators], topic_split.part_of_pillar(indicators)
     best: dict[str, tuple] = {}
     for u, law in items:
         rec = wide.get(u) or counts.get(u) or {}
         inds = screened_indicators({**rec, "p7": sum((rec.get("p7_ind") or {}).values())},
                                    pillars) or []
+        if some:                               # one indicator: only its own rule admits
+            mine = hits_for({**rec, "p7": 0}, run_ids) or {}
+            inds = list(mine)
         if inds and law not in best:                                         # newest print
-            hits = (int(rec.get("p6", 0)) if 6 in pillars else 0) + (
+            hits = sum(mine.values()) if some else (
+                int(rec.get("p6", 0)) if 6 in pillars else 0) + (
                 sum((rec.get("p7_ind") or {}).values()) if 7 in pillars else 0)
             best[law] = (len(inds), title_rank(law), hits, u, inds)
     ranked = sorted(best.items(), key=lambda kv: kv[1][:3], reverse=True)

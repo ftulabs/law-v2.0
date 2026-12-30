@@ -199,4 +199,5 @@ def native_fragments(economy: str | None, indicators=None) -> list[str]:
     from .query_terms_i18n import is_wide, topic_terms
     if is_wide(indicators):
         return topic_terms(indicators, lang)
-    return NATIVE_NAME_FRAGMENTS.get(lang or "", [])
+    from .topic_split import own
+    return own(NATIVE_NAME_FRAGMENTS.get(lang or "", []), indicators)

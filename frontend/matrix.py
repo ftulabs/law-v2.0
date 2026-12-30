@@ -168,11 +168,13 @@ def build_rows(mappings, is_no_evidence, host, checked=frozenset()) -> list[dict
     return ordered
 
 
-def indicator_columns(pillars) -> list[dict]:
+def indicator_columns(pillars, only=None) -> list[dict]:
+    """One column per indicator; `only` keeps those a run limited to single indicators assessed.
+    Outside pillars 6 and 7 the header is the number, and the title is in the tooltip."""
     return [
         {"id": i.indicator_id, "num": num(i.indicator_id),
-         "title": i.title, "short": SHORT.get(i.indicator_id, i.title)}
-        for i in get_indicators() if i.pillar in pillars
+         "title": i.title, "short": SHORT.get(i.indicator_id, "")}
+        for p in pillars for i in get_indicators(p) if only is None or i.indicator_id in only
     ]
 
 

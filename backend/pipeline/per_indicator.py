@@ -78,6 +78,18 @@ def with_native_terms(src: dict, economy: str, indicators: Sequence) -> dict:
     return {**src, "queries_by_indicator": {**own, **add}} if add else src
 
 
+#: An indicator's share of what a whole pillar may read or bring: 6 and 7 hold four and five.
+PILLAR_SHARE = 4
+
+
+def share(n: int, src: dict, least: int = 1) -> int:
+    """`n`, a limit set for a whole pillar, for this pass. A quarter of it (at least `least`) in
+    a pass over one indicator, so nine such passes read about what two pillar passes read."""
+    if not (src or {}).get("one_indicator"):
+        return n
+    return min(n, max(least, -(-n // PILLAR_SHARE)))
+
+
 def _ind_id(ind) -> str:
     return ind if isinstance(ind, str) else getattr(ind, "indicator_id", "")
 

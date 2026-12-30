@@ -59,7 +59,7 @@ from typing import Callable, Iterable, Sequence
 
 from ..config import settings
 from ..schemas import DiscoveredDoc, DocFormat, Economy
-from . import portal
+from . import portal, run_requests
 
 Log = Callable[[str], None]
 TAG = "[discovery] regulator_listing"
@@ -822,7 +822,8 @@ class _Pacer:
             sep = "&" if urllib.parse.urlsplit(url).query else "?"
             url = url + sep + urllib.parse.urlencode(params)
             kw.setdefault("memo", True)
-        if self._done is not None and not (portal.memoized(url) and kw.get("memo")):
+        if self._done is not None and not (portal.memoized(url) and kw.get("memo")) \
+                and not run_requests.holds(client, url):
             wait = self.interval - (time.monotonic() - self._done)
             if wait > 0:
                 time.sleep(wait)
@@ -1345,7 +1346,7 @@ def search_regulator_listing(client, src: dict, query: str, economy: Economy, in
     # 480 s, and the lane returned nothing although every text it needed was already stored.
     stop_at = max(started + budget, time.monotonic() + budget / 2)
     cache = _load()
-    max_screen = int(src.get("max_screen") or _DEFAULT_MAX_SCREEN)
+    max_screen = PI.share(int(src.get("max_screen") or _DEFAULT_MAX_SCREEN), src, 10)
     title_only = (src.get("screen") or "text") == "title"
     screened_now = cached_hits = unreadable = failed = 0
     unscreened = 0
@@ -1495,7 +1496,7 @@ def search_regulator_listing(client, src: dict, query: str, economy: Economy, in
     # 5. texts no longer in force, in places of their own ON TOP of `max_docs`
     past: list[DiscoveredDoc] = []
     if src.get("past_docs"):
-        slots = int(src["past_docs"])
+        slots = PI.share(int(src["past_docs"]), src)
         have = {d.source_url for d in docs}
         # By their titles, over the whole listing: a copy of a newer text stands behind every
         # distinct instrument, so most of them were never among the rows read above.
@@ -1509,7 +1510,7 @@ def search_regulator_listing(client, src: dict, query: str, economy: Economy, in
                and (not src.get("title_topics") or topic_count(r.title, src["title_topics"]))
                and _robots_ok(r.url)]
         stop_at = max(stop_at, time.monotonic() + budget / 4)
-        read = screen(in_order(old)[: int(src.get("past_screen") or _DEFAULT_MAX_SCREEN)])
+        read = screen(in_order(old)[: PI.share(int(src.get("past_screen") or _DEFAULT_MAX_SCREEN), src, 6)])
         past += PI.cap_with_floor(as_docs(one_print_each(rank_screened(read, run_inds)), PAST),
                                   slots - len(past), run_inds) if slots > len(past) else []
         docs += past
@@ -1753,11 +1754,11 @@ def search_in_subordinate(client, src: dict, query: str, economy: Economy, indic
                     PI.attribute(d, PI.Term(term, (ind,)))
             docs.append(d)
 
-    fill(keep, int(src.get("max_docs") or 8))
+    fill(keep, PI.share(int(src.get("max_docs") or 8), src, 4))
     # India Code never works an amendment into the Rule it changes, so the Rule alone is the text
     # as first made. Its amendments are asked for by its name, one request a Rule, and returned in
     # places of their own ON TOP of `max_docs`, one Rule after another (2026-12-27).
-    extra = int(src.get("amendment_docs") or 0)
+    extra = PI.share(int(src.get("amendment_docs") or 0), src)
     per_rule: list[list[dict]] = []
     for d in list(docs) if extra else ():
         title = d.law_name or d.title

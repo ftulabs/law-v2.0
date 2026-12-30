@@ -139,7 +139,7 @@ from typing import Callable
 
 from ..config import settings
 from ..schemas import DiscoveredDoc, DocFormat, Economy
-from . import portal, robots
+from . import portal, robots, run_requests
 
 Log = Callable[[str], None]
 
@@ -571,8 +571,10 @@ def _vocabulary(indicators) -> tuple[list[str], list[str]]:
                 for t in native_terms(i.indicator_id, "TH")[TOPIC_TERMS:WIDE_SEARCH_TERMS]]
         return titles, [t for t in dict.fromkeys(body) if t not in titles]
     pillars = _pillars(indicators)
-    return (list(dict.fromkeys(t for p in pillars for t in _TITLE_TERMS[p])),
-            list(dict.fromkeys(t for p in pillars for t in _BODY_TERMS.get(p, ()))))
+    from ..rdtii.topic_split import own
+    titles = own(list(dict.fromkeys(t for p in pillars for t in _TITLE_TERMS[p])), indicators)
+    body = list(dict.fromkeys(t for p in pillars for t in _BODY_TERMS.get(p, ())))
+    return titles, own(body, indicators, or_all=False)
 
 
 def rank_families(rows: list[dict], title_terms, body_hits: dict | None = None
@@ -663,7 +665,7 @@ def search_th_law(client, src: dict, query: str, economy: Economy, indicators: l
     title_terms, body_terms = _vocabulary(indicators)
 
     def pause():
-        if client is not None:
+        if client is not None and not run_requests.replayed():
             time.sleep(settings.crawl_delay_seconds)
 
     rows: list[dict] = []
@@ -697,7 +699,8 @@ def search_th_law(client, src: dict, query: str, economy: Economy, indicators: l
     for score, fam in rank_families(rows, title_terms, body_hits):
         laws.setdefault(_same_law_key(_title(_principal(fam))), []).append((score, fam))
 
-    budget = int(src.get("max_docs") or settings.discovery_max_docs)
+    from .per_indicator import share
+    budget = share(int(src.get("max_docs") or settings.discovery_max_docs), src, 6)
     out: list[DiscoveredDoc] = []
     for key in with_term_floor([(k, _title(_principal(g[0][1]))) for k, g in laws.items()],
                                title_terms, budget):

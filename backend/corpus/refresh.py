@@ -232,7 +232,8 @@ def _known(economy: str) -> tuple[dict[str, dict], list[DiscoveredDoc]]:
             docs.append(DiscoveredDoc.model_validate_json(law["catalogue_json"] or ""))
         except ValueError:                          # a row of the catalogue sweep
             docs.append(_doc_for(law, law.get("body_url") or "", DocFormat.HTML))
-    runs = {r["run_id"] for r in (db.latest_run_for(economy, p) for p in (6, 7)) if r}
+    runs = {r["run_id"] for p in (6, 7)
+            for r in (db.latest_run_for(economy, p), *db.runs_behind(economy, p).values()) if r}
     with get_engine().connect() as c:
         for (blob,) in c.execute(select(documents.c.doc_json).where(documents.c.run_id.in_(runs))):
             docs.append(DiscoveredDoc.model_validate_json(blob))

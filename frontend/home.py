@@ -10,7 +10,8 @@ import streamlit as st
 
 from backend import auth
 from backend.config import settings
-from backend.rdtii.indicators import get_indicators
+from backend.rdtii.codes import to_rdtii_code
+from backend.rdtii.indicators import get_indicator, get_indicators
 from backend.rdtii.indicators_wide import PILLAR_NAMES
 from backend.schemas import ECONOMY_UN_NAME
 
@@ -66,10 +67,20 @@ def topic_picker(current: int) -> int:
                         format_func=lambda p: f"{p}. {PILLAR_NAMES[p]}")
 
 
-def _options(economy: str) -> dict:
-    """The four switches. Kept in plain session keys, so they survive leaving the screen."""
+def _options(economy: str, pillar: int) -> dict:
+    """The switches, and which indicators. Kept in plain session keys, so they survive leaving
+    the screen."""
     ss = st.session_state
     with st.expander("Options"):
+        own = [i.indicator_id for i in get_indicators(pillar)]
+        kept = ss.setdefault("only_indicators", {})
+        chosen = st.multiselect(
+            "Only these indicators", own, default=kept.get(pillar, []), key=f"opt_ind_{pillar}",
+            format_func=lambda i: f"{to_rdtii_code(i)} {get_indicator(i).title}",
+            placeholder=f"All {len(own)} indicators of this topic",
+            help="Leave empty to run the whole topic. The stored results of the other indicators "
+                 "are kept.")
+        kept[pillar] = chosen
         ss["fresh_run"] = st.checkbox(
             "Search the portals again", value=ss.get("fresh_run", True), key="opt_fresh",
             help="Off: if the same analysis ran in the last 30 days on this version, its stored "
@@ -91,7 +102,8 @@ def _options(economy: str) -> dict:
             "Use the offline sample documents", value=ss.get("use_samples", False),
             key="opt_samples", help="For practice, or when a portal is down. Nothing is searched.")
     return {"use_samples": ss["use_samples"], "use_result_cache": not ss["fresh_run"],
-            "scoring_enabled": ss["scoring_on"], "translation_enabled": bool(on)}
+            "scoring_enabled": ss["scoring_on"], "translation_enabled": bool(on),
+            "indicators": chosen if 0 < len(chosen) < len(own) else None}
 
 
 def _setup(user) -> None:
@@ -119,7 +131,7 @@ def _setup(user) -> None:
                     f'</p>', unsafe_allow_html=True)
         if c2.button("Change", key="run_change_engine", width="stretch"):
             nav.go("engines")
-        opts = _options(economy or "")
+        opts = _options(economy or "", ss["pillar"])
         issue = enginebench.problem(provider)
         if issue:
             st.warning(f"{issue} Press Change to add it or to pick another model.")

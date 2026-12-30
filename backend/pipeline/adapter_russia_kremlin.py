@@ -215,7 +215,7 @@ def search_ru_kremlin(client, src: dict, query: str, economy: Economy, indicator
     ranked = sorted(((_score(r, indicators), r) for r in rows.values()
                      if instrument.classify(r["subject"] or r["designation"]) not in no_measure),
                     key=lambda x: (-x[0], int(x[1]["nd"])))
-    budget = ips._budget()
+    budget = ips._budget(src)
     if per_indicator.active_for(vocabulary):
         first = per_indicator.cap_with_floor(ranked, budget, [i.indicator_id for i in indicators],
                                              indicators_of=lambda x: x[1]["indicators"])

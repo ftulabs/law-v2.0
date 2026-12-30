@@ -34,6 +34,7 @@ for _s in (sys.stdout, sys.stderr):
     if hasattr(_s, "reconfigure"):
         _s.reconfigure(encoding="utf-8", errors="replace")
 
+from backend.rdtii.selection import choose  # noqa: E402
 from backend.schemas import DiscoveredDoc, Economy  # noqa: E402
 
 LAW_COLUMNS = ["doc_id", "title", "law_number", "document_family", "source_url", "portal",
@@ -41,21 +42,25 @@ LAW_COLUMNS = ["doc_id", "title", "law_number", "document_family", "source_url",
                "characters", "scanned", "local_file", "validity_note"]
 
 
-def discover(economy: Economy, pillars: list[int], log) -> tuple[list[DiscoveredDoc], dict]:
-    """(laws over all pillars, {doc_id: pillars that found it})."""
-    from backend.pipeline import discovery, portal
-    docs: dict[str, DiscoveredDoc] = {}
+def discover(economy: Economy, pillars: list[int], log,
+             only: list[str] | None = None) -> tuple[list[DiscoveredDoc], dict]:
+    """(laws over the whole selection, {doc_id: pillars that found it})."""
+    from backend.pipeline import discovery_unit, portal
+    from backend.rdtii.selection import label
     found: dict[str, list[int]] = {}
-    for pillar in pillars:
-        portal.open_ledger()
-        for d in discovery.discover_live(economy, pillar, log=log):
-            docs.setdefault(d.doc_id, d)
-            found.setdefault(d.doc_id, []).append(pillar)
+
+    def each(pillar, inds, docs) -> None:
+        for d in docs:
+            if pillar not in found.setdefault(d.doc_id, []):
+                found[d.doc_id].append(pillar)
         asked = portal.ledger().pages
         lost = {h: f"{m} of {a}" for h, (a, m) in asked.items() if m}
-        print(f"pillar {pillar}: {sum(pillar in p for p in found.values())} laws"
+        what = label([pillar], [i.indicator_id for i in inds]) if inds else f"pillar {pillar}"
+        print(f"{what}: {len({d.doc_id for d in docs})} laws"
               + (f"; searches not answered: {lost}" if lost else ""), flush=True)
-    return list(docs.values()), found
+        portal.open_ledger()
+    portal.open_ledger()
+    return discovery_unit.discover(economy, pillars, only, log=log, each=each), found
 
 
 def own_files(economy: Economy, paths: list[str]) -> list[DiscoveredDoc]:
@@ -80,7 +85,9 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--economy", required=True, choices=[e.value for e in Economy])
-    ap.add_argument("--pillar", type=int, nargs="+", default=[6, 7])
+    ap.add_argument("--pillar", type=int, nargs="+", default=None, help="default: 6 7")
+    ap.add_argument("--indicator", nargs="+", default=None, metavar="ID",
+                    help="single indicators, as 4.3 or P4-I3; beside --pillar they are added to it")
     ap.add_argument("--out", required=True)
     ap.add_argument("--discover-only", action="store_true", help="list the laws, download nothing")
     ap.add_argument("--files", nargs="+", help="split these files instead of searching")
@@ -92,8 +99,9 @@ def main(argv: list[str] | None = None) -> int:
         if a.files:
             docs, found = own_files(economy, a.files), {}
         else:
-            docs, found = discover(economy, a.pillar,
-                                   lambda m: (log.write(str(m) + "\n"), log.flush()))
+            pillars, only = choose(a.pillar or ([] if a.indicator else [6, 7]), a.indicator)
+            docs, found = discover(economy, pillars,
+                                   lambda m: (log.write(str(m) + "\n"), log.flush()), only)
     from backend.providers import get_ocr_provider
     ocr = None if a.discover_only else get_ocr_provider(economy=economy.value)
     states: dict[str, int] = {}

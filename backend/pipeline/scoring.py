@@ -21,7 +21,7 @@ from collections import defaultdict
 from ..config import settings
 from ..providers import get_llm_provider
 from ..providers.llm_base import LLMProvider
-from ..rdtii import coerce_score, get_rubric
+from ..rdtii import coerce_score, get_rubric, is_inverted
 from ..schemas import FINDING_ABSENCE, EvidenceMapping
 
 SCORE_SYSTEM = (
@@ -50,6 +50,9 @@ SCORE_SYSTEM = (
 def _score_prompt(m: EvidenceMapping) -> str:
     rb = get_rubric(m.indicator_id)
     rubric_txt = rb.prompt_block() if rb else f"{m.indicator_id}: score 1/0.5/0 by restrictiveness."
+    if not rb and is_inverted(m.indicator_id):
+        rubric_txt += (" POLARITY: INVERTED — a full framework scores 0, one for some sectors "
+                       "only 0.5, none at all 1.")
     allowed = "1 or 0" if (rb and rb.binary) else "1, 0.5 or 0"
     cov_hint = m.coverage or ("Sectoral" if m.scope_flag else "Horizontal")
     return (
@@ -96,7 +99,7 @@ def score_mappings(
         if score is None:
             # conservative fallback: a measure we matched is restrictive unless it's an
             # inverted indicator (where a found horizontal framework is the LOW-cost case).
-            score = 0.0 if (rb and rb.inverted) else (1.0 if (m.coverage or "Horizontal") == "Horizontal" else 0.5)
+            score = 0.0 if is_inverted(m.indicator_id) else (1.0 if (m.coverage or "Horizontal") == "Horizontal" else 0.5)
         m.raw_score = score
         if cov:
             m.coverage = cov
@@ -133,7 +136,6 @@ def aggregate_indicator_scores(mappings: list[EvidenceMapping]) -> dict[str, dic
     takes the absence score (0; 1 when inverted); beside a measure they never count. Indicators
     with no scored row are absent.
     Returns {indicator_id: {score, n_measures, n_half, basis}}."""
-    from ..rdtii import get_rubric
     by_ind: dict[str, list[EvidenceMapping]] = defaultdict(list)
     for m in mappings:
         if m.raw_score is not None:
@@ -149,8 +151,7 @@ def aggregate_indicator_scores(mappings: list[EvidenceMapping]) -> dict[str, dic
         ms = measures
         scores = [m.raw_score for m in ms]
         n_half = sum(1 for s in scores if s == 0.5)
-        rb = get_rubric(ind)
-        if rb and rb.inverted:
+        if is_inverted(ind):
             top = min(scores)
             basis = "best (most comprehensive) framework found — inverted indicator"
         else:

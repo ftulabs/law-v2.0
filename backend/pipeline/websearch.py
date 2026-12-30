@@ -17,6 +17,7 @@ from urllib.parse import parse_qs, urlparse
 
 from ..config import settings
 from ..schemas import Economy
+from . import run_requests
 
 
 class EngineUnavailable(Exception):
@@ -220,6 +221,10 @@ def reset_circuit() -> None:
     _circuit["empties"] = 0
 
 
+def circuit_open() -> bool:
+    return _circuit["empties"] >= _HARD
+
+
 #: engine name -> consecutive failures THIS RUN. Cleared by `reset_diagnostics`, which runs once
 #: per run — NOT by `reset_circuit`, which runs once per lane.
 _engine_strikes: dict[str, int] = {}
@@ -370,7 +375,7 @@ def search(query: str, site: str | None = None, max_results: int = 10, log=print
             "network searches will be attempted")
     # No client at all when there is no engine to ask: building one loads a TLS context
     # (~0.3-1 s on Windows), paid per query per lane once every engine is retired.
-    with (httpx.Client(timeout=timeout, headers=headers, follow_redirects=True)
+    with (run_requests.client(timeout=timeout, headers=headers, follow_redirects=True)
           if engines else contextlib.nullcontext()) as client:
         for engine in engines:
             name = getattr(engine, "__name__", "?")

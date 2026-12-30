@@ -211,6 +211,21 @@ Priority order. `[ ]` not started · `[~]` in progress · `[x]` done (move to §
     RUN THESE PILLARS ON THEIR OWN: a run that also holds 6 or 7 searches the portals as before
     (`query_terms_i18n.is_wide`), so the other pillar's native terms reach only retrieval.
   - Still missing there: any graded run, any figure.
+- **THE UNIT OF A RUN IS THE INDICATOR (2026-12-31; BUILT AND UNIT-TESTED, NOT MEASURED).**
+  - `--indicator 4.3 P10-I1` on `main.py`, `batch_run.py`, `tools/collect_laws.py`, `tools/measured_run.py`;
+    "Only these indicators" under Options. Files are named `SG_I4-3+10-1_...`; whole pillars keep `SG_P67_...`.
+  - `DISCOVERY_UNIT=indicator` gives each indicator its own pass, words and document places
+    (`discovery_unit.py`, a quarter of a pillar's places, at least 12). It also lifts the "on their own"
+    rule above. The default stays `pillar` until measured. Which 6-7 phrase belongs to which indicator
+    (`rdtii/topic_split.py`) was assigned by a model and is not measured.
+  - Pages are shared by the passes of a run (`run_requests.py`): with stand-in portals, nine passes
+    sent each portal no more requests than two pillar passes (`tests/test_indicator_runs.py`).
+  - A re-run of one indicator replaces that indicator's result only (`db.runs_behind`). Researchers see
+    the merged result; the administrator's screen shows one run and names what was run again since.
+  - Was broken outside 6-7: every result crashed the row order on the screen and had no matrix columns;
+    the eleven inverted indicators were scored the wrong way round.
+  - Gaps: outside 6-7, AU and MY title words exist per pillar only; sites reached by web search whose
+    list is per pillar keep it.
 - **RUNAWAY ANSWERS AND LOST FLAGS (2026-12-29).** Qwen at times writes on for ever, which looked like a lost
   connection; answers are now capped and what was said is kept, and a request is sent up to four
   times. Screening answers keyed by article number were ignored: 1,190 flags (about 6%) in five

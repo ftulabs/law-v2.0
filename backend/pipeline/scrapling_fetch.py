@@ -23,6 +23,7 @@ import urllib.parse
 from dataclasses import dataclass
 
 from ..config import settings
+from . import run_requests
 
 
 @dataclass
@@ -63,6 +64,7 @@ def _to_result(r, engine: str) -> ScrapeResult | None:
     return None
 
 
+@run_requests.reused
 def fetch(url: str, timeout: float | None = None, browser: bool = False,
           log=print, attempts: int | None = None,
           retries: int | None = None, headers: dict | None = None) -> ScrapeResult | None:

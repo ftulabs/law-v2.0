@@ -557,6 +557,7 @@ Use this as if you're a judge reviewing VeriTrade for the RDTII hackathon:
 | Storage engine / schema | `backend/storage/engine.py` (SQLAlchemy; `DATABASE_URL` → Postgres) |
 | Bypass login for a demo | `AUTH_ENABLED=false` in `.env` |
 | Run sample (offline) | `python main.py --economy Singapore --pillar 6` |
+| Run single indicators | `python main.py --economy SG --indicator 6.4 P4-I3 --live --llm openrouter` |
 | Run live | `python main.py --economy Singapore --pillar 6 --live --llm openrouter` |
 | Dashboard | `streamlit run frontend/app.py` |
 | Change LLM | Edit `.env`: `LLM_PROVIDER=openrouter`, `OPENROUTER_API_KEY=...` |

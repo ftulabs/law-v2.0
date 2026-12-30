@@ -22,7 +22,7 @@ from urllib.parse import urlsplit
 
 from ..config import settings
 from ..schemas import DiscoveredDoc, DiscoveryTag, DocFormat, Economy
-from . import clearance, robots
+from . import clearance, robots, run_requests
 
 Log = Callable[[str], None]
 
@@ -122,7 +122,9 @@ def memoized(url: str) -> bool:
     """True when `portal_get(..., memo=True)` would answer `url` without the network -- so an
     adapter can skip the politeness pause it only owes the portal before a REAL request."""
     ttl = settings.discovery_page_memo_seconds
-    hit = _MEMO.get(url)
+    hit, run = _MEMO.get(url), run_requests.active()
+    if hit is not None and run and hit[0] >= run.began:
+        return True                            # read by this run, however long ago
     return bool(ttl > 0 and hit is not None and time.monotonic() - hit[0] <= ttl)
 
 
@@ -134,6 +136,8 @@ def forget(url: str) -> None:
     """Drop one memoised page -- for a 200 the caller has judged to be a refusal (SSO's empty
     browse window), which must be asked again rather than replayed."""
     _MEMO.pop(url, None)
+    if run_requests.active():
+        run_requests.active().drop(url)
 
 
 # A JS interstitial served INSTEAD of the page — the body is present and well-formed, so
@@ -244,6 +248,8 @@ def count(url: str, missed: bool) -> None:
     the answer never came. Every adapter's requests come through here, by `portal_get`, by
     `counted`, or directly."""
     led = ledger()
+    if run_requests.replayed():                # asked, and counted, by an earlier pass
+        return
     n = led.pages.setdefault(_host(url), [0, 0])
     n[0] += 1
     n[1] += bool(missed)
@@ -355,6 +361,8 @@ def portal_get(client, url: str, log: Log, tries: int = 4, memo: bool = False, *
         return None
     delay = settings.crawl_delay_seconds
     status = 0
+    if run_requests.holds(client, url):
+        tries = 1                              # kept from an earlier pass: asking again is no use
     for attempt in range(tries):
         try:
             cleared = clearance.headers_for(url, log)

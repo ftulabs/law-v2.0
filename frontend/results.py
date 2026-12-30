@@ -69,8 +69,8 @@ def _admin_run() -> dict | None:
     c = st.columns([1.6, 1])
     rid = c[0].selectbox(
         "Analysis", ids, index=ids.index(wanted) if wanted in by_id else 0, key="res_run",
-        format_func=lambda i: (f"{econ_label(by_id[i]['economy'])}, topics "
-                               f"{', '.join(map(str, stored.pillars_of(by_id[i])))}, "
+        format_func=lambda i: (f"{econ_label(by_id[i]['economy'])}, "
+                               f"{stored.scope_label(by_id[i])}, "
                                f"{when_text(by_id[i]['finished_at'])}"))
     st.session_state["run_id"] = rid
     st.query_params["analysis"] = rid
@@ -109,6 +109,12 @@ def render(user) -> None:
     if not mappings:
         st.warning("This analysis recorded no rows. Run it again to get a result.")
         return
+    if admin:
+        newer = stored.run_again_since(run)
+        if newer:
+            st.caption(newer)
+    else:
+        meta = stored.meta_with_all_sources(meta, mappings)
 
     reach = db.reach_of(run)
     mappings = run_reach.withhold(mappings, reach)
@@ -238,7 +244,8 @@ def _matrix(mappings, meta, done, run_id: str, admin: bool) -> None:
                                 help="Rows whose law applies to a single sector, not in general.")
     view = [m for m in mappings if m.pillar in topic_f and m.review_status.value in kind_f
             and (not only_flag or m.scope_flag)]
-    inds = matrix.indicator_columns(sorted({m.pillar for m in mappings}))
+    inds = matrix.indicator_columns(sorted({m.pillar for m in mappings}),
+                                    {m.indicator_id for m in mappings} if meta.indicators else None)
     with area:
         _matrix_and_panel(view, inds, done, run_id)
     _about(mappings, meta, inds, admin)
@@ -500,6 +507,8 @@ def _meter_table(cost: dict) -> str:
 
 def _download(mappings, meta, run_id: str, admin: bool) -> None:
     result = RunResult(meta=meta, mappings=mappings)
+    # Rows of several runs get a file of their own, so the first run's file keeps its content.
+    name = {"out_stem": f"{run_id}_latest"} if {m.run_id for m in mappings} - {run_id} else {}
     # What the run cost, counted by backend/metering.py as it was spent. Shown here rather
     # than buried in the JSON because the template requires it per run and per engine, and a
     # figure nobody sees is a figure nobody checks.
@@ -522,11 +531,11 @@ def _download(mappings, meta, run_id: str, admin: bool) -> None:
                 unsafe_allow_html=True)
     sub_only = st.toggle("Submission set only — leave out rejected & set-aside rows", value=True,
                          help="Keeps sector-flagged and low-confidence rows out of the official submission.")
-    csv_path = export_csv(mappings, run_id, submission_only=sub_only, meta=meta)
-    law_path = export_by_law_csv(mappings, run_id, submission_only=sub_only, meta=meta)
-    json_path = export_json(result)
+    csv_path = export_csv(mappings, run_id, submission_only=sub_only, meta=meta, **name)
+    law_path = export_by_law_csv(mappings, run_id, submission_only=sub_only, meta=meta, **name)
+    json_path = export_json(result, **name)
     has_scores = any(m.raw_score is not None for m in mappings)
-    scored_path = export_scored_csv(mappings, run_id, submission_only=sub_only, meta=meta) if has_scores else None
+    scored_path = export_scored_csv(mappings, run_id, submission_only=sub_only, meta=meta, **name) if has_scores else None
     n_rows = len(pd.read_csv(csv_path, dtype=str))   # records, not lines: quotes span lines
     _exported = split_findings(
         [m for m in mappings if not sub_only or m.review_status.value in SUBMITTABLE_STATUSES],

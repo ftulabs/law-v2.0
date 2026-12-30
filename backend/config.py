@@ -410,6 +410,18 @@ class Settings(BaseSettings):
     # Per process, never on disk: a run in the same server process within this window reuses
     # them too, so it is kept short -- a statute index does not change in fifteen minutes.
     discovery_page_memo_seconds: float = 900.0
+    # ── the unit of one discovery pass (backend/pipeline/discovery_unit.py) ──
+    # "pillar": one pass per pillar, its indicators sharing the words and the document places.
+    # "indicator": one pass per indicator, with its own words and its own places, so none takes
+    # another's; a page is asked for once per run and reused. NOT MEASURED: the default stays
+    # "pillar" until it has been.
+    discovery_unit: str = "pillar"
+    # Documents one indicator may bring in "indicator" mode. 0 = a quarter of what a whole pillar
+    # gets in that economy (its base places plus every lane's `adds_docs`), at least 12. A
+    # quarter, because pillars 6 and 7 hold four and five indicators: nine passes then bring
+    # about as many documents as the two pillar passes. A fixed figure cannot do that, because
+    # a pillar gets 22 places in Mongolia and 224 in China.
+    discovery_indicator_docs: int = 0
     # ── per-indicator discovery (backend/pipeline/per_indicator.py) ──
     # The search unit is the INDICATOR, not the pillar: a source with `queries_by_indicator:`
     # in data/sources.yaml has its terms interleaved round-robin across the run's indicators

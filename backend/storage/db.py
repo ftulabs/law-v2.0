@@ -19,6 +19,8 @@ from sqlalchemy import delete, insert, select, update
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
 from .. import run_reach
+from ..rdtii.indicators import get_indicators
+from ..rdtii.selection import covers
 from ..schemas import DiscoveredDoc, EvidenceMapping, Provision, RunMeta, RunReach
 from .engine import (
     documents, get_engine, init_schema, mappings, provisions, review_log, runs,
@@ -150,7 +152,14 @@ def reach_of(run: dict) -> RunReach:
 
 
 def latest_run_for(economy: str, pillar: int) -> dict | None:
-    """The most recent COMPLETED run that produced rows for (economy, pillar), or None.
+    """The newest run over the whole pillar, by the rule of `_runs_with_rows`; one limited to
+    single indicators only when there is no other."""
+    found = _runs_with_rows(economy, pillar)
+    return _newest([r for r in found if not indicators_of(r)]) or _newest(found)
+
+
+def _runs_with_rows(economy: str, pillar: int) -> list[dict]:
+    """The COMPLETED runs that produced rows for (economy, pillar), newest first.
 
     This is what a researcher sees — no publish step: whatever an admin ran last is the
     answer. "Completed" means the run recorded `finished_at` (a run that crashed half-way
@@ -172,7 +181,22 @@ def latest_run_for(economy: str, pillar: int) -> dict | None:
                 runs.c.run_id.in_(has_rows))
          .order_by(runs.c.finished_at.desc(), runs.c.run_id.desc()))
     with get_engine().connect() as c:
-        found = [dict(r._mapping) for r in c.execute(q).fetchall()]
+        return [dict(r._mapping) for r in c.execute(q).fetchall()]
+
+
+def indicators_of(run: dict) -> list[str]:
+    """The indicators a run was limited to; empty when it covered its pillars whole."""
+    key = (str(get_engine().url), run["run_id"], run["finished_at"])
+    if key not in _LIMITED:
+        meta = get_run(run["run_id"])
+        _LIMITED[key] = list(meta.indicators) if meta else []
+    return _LIMITED[key]
+
+
+_LIMITED: dict[tuple, list[str]] = {}
+
+
+def _newest(found: list[dict]) -> dict | None:
     cut_short = None
     for run in found:
         state = reach_of(run).state
@@ -183,15 +207,29 @@ def latest_run_for(economy: str, pillar: int) -> dict | None:
     return cut_short
 
 
+def runs_behind(economy: str, pillar: int) -> dict[str, dict]:
+    """indicator id -> the run whose rows are its latest result. A run limited to some indicators
+    is the newest word on those and says nothing about the others, which keep theirs."""
+    found = _runs_with_rows(economy, pillar)
+    out = {}
+    for ind in get_indicators(int(pillar)):
+        run = _newest([r for r in found if covers(indicators_of(r), ind.indicator_id)])
+        if run:
+            out[ind.indicator_id] = run
+    return out
+
+
 def latest_result(economy: str, pillar: int) -> tuple[dict | None, list[EvidenceMapping]]:
-    """(run index row, that run's rows for this pillar) — `(None, [])` when nothing has been
-    run for the pair. The rows are `list_mappings` filtered to the pillar, so the Results
-    surface reads exactly what it reads for any other run."""
+    """(run index row, the latest rows of every indicator of the pillar) — `(None, [])` when
+    nothing has been run for the pair. The run is the newest over the whole pillar; where single
+    indicators were run again since, their rows come from those runs (`m.run_id` says which)."""
     run = latest_run_for(economy, pillar)
     if not run:
         return None, []
-    rows = [m for m in list_mappings(run_id=run["run_id"]) if m.pillar == int(pillar)]
-    return run, rows
+    behind = {i: r["run_id"] for i, r in runs_behind(economy, pillar).items()}
+    ids = dict.fromkeys([run["run_id"], *behind.values()])
+    return run, [m for rid in ids for m in list_mappings(run_id=rid)
+                 if m.pillar == int(pillar) and behind.get(m.indicator_id, run["run_id"]) == rid]
 
 
 def claim_run(run_id: str, user_id: str) -> None:

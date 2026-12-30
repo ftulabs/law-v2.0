@@ -12,6 +12,7 @@ import html as _html
 import streamlit as st
 
 from backend.auth import ADMIN, RESEARCHER
+from backend.rdtii.codes import pillar_of
 from backend.rdtii.indicators import get_indicators
 from backend.rdtii.indicators_wide import PILLAR_NAMES
 from backend.schemas import ECONOMY_UN_NAME
@@ -68,7 +69,7 @@ def last_place(user_id: str) -> tuple[str, int] | None:
     try:
         mine = verdicts.list_verdicts(reviewer_id=user_id, latest_only=False)
         r = max(mine, key=lambda r: r.get("decided_at") or "", default=None)
-        return (r["economy"], int(r["indicator_id"].split("-")[0].lstrip("P"))) if r else None
+        return (r["economy"], pillar_of(r["indicator_id"])) if r else None
     except Exception:  # noqa: BLE001 - a shortcut must never block the way in
         return None
 

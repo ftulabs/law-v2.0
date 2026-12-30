@@ -10,6 +10,8 @@ import json
 from dataclasses import dataclass, field
 
 from backend import run_reach
+from backend.rdtii import selection
+from backend.rdtii.codes import to_rdtii_code
 from backend.schemas import PLACEHOLDER_LAW_NAMES, SUBMITTABLE_STATUSES
 from backend.storage import db, verdicts
 
@@ -22,9 +24,41 @@ def pillars_of(run: dict) -> list[int]:
     return [int(x) for x in (json.loads(p) if isinstance(p, str) else p)]
 
 
+def scope_label(run: dict) -> str:
+    """`topics 6, 7`, or `indicator 6.4` for an analysis limited to single indicators."""
+    only = db.indicators_of(run)
+    return (selection.label(pillars_of(run), only) if only
+            else "topics " + ", ".join(map(str, pillars_of(run))))
+
+
+def run_again_since(run: dict) -> str:
+    """For the reader of one whole-topic run: which of its indicators have a newer result."""
+    if db.indicators_of(run):
+        return ""
+    from .researcher import when_text                                 # noqa: PLC0415 - circular
+    newer: dict[str, list[str]] = {}
+    for p in pillars_of(run):
+        for ind, r in db.runs_behind(run["economy"], p).items():
+            if r["finished_at"] > run["finished_at"] and db.indicators_of(r):
+                newer.setdefault(when_text(r["finished_at"]), []).append(to_rdtii_code(ind))
+    return ("" if not newer else "Run again since, and shown to researchers from the newer "
+            "analysis: " + "; ".join(f"{', '.join(i)} ({at})" for at, i in newer.items())
+            + ". Choose it above to read it.")
+
+
+def meta_with_all_sources(meta, rows):
+    """The run's record, with the documents of the other runs its rows come from."""
+    others = [db.get_run(i) for i in {m.run_id for m in rows} - {meta.run_id}]
+    if not any(others):
+        return meta
+    docs = {d.doc_id: d for m in (meta, *filter(None, others)) for d in reversed(m.documents)}
+    return meta.model_copy(update={"documents": list(docs.values())})
+
+
 def _order(m):
-    p, i = m.indicator_id.replace("P", "").split("-I")
-    return int(p), int(i), m.law_name, m.article_section
+    # 12.4.1 and 4.01 are codes too: read as numbers part by part, 4.01 before 4.1.
+    parts = to_rdtii_code(m.indicator_id).split(".")
+    return [int(x) if x.isdigit() else 0 for x in parts], parts, m.law_name, m.article_section
 
 
 def queue(mappings) -> list:

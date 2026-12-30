@@ -92,7 +92,7 @@ from ..config import settings
 from ..console import safe_log
 from ..run_reach import MAX_MISSING_SHARE
 from ..schemas import DiscoveredDoc, Economy
-from . import portal
+from . import portal, run_requests
 
 Log = Callable[[str], None]
 
@@ -231,7 +231,8 @@ def enumerate_sso(client, log: Log = safe_log, kinds=("Act",), page_size: int = 
                 if attempt < 2:
                     log(f"[sg_sso] {kind}: window {sort_by}/{order} returned no rows — "
                         f"retrying (attempt {attempt + 2}/3)")
-                    time.sleep(_sso_gap() * (5 if attempt == 0 else 15))
+                    if not run_requests.replayed():
+                        time.sleep(_sso_gap() * (5 if attempt == 0 else 15))
             if resp is None:
                 log(f"[sg_sso] {kind}: window {sort_by}/{order} unavailable")
                 continue
@@ -252,7 +253,7 @@ def enumerate_sso(client, log: Log = safe_log, kinds=("Act",), page_size: int = 
                     "catalogue_json": _json({"browse_kind": kind, "window": f"{sort_by}/{order}"}),
                 })
             log(f"[sg_sso] {kind}: {sort_by}/{order} -> {len(seen)} unique so far")
-            if client is not None and not from_memo:
+            if client is not None and not from_memo and not run_requests.replayed():
                 time.sleep(_sso_gap())
         if not seen or (total and len(seen) < (1 - MAX_MISSING_SHARE) * total):
             portal.list_lost(url)         # an index with (almost) no Acts in it was refused

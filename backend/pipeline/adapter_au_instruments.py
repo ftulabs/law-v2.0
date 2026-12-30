@@ -25,7 +25,7 @@ from typing import Callable
 from ..config import settings
 from ..rdtii import document_family
 from ..schemas import DiscoveredDoc, Economy
-from . import portal
+from . import portal, run_requests
 
 Log = Callable[[str], None]
 
@@ -40,11 +40,11 @@ _NOT_TOPIC = {"act", "regulation", "regulations", "rule", "rules", "the", "and",
 _LISTED: dict[str, tuple[float, list[dict]]] = {}
 
 
-def stems(pillars) -> list[str]:
+def stems(pillars, indicators=None) -> list[str]:
     """The Act lane's name fragments without the word "act"."""
     from ..rdtii.keywords import portal_search_queries              # noqa: PLC0415
     out = [re.sub(r"\s+act$", "", q.lower()).strip()
-           for p in sorted(pillars) for q in portal_search_queries("AU", p)]
+           for p in sorted(pillars) for q in portal_search_queries("AU", p, indicators=indicators)]
     return [s for s in dict.fromkeys(out) if s]
 
 
@@ -85,7 +85,8 @@ def _list(client, api: str, kind: str, log: Log) -> list[dict]:
         if len(page) < _PAGE:
             _LISTED[kind] = (time.monotonic(), got)
             break
-        time.sleep(settings.crawl_delay_seconds)
+        if not run_requests.replayed():
+            time.sleep(settings.crawl_delay_seconds)
     return got
 
 
@@ -95,7 +96,7 @@ def search_au_instruments(client, src: dict, query: str, economy: Economy, indic
     if not settings.discovery_regulator_lanes:
         log("[au_instruments] OFF (discovery_regulator_lanes=false)")
         return []
-    fragments = stems({i.pillar for i in indicators})
+    fragments = stems({i.pillar for i in indicators}, indicators)
     listed = [it for kind in src.get("kinds") or _DEFAULT_KINDS
               for it in _list(client, src["api_base"], kind, log)]
     ranked = []

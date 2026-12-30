@@ -257,6 +257,7 @@ def cmd_run(a) -> int:
     from backend.export import export_by_law_csv, export_csv, export_json
     from backend.pipeline import grade_cache
     from backend.pipeline.orchestrator import run_pipeline
+    from backend.rdtii.selection import choose, tag
     from main import parse_economy
     econ = parse_economy(a.economy)
     print(f"[measured] {econ.value} started {time.strftime('%Y-%m-%d %H:%M:%S')} grader="
@@ -271,7 +272,9 @@ def cmd_run(a) -> int:
                   f"sent={dict(guard.sent)}", flush=True)
             os._exit(EXIT_REFUSED)      # from any thread, before the next request leaves
     skip_hosts(a.skip_hosts, log)
-    result = run_pipeline(econ, [6, 7], use_samples=False, llm_provider="local",
+    # Pillars 6 and 7, or the single indicators asked for.
+    pillars, only = choose([] if a.indicator else [6, 7], a.indicator)
+    result = run_pipeline(econ, pillars, **({"indicators": only} if only else {}), use_samples=False, llm_provider="local",
                           log=log, use_result_cache=False, **documents_of(a.documents_from, econ.value))
     if guard.halted:
         print(f"[measured] {econ.value} HALTED ({guard.halted}); nothing exported. "
@@ -285,7 +288,7 @@ def cmd_run(a) -> int:
     if reach.state == run_reach.NOT_RUN:
         print(f"[measured] {econ.value}: {reach.reason} Nothing exported", flush=True)
         return EXIT_NOTHING_READ
-    stem = f"{econ.value}_P67_{datetime.now(timezone.utc).strftime('%Y%m%d-%H%M%S')}"
+    stem = f"{econ.value}_{tag(pillars, only)}_{datetime.now(timezone.utc).strftime('%Y%m%d-%H%M%S')}"
     export_csv(result.mappings, result.meta.run_id, out, out_stem=stem, meta=result.meta)
     export_by_law_csv(result.mappings, result.meta.run_id, out, out_stem=stem, meta=result.meta)
     export_json(result, out, out_stem=stem)
@@ -411,9 +414,10 @@ def cmd_night(a) -> int:
             rc = run_watched([sys.executable, __file__, "run", "--economy", ec, "--out", a.out,
                               "--skip-hosts", *a.skip_hosts,
                               "--documents-from", *a.documents_from,
+                              *(["--indicator", *a.indicator] if a.indicator else []),
                               "--stop-if-refused", *a.stop_if_refused], f, env)
         print(f"[night] {time.strftime('%H:%M:%S')} {ec} exit {rc}", flush=True)
-        if rc == 0:
+        if rc == 0 and not a.indicator:     # the ledger reads whole runs of pillars 6 and 7
             with (logs / f"{ec}_ledger.log").open("w", encoding="utf-8") as f:
                 run_watched([sys.executable, str(ROOT / "tools" / "stage_ledger.py"),
                              "--source", "benchmark", "--split", "dev", "--economies", ec,
@@ -530,6 +534,8 @@ def main() -> int:
     for x in (r, n):
         x.add_argument("--documents-from", nargs="*", default=[],
                        help="folders of an earlier run: grade its documents again, ask no portal")
+        x.add_argument("--indicator", nargs="+", default=None, metavar="ID",
+                       help="only these, as 6.4 or P6-I4 (default: all of pillars 6 and 7)")
         x.add_argument("--skip-hosts", nargs="*", default=[])
         x.add_argument("--stop-if-refused", nargs="*", default=[])
     t = sub.add_parser("table")

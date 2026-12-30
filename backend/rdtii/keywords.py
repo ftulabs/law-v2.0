@@ -304,7 +304,7 @@ INDICATOR_SEARCH_TERMS: dict[str, dict[str, list[str]]] = {
 
 
 def portal_search_queries(economy: str, pillar: int | None = None,
-                          name_only: bool | None = None) -> list[str]:
+                          name_only: bool | None = None, indicators=None) -> list[str]:
     """De-duplicated, order-preserving search queries for (economy, pillar).
 
     Order:
@@ -320,15 +320,22 @@ def portal_search_queries(economy: str, pillar: int | None = None,
     keeps the whole query budget on queries that can actually return a law (the fix for AU P7
     missing telecom/criminal-code/surveillance/intelligence/data-availability instruments).
     """
-    from .indicators import get_indicators
+    from .indicators import get_indicators as of_pillar
     pillars = [6, 7] if pillar is None else [pillar]
+    # `indicators` limits the list to some of the pillar's (a pass over one indicator); the broad
+    # pillar terms are then left out, they are its neighbours' as much as its own.
+    only = None if indicators is None else {i.indicator_id for i in indicators}
+
+    def get_indicators(p: int) -> list:
+        return [i for i in of_pillar(p) if only is None or i.indicator_id in only]
+
     if name_only is None:   # infer from the portal type; a full-text lane passes False explicitly
         name_only = (economy or "").upper() in NAME_ONLY_PORTALS
 
     out: list[str] = []
 
     # 1. Broad pillar terms — full-text engines only (concept phrases never match a title).
-    if not name_only:
+    if not name_only and only is None:
         for p in pillars:
             out.extend(PILLAR_SEARCH_TERMS.get(p, []))
 

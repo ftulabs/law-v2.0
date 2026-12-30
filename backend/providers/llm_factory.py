@@ -201,7 +201,7 @@ def _mock_score(user: str) -> dict[str, Any]:
     """Deterministic offline scorer for Zone 3 — coarse but rule-aligned. A real LLM does the
     nuanced reading (specific-data vs all-sector, court-order carve-outs); the mock keeps the
     pipeline runnable with no key and follows the rubric's polarity + binary tiers."""
-    from ..rdtii.scoring_rubric import get_rubric
+    from ..rdtii.scoring_rubric import get_rubric, is_inverted
 
     ind_id = _between(user, "<SCORE_INDICATOR>", "</SCORE_INDICATOR>").strip()
     hint = _between(user, "<COVERAGE_HINT>", "</COVERAGE_HINT>").strip() or "Horizontal"
@@ -216,7 +216,7 @@ def _mock_score(user: str) -> dict[str, Any]:
     if sectoral and hint.lower() == "horizontal":
         coverage = "Sectoral"
 
-    if rb and rb.inverted:
+    if is_inverted(ind_id):
         # P7-I1 / P7-I2: a found framework is the LOW-cost case → horizontal 0, sectoral 0.5
         score = 0.5 if sectoral else 0.0
         why = ("a sectoral-only framework (scores 0.5)" if sectoral

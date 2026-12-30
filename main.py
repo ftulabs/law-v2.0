@@ -3,6 +3,7 @@
 
     python main.py --economy Singapore --pillar 6
     python main.py --economy Malaysia --pillar all --format both
+    python main.py --economy Singapore --indicator 4.3 10.1     # these indicators only
     python main.py --economy Singapore --pillar 6 --pdf path/to/law.pdf   # bypass crawler
 
 Writes outputs/<Economy>_P<pillar>_<timestamp>.csv (+ .json). Thin wrapper over the
@@ -66,12 +67,27 @@ def parse_pillars(raw: str) -> list[int]:
     return want
 
 
+def parse_selection(pillar, indicators) -> tuple[list[int], list[str] | None]:
+    """--pillar and --indicator together. `--indicator` alone runs those indicators only."""
+    from backend.rdtii import selection
+
+    whole = parse_pillars(pillar or "all") if pillar or not indicators else []
+    if not indicators:
+        return whole, None
+    try:
+        return selection.choose(whole, indicators)
+    except ValueError as e:
+        raise SystemExit(f"--indicator: {e}")
+
+
 def main() -> None:
     p = argparse.ArgumentParser(description="VeriTrade — RDTII evidence extraction")
     p.add_argument("--economy", required=True, help="Singapore | Australia | Malaysia (or SG/AU/MY)")
-    p.add_argument("--pillar", default="all",
+    p.add_argument("--pillar", default=None,
                    help="6 | 7 | all (=6,7) | any other RDTII pillar 1-12 | a list: 6,7,9 | "
-                        "all12 (every pillar — expensive)")
+                        "all12 (every pillar — expensive). Default: all, unless --indicator is given")
+    p.add_argument("--indicator", nargs="+", default=None, metavar="ID",
+                   help="single indicators, as 4.3 or P4-I3; beside --pillar they are added to it")
     p.add_argument("--output-dir", default=settings.output_dir)
     p.add_argument("--format", choices=["csv", "json", "both"], default="both")
     p.add_argument("--pdf", default=None, help="process a single local PDF (bypass crawler)")
@@ -88,7 +104,7 @@ def main() -> None:
     args = p.parse_args()
 
     economy = parse_economy(args.economy)
-    pillars = parse_pillars(args.pillar)
+    pillars, only = parse_selection(args.pillar, args.indicator)
     from pathlib import Path
     out_dir = Path(args.output_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -97,11 +113,12 @@ def main() -> None:
         economy, pillars, use_samples=not args.live, top_k=args.top_k,
         ocr_provider=args.ocr, llm_provider=args.llm, llm_model=args.llm_model,
         pdf_path=args.pdf, log=print, scoring_enabled=args.score,
-        use_result_cache=not args.fresh,
+        use_result_cache=not args.fresh, **({"indicators": only} if only else {}),
     )
 
     ts = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
-    stem = f"{economy.value}_P{''.join(map(str, pillars))}_{ts}"
+    from backend.rdtii.selection import tag
+    stem = f"{economy.value}_{tag(pillars, only)}_{ts}"
     if args.format in ("csv", "both"):
         print("CSV ", export_csv(result.mappings, result.meta.run_id, out_dir, out_stem=stem,
                                   meta=result.meta))

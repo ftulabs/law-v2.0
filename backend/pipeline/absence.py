@@ -34,7 +34,7 @@ from dataclasses import dataclass, field
 
 from ..config import settings
 from ..providers.llm_base import LLMTerminalError
-from ..rdtii import get_rubric, instrument
+from ..rdtii import get_rubric, instrument, is_inverted
 from ..schemas import (ABSENCE_NOTE_PREFIX, FINDING_ABSENCE, SUBMITTABLE_STATUSES,
                        ConfidenceBreakdown, DiscoveryTag, EvidenceMapping, Provision,
                        ReviewStatus)
@@ -95,15 +95,15 @@ SYSTEM = (
 
 def absence_score(indicator_id: str) -> float:
     """The raw score of an absence: 0, or 1 for an inverted indicator (no framework at all)."""
-    rb = get_rubric(indicator_id)
-    return 1.0 if (rb and rb.inverted) else 0.0
+    return 1.0 if is_inverted(indicator_id) else 0.0
 
 
 def _absence_criterion(indicator_id: str) -> str:
     """The methodology's own words for the tier an absence falls in."""
     rb = get_rubric(indicator_id)
     s = absence_score(indicator_id)
-    return next((t.criteria for t in (rb.tiers if rb else ()) if t.score == s), "No requirement")
+    return next((t.criteria for t in (rb.tiers if rb else ()) if t.score == s),
+                "No such framework" if s else "No requirement")
 
 
 def user_prompt(ind, prov: Provision) -> str:
@@ -211,8 +211,8 @@ def eligible_indicators(indicators, mappings, gaps: dict | None = None,
         if ind.indicator_id in (gaps or {}):
             continue
         laws = with_rows.get(ind.indicator_id, set())
-        rb = get_rubric(ind.indicator_id)
-        if not laws or (alongside and main and main[0] not in laws and not (rb and rb.inverted)):
+        if not laws or (alongside and main and main[0] not in laws
+                        and not is_inverted(ind.indicator_id)):
             out.append((ind, laws))
     return out
 
@@ -259,7 +259,7 @@ def candidates(ind, shortlist: list[Retrieved], mappings, provisions_by_id: dict
     order = {pid: i for i, pid in enumerate(by_id)}
     neighbour_ids = {m.provision_id for m in _accepted(mappings)
                      if m.pillar == ind.pillar and m.indicator_id != ind.indicator_id
-                     and not (get_rubric(m.indicator_id) and get_rubric(m.indicator_id).inverted)}
+                     and not is_inverted(m.indicator_id)}
     neighbours = [by_id.get(pid) or Retrieved(provisions_by_id[pid], 0.0,
                                               provisions_by_id[pid].verbatim_snippet, [])
                   for pid in neighbour_ids

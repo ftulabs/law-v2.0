@@ -18,6 +18,7 @@ import streamlit as st
 
 from backend import auth
 from backend.pipeline import orchestrator
+from backend.rdtii import selection
 from backend.schemas import ECONOMY_UN_NAME, Economy
 
 from . import runview
@@ -41,6 +42,7 @@ class Job:
     passes: list[Pass]
     ocr_provider: str
     options: dict = field(default_factory=dict)
+    indicators: list[str] | None = None    # None: all of the pillars
     started: str = ""
     view: dict = field(default_factory=runview.new_state)
     log: list[str] = field(default_factory=list)
@@ -55,8 +57,8 @@ class Job:
 
     @property
     def label(self) -> str:
-        return (f"{ECONOMY_UN_NAME.get(self.economy, self.economy)}, topic "
-                f"{', '.join(str(p) for p in self.pillars)}")
+        return (f"{ECONOMY_UN_NAME.get(self.economy, self.economy)}, "
+                + selection.label(self.pillars, self.indicators))
 
     def note(self, line: str) -> None:
         """The pipeline's log. Called from its worker pools, hence the lock."""
@@ -101,11 +103,12 @@ def clear(user_id: str) -> None:
 
 
 def start(user, *, kind: str, economy: str, pillars: list[int], passes: list[Pass],
-          ocr_provider: str, **options) -> Job:
+          ocr_provider: str, indicators: list[str] | None = None, **options) -> Job:
     if not auth.can_run(user):
         raise PermissionError("This account may read and check results, not run analyses.")
     job = Job(user_id=user.user_id, kind=kind, economy=economy, pillars=list(pillars),
-              passes=passes, ocr_provider=ocr_provider, options=options, started=now())
+              passes=passes, ocr_provider=ocr_provider, options=options, started=now(),
+              indicators=indicators or None)
     with _GUARD:
         old = _JOBS.get(user.user_id)
         if old and not old.done:
@@ -144,6 +147,7 @@ def _work(job: Job) -> None:
             try:
                 result = orchestrator.run_pipeline(
                     Economy(job.economy), job.pillars, log=job.note, top_k=5,
+                    **({"indicators": job.indicators} if job.indicators else {}),
                     ocr_provider=job.ocr_provider, llm_provider=p.llm_provider,
                     llm_model=p.llm_model or None, llm_api_key=p.llm_api_key or None,
                     reuse_documents=reuse_docs, first_reach=first_reach, **job.options)

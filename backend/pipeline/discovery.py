@@ -199,8 +199,8 @@ def _sg_parse_timeline_date(html: str) -> str | None:
 
 def _sg_amendment_date(landing_url: str) -> str | None:
     try:
-        import httpx
-        r = httpx.get(landing_url, headers=_headers(), timeout=15, follow_redirects=True)
+        from . import run_requests
+        r = run_requests.get(landing_url, headers=_headers(), timeout=15, follow_redirects=True)
         r.raise_for_status()
     except Exception:  # noqa: BLE001 — best-effort; caller falls back to the title year
         return None
@@ -773,11 +773,12 @@ def _cap_with_my_companions(docs: list[DiscoveredDoc], max_docs: int, section_un
 
 
 # ─────────────────────────── sample mode ───────────────────────────
-def discover_from_samples(economy: Economy, pillar: int | None = None) -> list[DiscoveredDoc]:
+def discover_from_samples(economy: Economy, pillar: int | None = None,
+                          indicators: list[Indicator] | None = None) -> list[DiscoveredDoc]:
     if not MANIFEST.exists():
         return []
     manifest = yaml.safe_load(MANIFEST.read_text(encoding="utf-8")) or {}
-    indicators = get_indicators(pillar)
+    indicators = indicators or get_indicators(pillar)
     docs: list[DiscoveredDoc] = []
     for entry in manifest.get("documents", []):
         if entry.get("economy") != economy.value:
@@ -1323,9 +1324,9 @@ def _my_amendment_date(act_no: str) -> str | None:
     if not act_no:
         return None
     try:
-        import httpx
+        from . import run_requests
         url = f"https://lom.agc.gov.my/act-detail.php?act={act_no}&lang=BI"
-        r = httpx.get(url, headers=_headers(), timeout=15, follow_redirects=True)
+        r = run_requests.get(url, headers=_headers(), timeout=15, follow_redirects=True)
         r.raise_for_status()
     except Exception:  # noqa: BLE001 — best-effort; caller falls back to the title year
         return None
@@ -1454,7 +1455,8 @@ def discover_websearch(economy: Economy, pillar: int | None, max_docs: int,
                        site: str | None = None, queries: list[str] | None = None,
                        pdf_only: bool = False, per_query: int | None = None,
                        base_url: str | None = None, log=safe_log,
-                       terms: list | None = None) -> list[DiscoveredDoc]:
+                       terms: list | None = None,
+                       indicators: list[Indicator] | None = None) -> list[DiscoveredDoc]:
     """Discover laws via web search (slide A: 'search ... and the web') — portal-agnostic,
     generalises to any economy with an entry in websearch.OFFICIAL_PORTAL.
 
@@ -1476,6 +1478,11 @@ def discover_websearch(economy: Economy, pillar: int | None, max_docs: int,
         log(f"[websearch] no official host known for {economy.value} — lane skipped rather "
             f"than searching the open web (set `site:` or `base_url:` in data/sources.yaml)")
         return []
+    from . import run_requests
+    memo = run_requests.active()
+    if memo and memo.dry.get(official_host, 0) >= 2:
+        log(f"[websearch] {official_host}: no engine answered in two earlier passes, not asked again")
+        return []
     websearch.reset_circuit()                      # fresh circuit-breaker state per lane (this
                                                      # runs once per web-search source per pillar)
     # web search is inherently full-text (the engine indexed the law BODIES), so descriptive
@@ -1487,7 +1494,8 @@ def discover_websearch(economy: Economy, pillar: int | None, max_docs: int,
     if terms:
         queries = [t.text for t in terms]
     topics = (queries if queries is not None
-              else portal_search_queries(economy.value, pillar, name_only=False))[:settings.discovery_max_queries]
+              else portal_search_queries(economy.value, pillar, name_only=False,
+                                         indicators=indicators))[:settings.discovery_max_queries]
     # One search per query → a per-query result bucket. A law-type query ("companies act")
     # returns few, niche hits that the old "fill the budget in query order" loop discarded
     # once abundant data-protection queries had filled it. We instead collect ROUND-ROBIN
@@ -1509,6 +1517,9 @@ def discover_websearch(economy: Economy, pillar: int | None, max_docs: int,
         if res:
             buckets.append(res)
             bucket_query.append(topic)
+
+    if memo and websearch.circuit_open():
+        memo.dry[official_host] = memo.dry.get(official_host, 0) + 1
 
     by_url: dict[str, DiscoveredDoc] = {}
     # search snippet(s) per cleaned source_url — accumulated across every query that surfaced
@@ -1594,7 +1605,8 @@ def discover_websearch(economy: Economy, pillar: int | None, max_docs: int,
     # its name, so a law whose title hides the provision (Companies Act → accounting-record
     # storage) still ranks high: its snippet, from the on-topic query that found it, carries
     # the matched terms. No law names are hardcoded — only the generic indicator query terms.
-    indicators = get_indicators(pillar)
+    some = indicators                              # None = the whole pillar
+    indicators = indicators or get_indicators(pillar)
     if any(snippets.values()):                     # only rank when we have real snippets (Serper);
         for d in docs:                             # keyless engines give none → keep round-robin order
             d.relevance_score = _snippet_relevance(
@@ -1617,7 +1629,7 @@ def discover_websearch(economy: Economy, pillar: int | None, max_docs: int,
                 t = term_objs.get(bucket_query[qi])
                 if t is not None:
                     _attr(d, t)
-    kept = _two_lane_shortlist(docs, pillar, max_docs, found_by)
+    kept = _two_lane_shortlist(docs, pillar, max_docs, found_by, some)
     # SG: the landing page's own Timeline widget carries the true "current version as at"
     # date (see _sg_amendment_date) — fetched only for the final, already-bounded shortlist,
     # never the full round-robin candidate pool, so this is at most max_docs extra page fetches.
@@ -1634,7 +1646,8 @@ def discover_websearch(economy: Economy, pillar: int | None, max_docs: int,
 _BILL = re.compile(r"/bills?-supp/|\bbill\b", re.I)
 
 
-def _curated_law_names(pillar: int | None) -> set[str]:
+def _curated_law_names(pillar: int | None,
+                       indicators: list[Indicator] | None = None) -> set[str]:
     """The law-NAME fragments the indicator definitions carry for this pillar.
 
     These are not search sugar. They are the answer to "what kind of instrument answers this
@@ -1643,13 +1656,14 @@ def _curated_law_names(pillar: int | None) -> set[str]:
     """
     from ..rdtii.keywords import INDICATOR_SEARCH_TERMS
     out: set[str] = set()
-    for ind in get_indicators(pillar):
+    for ind in indicators or get_indicators(pillar):
         out |= set((INDICATOR_SEARCH_TERMS.get(ind.indicator_id) or {}).get("name", []))
     return out
 
 
 def _two_lane_shortlist(docs: list[DiscoveredDoc], pillar: int | None, max_docs: int,
-                        found_by: dict[str, int]) -> list[DiscoveredDoc]:
+                        found_by: dict[str, int],
+                        indicators: list[Indicator] | None = None) -> list[DiscoveredDoc]:
     """The shortlist, filled from two lanes in alternation.
 
     The content score answers "what is this law ABOUT", read off the search snippet. It is the
@@ -1672,7 +1686,7 @@ def _two_lane_shortlist(docs: list[DiscoveredDoc], pillar: int | None, max_docs:
     PDPA Regulations 2021 and the Cybersecurity (CII) Regulations to do it — subsidiary
     instruments the panel cites in the same breath as the Acts.
     """
-    frags = _curated_law_names(pillar)
+    frags = _curated_law_names(pillar, indicators)
     if not frags:
         return docs[:max_docs]
 
@@ -1696,7 +1710,8 @@ def _two_lane_shortlist(docs: list[DiscoveredDoc], pillar: int | None, max_docs:
     return out
 
 
-def _source_queries(src: dict, pillar: int | None) -> list[str] | None:
+def _source_queries(src: dict, pillar: int | None,
+                    indicators: list[Indicator] | None = None) -> list[str] | None:
     """A source's own query set, narrowed to the pillar being run.
 
     `queries:` applies to every pillar. `queries_p<N>:` applies only when pillar N is running,
@@ -1704,13 +1719,15 @@ def _source_queries(src: dict, pillar: int | None) -> list[str] | None:
     deliberate: it means "this source has no opinion", which is what `discover_websearch`
     already treats as "use the generated indicator queries".
     """
+    from ..rdtii.topic_split import own
     out = list(src.get("queries") or [])
     for key, val in src.items():
         if not key.startswith("queries_p"):
             continue
         want = key[len("queries_p"):]
         if pillar is None or want == str(pillar):
-            out.extend(val or [])
+            # A pass over one indicator takes the phrases that are for it (`topic_split`).
+            out.extend(own(val or [], indicators))
     return out or None
 
 
@@ -1741,10 +1758,16 @@ _ADAPTERS: dict = {
 
 
 def discover_live(economy: Economy, pillar: int | None = None,
-                  max_docs: int | None = None, log=safe_log) -> list[DiscoveredDoc]:
+                  max_docs: int | None = None, log=safe_log,
+                  indicators: list[Indicator] | None = None,
+                  one_indicator: bool = False) -> list[DiscoveredDoc]:
     """Search the economy's official portal(s) with coarse pillar keywords and return
     ranked candidate documents (NEW). Returns [] if httpx/bs4 or the network are
     unavailable — callers fall back to sample mode. Bodies are fetched later (Zone 1b).
+
+    `indicators` limits the pass to some of the pillar's. `one_indicator` says that it is one of
+    several passes, one per indicator, so it reads and brings its share of what a pillar does
+    (`discovery_unit.py`).
     """
     try:
         import httpx  # noqa: F401
@@ -1756,8 +1779,9 @@ def discover_live(economy: Economy, pillar: int | None = None,
     from .per_indicator import active_for as PI_active
     explicit_budget = bool(max_docs)
     base_docs = settings.discovery_max_docs
-    indicators = get_indicators(pillar)
-    queries = portal_search_queries(economy.value, pillar)
+    some = indicators                              # None = the whole pillar
+    indicators = indicators or get_indicators(pillar)
+    queries = portal_search_queries(economy.value, pillar, indicators=some)
     # A source's own `queries:` used to be pillar-blind, and China is where that showed.
     # The CN query set was written for pillar 6 — 数据出境安全评估, 应当在境内存储 — so the
     # pillar-7 run searched for cross-border transfer, retrieved the pillar-6 corpus, and
@@ -1773,6 +1797,8 @@ def discover_live(economy: Economy, pillar: int | None = None,
     # those of the run's own indicators. A pillar 6-7 run keeps its sources untouched.
     from .per_indicator import with_native_terms
     sources = [with_native_terms(s, economy.value, indicators) for s in sources]
+    if one_indicator:
+        sources = [{**s, "one_indicator": True} for s in sources]
     if settings.discovery_source_base_docs and any(PI_active(s) for s in sources):
         base_docs = max([base_docs, *(int(s.get("base_docs") or 0) for s in sources)])
     max_docs = max_docs or base_docs
@@ -1791,6 +1817,9 @@ def discover_live(economy: Economy, pillar: int | None = None,
                                                    "au_instruments"))}
     if not explicit_budget:
         max_docs += sum(adds.values())
+    if one_indicator and not explicit_budget:
+        from .discovery_unit import places
+        max_docs = places(max_docs)
 
     by_url: dict[str, DiscoveredDoc] = {}
     unscoreable: dict[str, int] = {}               # dropped before the budget break, per bucket
@@ -1840,13 +1869,14 @@ def discover_live(economy: Economy, pillar: int | None = None,
             log(f"[discovery] web-search lane: {s.get('name', s.get('site') or '?')}")
             ws_terms = None
             if PI.active_for(s):
-                ws_terms = PI.pick_terms(s, indicators, _source_queries(s, pillar))
+                ws_terms = PI.pick_terms(s, indicators, _source_queries(s, pillar, some))
                 _fired(ws_terms)
             found = discover_websearch(economy, pillar, max_docs, site=s.get("site"),
-                                       queries=_source_queries(s, pillar),
+                                       queries=_source_queries(s, pillar, some),
                                        pdf_only=bool(s.get("pdf_only")),
                                        per_query=s.get("per_query"),
-                                       base_url=s.get("base_url"), log=log, terms=ws_terms)
+                                       base_url=s.get("base_url"), log=log, terms=ws_terms,
+                                       **({"indicators": some} if some else {}))
             if economy.value == "AU":
                 # content-lane hits can be bills, budget papers or repealed acts — keep only
                 # register ids the OData API confirms as in-force (repealed evidence is penalised)
@@ -1868,9 +1898,9 @@ def discover_live(economy: Economy, pillar: int | None = None,
     # `economy == IN`, so the next portal that does this needs one line of YAML, not a branch.
     section_unit = any(s.get("unit") == "section" for s in api_sources)
     if api_sources:
-        import httpx
-        with httpx.Client(timeout=settings.crawl_timeout_seconds, headers=_headers(),
-                          follow_redirects=True, verify=tls.context()) as client:
+        from . import run_requests
+        with run_requests.client(timeout=settings.crawl_timeout_seconds, headers=_headers(),
+                                 follow_redirects=True, verify=tls.context()) as client:
             # au_api/my_catalogue/in_dspace/mn_legalinfo dispatch through the module-level
             # `_ADAPTERS` table above (in_dspace/mn_legalinfo import their own modules lazily,
             # only when actually called, so this file's import cost stays where it already is).
@@ -1910,7 +1940,7 @@ def discover_live(economy: Economy, pillar: int | None = None,
                 # cap tripped on the first query, and the run NEVER searched for retention,
                 # government access or cybersecurity. Its pillar-7 output was 17 sections of
                 # one Act. Every query now gets its top hits before any query gets its tail.
-                terms = _source_queries(src, pillar) or queries
+                terms = _source_queries(src, pillar, some) or queries
                 term_objs: list = [PI.Term(t) for t in terms]
                 if PI.active_for(src):
                     # The source's terms PER INDICATOR, interleaved round-robin, uncapped.
@@ -2087,7 +2117,8 @@ def discover_live(economy: Economy, pillar: int | None = None,
         kept = _cap(docs, max_docs, section_unit)
     if per_ind:
         n_units = _budget_used(kept, section_unit)
-        log(f"{PI.PREFIX} {economy.value} pillar {pillar}: kept {n_units} of "
+        what = f"indicator {', '.join(ind_order)}" if some else f"pillar {pillar}"
+        log(f"{PI.PREFIX} {economy.value} {what}: kept {n_units} of "
             f"{_budget_used(docs, section_unit)} candidate(s) (budget {max_docs}, "
             f"floor {settings.discovery_indicator_floor} per indicator)")
         PI.summarize(kept, terms_fired, ind_order, log, label=economy.value,
@@ -2098,6 +2129,9 @@ def discover_live(economy: Economy, pillar: int | None = None,
     related = next((s["relations"] for s in sources if s.get("relations")), None)
     if related and kept and not explicit_budget:
         from . import bpk_relations, fetch                          # noqa: PLC0415
+        if one_indicator:
+            related = {**related, "max_added": PI.share(int(related.get("max_added") or 20),
+                                                        {"one_indicator": True})}
         bpk_relations.follow(kept, related, economy, kept[0].portal,
                              lambda u: fetch.landing_page(u, log=lambda _m: None), log)
     # Enrich with the portal's own authoritative "last amended" date — only for the final,
@@ -2189,7 +2223,8 @@ SAMPLE_ECONOMIES = {"SG", "AU", "MY"}     # the Round-1 bundle; Round-2 economie
 
 
 def discover(economy: Economy, pillar: int | None = None, use_samples: bool = True,
-             log=safe_log) -> list[DiscoveredDoc]:
+             log=safe_log, indicators: list[Indicator] | None = None,
+             one_indicator: bool = False) -> list[DiscoveredDoc]:
     if use_samples:
         if economy.value not in SAMPLE_ECONOMIES:
             # No bundled corpus exists for the Round-2 economies. Returning [] here would look
@@ -2199,8 +2234,11 @@ def discover(economy: Economy, pillar: int | None = None, use_samples: bool = Tr
                 f"No offline sample corpus is bundled for {economy.value}. "
                 f"Sample mode covers {', '.join(sorted(SAMPLE_ECONOMIES))}; "
                 f"run {economy.value} with --live (the scored path) instead.")
-        return discover_from_samples(economy, pillar)
+        return discover_from_samples(economy, pillar, indicators)
     # Live mode is the SCORED path: retrieve from live portals only. Do NOT fall back to
     # the bundled sample corpus — the rubric forbids pre-downloaded files. An empty result
     # surfaces a real discovery failure (e.g. search rate-limited) instead of masking it.
-    return discover_live(economy, pillar, log=log)
+    if indicators is None:
+        return discover_live(economy, pillar, log=log)
+    return discover_live(economy, pillar, log=log, indicators=indicators,
+                         one_indicator=one_indicator)

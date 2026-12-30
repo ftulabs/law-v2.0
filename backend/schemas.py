@@ -380,6 +380,8 @@ class RunMeta(BaseModel):
     run_id: str
     economy: Economy
     pillars: list[int]
+    # The indicators a run was limited to. Empty: all of its pillars' (every run before 2026-12-30).
+    indicators: list[str] = Field(default_factory=list)
     started_at: str
     finished_at: Optional[str] = None
     processing_time_seconds: float = 0.0

@@ -116,14 +116,14 @@ FRAME_URL = BASE + "?docbody=&nd={nd}"
 _CURRENT_RDK = re.compile(r'id="list"[^>]*src="[^"]*doc_itself=[^"]*?rdk=(\d+)')
 
 
-def _budget() -> int:
+def _budget(src: dict | None = None) -> int:
     """How many documents the lane hands back, and therefore how many bodies it fetches.
 
     Ranked first, fetched second: the old order fetched EVERY row's body before anything was
     ranked, which with two passes per term would be ~200 fetches for a 22-document budget.
     """
     from ..config import settings                                   # noqa: PLC0415
-    return max(1, int(settings.discovery_max_docs))
+    return per_indicator.share(max(1, int(settings.discovery_max_docs)), src or {}, 6)
 
 #: The body. Verified: returns the whole document server-rendered. NOT `?docbody=&nd=<id>`,
 #: which is a frameset carrying 586 characters of chrome and no law — the trap `sources.yaml`
@@ -511,7 +511,7 @@ def search_ru_ips(client, src: dict, query: str, economy: Economy, indicators: l
 
     out: list[DiscoveredDoc] = []
     principals = 0
-    budget = _budget()
+    budget = _budget(src)
     if per_indicator.active_for(src):
         # The fetch below IS this lane's budget cut, so the per-indicator floor has to be
         # applied here, not only in `discovery`: reorder so each indicator's best rows are

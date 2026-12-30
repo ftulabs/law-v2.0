@@ -317,6 +317,17 @@ def search_cn_listing(client, src: dict, query: str, economy: Economy, indicator
         G._save(_SCREEN_FILE, {**G._load(_SCREEN_FILE), **screened})
 
     pillars = G._pillars(indicators)
+    from ..rdtii.topic_split import part_of_pillar
+    ids = [i.indicator_id for i in indicators] if part_of_pillar(indicators) else None
+
+    def count(rec: dict) -> int:
+        if ids:                                # one indicator: only its own rule counts
+            return sum((G.hits_for({**rec, "p7": 0}, ids) or {}).values())
+        return sum(int(rec.get(f"p{p}", 0)) for p in pillars)
+
+    def inds_of(rec: dict) -> list[str]:
+        got = G.screened_indicators(rec, pillars) or []
+        return [i for i in got if ids is None or i in ids]
     best: dict[str, tuple] = {}
     wider: dict[str, tuple] = {}
     letters = 0
@@ -326,8 +337,7 @@ def search_cn_listing(client, src: dict, query: str, economy: Economy, indicator
             continue
         inds = rec.get("wide") or rec.get("p7_ind") or {}
         full = {**rec, "p7": sum(inds.values()), "p7_ind": inds}
-        hits = sum(int(rec.get(f"p{p}", 0)) for p in pillars)
-        more = sum(int(full.get(f"p{p}", 0)) for p in pillars)
+        hits, more = count(rec), count(full)
         if max(hits, more) <= 0:
             continue
         issued, doc = issuance_notice_name(title), rec.get("doc")
@@ -346,18 +356,18 @@ def search_cn_listing(client, src: dict, query: str, economy: Economy, indicator
         # security statute states three different ones once each. A title about the subject
         # counts as one more.
         hits, rank, date, _url, rec = kv[1]
-        return (len(G.screened_indicators(rec, pillars) or ()) + (rank > 0), hits, rank, date)
+        return (len(inds_of(rec)) + (rank > 0), hits, rank, date)
 
     def docs_of(ranked, score) -> list[DiscoveredDoc]:
         out = []
         for law, (hits, _t, _d, url, rec) in ranked:
             d = portal.make_doc(economy, url, law, name, law_name=law, score=score(hits))
             per_indicator.attribute(d, per_indicator.Term(
-                "cn_listing full-text screen", tuple(G.screened_indicators(rec, pillars) or ())))
+                "cn_listing full-text screen", tuple(inds_of(rec))))
             out.append(d)
         return out
 
-    limit = int(src.get("max_docs") or _MAX_DOCS)
+    limit = per_indicator.share(int(src.get("max_docs") or _MAX_DOCS), src, 4)
     docs = per_indicator.cap_with_floor(
         docs_of(sorted(best.items(), key=order, reverse=True), G.score), limit,
         [i.indicator_id for i in indicators])
@@ -368,7 +378,7 @@ def search_cn_listing(client, src: dict, query: str, economy: Economy, indicator
     two = [kv for kv in wider.items() if len(G.screened_indicators(kv[1][4], pillars) or ()) > 1]
     extra = by_sector(sorted(two, key=order, reverse=True),
                       lambda kv: (kv[1][4].get("sector") or "").split("\\")[0], len(two))
-    extra = [kv for kv in extra if kv[1][3] not in have][: int(src.get("sector_docs") or 0)]
+    extra = [kv for kv in extra if kv[1][3] not in have][: per_indicator.share(int(src.get("sector_docs") or 0), src)]
     added = docs_of(extra, lambda _hits: _SECTOR_SCORE)
     for n, d in enumerate(added):
         d.relevance_score = round(_SECTOR_SCORE - n * 1e-4, 4)     # the turns are the order

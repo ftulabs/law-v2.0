@@ -186,6 +186,14 @@ def get_rubric(indicator_id: str) -> IndicatorRubric | None:
     return RUBRICS.get(indicator_id)
 
 
+def is_inverted(indicator_id: str) -> bool:
+    """True where finding the framework scores 0 and its absence 1. Also answers for the other
+    ten pillars, which have no tier table here."""
+    from .indicators_wide import INVERTED                            # noqa: PLC0415
+    rb = get_rubric(indicator_id)
+    return rb.inverted if rb else indicator_id in INVERTED
+
+
 # the discrete scores the grader is allowed to emit (binary indicators reject 0.5)
 VALID_SCORES = (0.0, 0.5, 1.0)
 

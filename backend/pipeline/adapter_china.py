@@ -418,9 +418,12 @@ def _relevance(section: str, title: str, indicators: list) -> float:
     """
     base = _SECTION_WEIGHT.get(section, 0.35)
     from ..rdtii.query_terms_i18n import is_wide, native_terms
+    from ..rdtii.topic_split import part_of_pillar
     terms = _ZH_TERMS
     if is_wide(indicators):                    # another pillar: its own words, not those of 6 and 7
         terms = {t for i in indicators for t in native_terms(i.indicator_id, "CN")}
+    elif part_of_pillar(indicators):           # one indicator: its own words, not its neighbours'
+        terms = {t for i in indicators for t in NATIVE_QUERY_TERMS["zh"].get(i.indicator_id, ())}
     hits = sum(1 for t in terms if t in title)
     topic_zh = min(1.0, hits / 2.0)
     topic_title = portal.title_relevance(title, indicators, economy="CN")
@@ -474,7 +477,7 @@ def _screen_full_text(client, docs: list[DiscoveredDoc], src: dict, indicators: 
     `fetch.seed_cache`). Titles that name no instrument (news, Q&A) are left alone."""
     from . import adapter_regulator_listing as R
     from .adapter_cn_gazette import _fetch_cache_text
-    limit = int(src.get("max_screen") or 0)
+    limit = per_indicator.share(int(src.get("max_screen") or 0), src, 20)
     if not (settings.discovery_cn_full_text_screen and limit):
         return
     host = urllib.parse.urlsplit(src.get("base_url") or _CAC_BASE).netloc

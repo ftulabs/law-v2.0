@@ -15,11 +15,12 @@ from ..config import settings
 from ..console import safe_log
 from ..schemas import ECONOMY_UN_NAME
 from ..providers import get_llm_provider, get_ocr_provider
-from ..rdtii import get_indicators
+from ..rdtii import selection
 from ..schemas import (FINDING_MEASURE, FINDING_NOT_ASSESSED, PLACEHOLDER_LAW_NAMES, Economy,
                        OCRMetrics, OCRReport, RunMeta, RunReach, RunResult)
 from ..storage import db
-from . import absence, discovery, extraction, mapping, portal, scoring, translate, volumes, websearch
+from . import (absence, discovery, discovery_unit, extraction, mapping, portal, scoring, translate,
+               volumes, websearch)
 
 
 def _now() -> str:
@@ -421,7 +422,7 @@ def _code_fingerprint() -> str:
 
 
 def _result_cache_file(economy, pillars, use_samples, ocr, llm, top_k, do_score, pdf_path,
-                       do_translate: bool = False):
+                       do_translate: bool = False, only: list[str] | None = None):
     import hashlib
     # Translation is part of the key because it changes the output: two columns and the
     # evidence panel. Without it, a run with translation off answered a request with it on.
@@ -431,12 +432,15 @@ def _result_cache_file(economy, pillars, use_samples, ocr, llm, top_k, do_score,
     key = (f"{economy.value}|{sorted(pillars)}|{use_samples}|{ocr.name}|{llm.name}|"
            f"{llm.model_version}|{top_k}|{do_score}|{pdf_path or ''}|"
            f"{do_translate}|{settings.translation_target_lang if do_translate else ''}|{absent}|{fp}")
+    if only is not None or discovery_unit.unit() != "pillar":      # else the key of old
+        key += (f"|{','.join(only or ())}|{discovery_unit.unit()}|"
+                f"{settings.discovery_indicator_docs}")
     h = hashlib.sha1(key.encode()).hexdigest()[:16]
     d = settings.cache_path / "_results"
     d.mkdir(parents=True, exist_ok=True)
     # The fingerprint is in the NAME, not only in the hash, so `_prune_result_cache` can tell
     # which files another version of the code wrote without opening them.
-    return d / f"{economy.value}_P{''.join(map(str, sorted(pillars)))}_{fp}_{h}.json"
+    return d / f"{economy.value}_{selection.tag(sorted(pillars), only)}_{fp}_{h}.json"
 
 
 def _prune_result_cache() -> int:
@@ -486,8 +490,11 @@ def run_pipeline(
     use_result_cache: bool = True,
     reuse_documents: list | None = None,
     first_reach: RunReach | None = None,
+    indicators: list[str] | None = None,
 ) -> RunResult:
     """Run the pipeline end to end.
+
+    `indicators` limits the run to these (`6.4` or `P6-I4`), whatever `pillars` says.
 
     `reuse_documents` is the second pass. Given the document list from an earlier run it skips
     discovery and fetching entirely and re-reads those exact bodies from the cache, which is
@@ -497,6 +504,9 @@ def run_pipeline(
     be a difference in the weather. `first_reach` is that run's `meta.reach`: laws the first pass
     could not get are missing from the second as well, and it must say so too.
     """
+    only = None
+    if indicators:
+        pillars, only = selection.choose([], indicators)
     run_id = "run-" + uuid.uuid4().hex[:8]
     t0 = time.perf_counter()
     started = _now()
@@ -525,7 +535,7 @@ def run_pipeline(
     do_translate = (settings.translation_enabled if translation_enabled is None
                     else translation_enabled)
     cache_f = _result_cache_file(economy, pillars, use_samples, ocr, llm, top_k, do_score,
-                                 pdf_path, do_translate)
+                                 pdf_path, do_translate, only)
     # A second pass must re-read the first pass's documents with a DIFFERENT engine; a stored
     # result would answer it without reading anything, so it never consults the cache.
     if (use_result_cache and reuse_documents is None and settings.result_cache_enabled
@@ -557,7 +567,7 @@ def run_pipeline(
 
     # discover across all requested pillars (union) — or use a single provided file
     _t = time.perf_counter()
-    seen, docs = set(), []
+    docs = []
     missed: list[tuple[str, str]] = []        # (kind, host) of documents that did not arrive
     live_discovery = reuse_documents is None and not pdf_path
     if reuse_documents is not None:
@@ -578,16 +588,13 @@ def run_pipeline(
         log(f"[discovery] single file (crawler bypassed): {pdf_path}")
         docs = [discovery.doc_from_file(economy, pdf_path)]
     else:
-        log(f"[discovery] economy={economy.value} pillars={pillars} samples={use_samples}")
-        for pillar in pillars:
-            # `log`, not the default `print`: discovery's own messages — which Act a phrase
-            # matched, how many sections it returned, which query died — are the most
-            # informative lines in the run and were going to a terminal nobody watches while
-            # the Run screen showed nothing between "discovery" and "fetch".
-            for d in discovery.discover(economy, pillar, use_samples=use_samples, log=log):
-                if d.doc_id not in seen:
-                    seen.add(d.doc_id)
-                    docs.append(d)
+        log(f"[discovery] economy={economy.value} pillars={pillars}"
+            + (f" indicators={only}" if only else "") + f" samples={use_samples}")
+        # `log`, not the default `print`: discovery's own messages — which Act a phrase
+        # matched, how many sections it returned, which query died — are the most
+        # informative lines in the run and were going to a terminal nobody watches while
+        # the Run screen showed nothing between "discovery" and "fetch".
+        docs = discovery_unit.discover(economy, pillars, only, use_samples=use_samples, log=log)
     log(f"[discovery] {len(docs)} documents (NEW={sum(d.discovery_tag=='NEW' for d in docs)})")
     if not docs and not use_samples and live_discovery:
         # An empty live discovery is a failure with a knowable cause, not an economy
@@ -775,7 +782,7 @@ def run_pipeline(
 
     # mapping → evidence
     _t = time.perf_counter()
-    indicators = [i for pillar in pillars for i in get_indicators(pillar)]
+    indicators = selection.indicators_of(pillars, only)
     log(f"[map] {len(provisions)} provisions × {len(indicators)} indicators (LLM={llm.name})")
     grading_gaps: dict = {}
     shortlists: dict = {}
@@ -878,6 +885,7 @@ def run_pipeline(
         run_id=run_id,
         economy=economy,
         pillars=pillars,
+        indicators=only or [],
         started_at=started,
         finished_at=_now(),
         processing_time_seconds=elapsed,
