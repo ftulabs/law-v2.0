@@ -208,6 +208,8 @@ Priority order. `[ ]` not started · `[~]` in progress · `[x]` done (move to §
     (`tests/test_wide_native_terms.py`). Off: `NATIVE_TERMS_OTHER_PILLARS=false`.
     Limits: no Lao terms; in China's gazette and policy library only a title that names the subject
     is found; pillar 12 asks a portal about 50 terms.
+    RUN THESE PILLARS ON THEIR OWN: a run that also holds 6 or 7 searches the portals as before
+    (`query_terms_i18n.is_wide`), so the other pillar's native terms reach only retrieval.
   - Still missing there: any graded run, any figure.
 - **RUNAWAY ANSWERS AND LOST FLAGS (2026-12-29).** Qwen at times writes on for ever, which looked like a lost
   connection; answers are now capped and what was said is kept, and a request is sent up to four
