@@ -517,6 +517,12 @@ def search_cn_gazette(client, src: dict, query: str, economy: Economy, indicator
         + (f", {issues_left} left for the next run" if issues_left else "")
         + f") -> {len(items)} legislative instruments")
 
+    from ..rdtii.query_terms_i18n import is_wide
+    if is_wide(indicators):                    # the sentence rules below know pillars 6 and 7 only
+        from . import cn_term_screen
+        return cn_term_screen.gazette(client, pacer, items, src, economy, indicators,
+                                      portal_name, _out_of_time, log)
+
     # Step 3 — screen texts not yet screened, newest first, within the budget.
     screened = _load("screen.json")
     todo_urls = [u for _, u, _ in items
@@ -630,6 +636,11 @@ def search_cn_gazette_subject(client, src: dict, query: str, economy: Economy, i
     from . import per_indicator
     from .adapter_cn_listing import title_rank
     name = src.get("name", "State Council Gazette, by subject")
+    from ..rdtii.query_terms_i18n import is_wide
+    if is_wide(indicators):
+        log("[cn_gazette] by subject: its subjects are those of pillars 6 and 7; the gazette lane "
+            "covers this pillar")
+        return []
     items: list[tuple[str, str]] = []
     issue_cache = _load(_ISSUE_CACHE)
     seen: set[str] = set()

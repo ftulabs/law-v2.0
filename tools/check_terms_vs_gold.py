@@ -9,6 +9,7 @@ law it names, which is the hard-coded answer the rules forbid and the paper cann
 discovery. This tool loads the gold law names AT RUNTIME from both gold sources
 (`backend/eval/gold_items.py::load_gold_items` — the panel Database and the private benchmark)
 and checks every term in `data/sources.yaml` (`queries`, `queries_p<N>`, `queries_by_indicator`)
+and in the native vocabulary of pillars 1-5 and 8-12 (`backend/rdtii/query_terms_wide_i18n.py`)
 against the gold laws of the SAME economy. Nothing from the gold data is written anywhere: the
 report names the term and which rule it tripped, and prints the matched gold name only to the
 terminal.
@@ -126,11 +127,22 @@ def source_terms(src: dict):
                     yield f"queries_by_indicator.{ind}", t
 
 
+def _native_sources():
+    """The native vocabulary of the other ten pillars (`query_terms_wide_i18n.py`), as if each
+    economy that reads it had a source carrying it: the same rules hold for those terms."""
+    from backend.rdtii.query_terms_i18n import ECONOMY_QUERY_LANG
+    from backend.rdtii.query_terms_wide_i18n import WIDE_NATIVE_QUERY_TERMS
+    for econ, lang in ECONOMY_QUERY_LANG.items():
+        if lang in WIDE_NATIVE_QUERY_TERMS:
+            yield {"economy": econ, "name": "native terms, other pillars", "adapter": "native",
+                   "queries_by_indicator": WIDE_NATIVE_QUERY_TERMS[lang]}
+
+
 def check(economies: set[str] | None = None) -> tuple[list[dict], int, list[str]]:
     idx, used = gold_index(economies)
     flags: list[dict] = []
     checked = 0
-    for src in load_sources():
+    for src in [*load_sources(), *_native_sources()]:
         econ = src.get("economy")
         if economies and econ not in economies:
             continue

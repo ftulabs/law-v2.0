@@ -1769,6 +1769,10 @@ def discover_live(economy: Economy, pillar: int | None = None,
                and (s.get("search_url_template") or s.get("adapter"))]
     if not sources:
         return []
+    # Pillars 1-5 and 8-12: sources.yaml configures no native terms for them, so each lane gets
+    # those of the run's own indicators. A pillar 6-7 run keeps its sources untouched.
+    from .per_indicator import with_native_terms
+    sources = [with_native_terms(s, economy.value, indicators) for s in sources]
     if settings.discovery_source_base_docs and any(PI_active(s) for s in sources):
         base_docs = max([base_docs, *(int(s.get("base_docs") or 0) for s in sources)])
     max_docs = max_docs or base_docs

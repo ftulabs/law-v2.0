@@ -417,8 +417,12 @@ def _relevance(section: str, title: str, indicators: list) -> float:
     own module top, to avoid a circular import.
     """
     base = _SECTION_WEIGHT.get(section, 0.35)
-    hits = sum(1 for t in _ZH_TERMS if t in title)
-    topic_zh = min(1.0, hits / 2.0) if _ZH_TERMS else 0.0
+    from ..rdtii.query_terms_i18n import is_wide, native_terms
+    terms = _ZH_TERMS
+    if is_wide(indicators):                    # another pillar: its own words, not those of 6 and 7
+        terms = {t for i in indicators for t in native_terms(i.indicator_id, "CN")}
+    hits = sum(1 for t in terms if t in title)
+    topic_zh = min(1.0, hits / 2.0)
     topic_title = portal.title_relevance(title, indicators, economy="CN")
     return round(min(0.99, max(0.05, base + 0.35 * topic_zh + 0.25 * topic_title)), 4)
 

@@ -151,9 +151,9 @@ def attached_pdfs(html: str, page_url: str, name: str | None) -> list[str]:
     return sorted(found, key=lambda u: not (name and name in found[u]))      # stable
 
 
-def read_page(pacer, client, url: str, title: str, resp, log: Log) -> dict:
-    """What one row's own text says: the screen's counts, and `doc`, the address of the attached
-    PDF when that is where the instrument is printed."""
+def read_text(pacer, client, url: str, title: str, resp, log: Log) -> tuple[str, bool, str | None]:
+    """(text, printed on the page itself, address of the attached PDF when that is where the
+    instrument is printed)."""
     from .adapter_china import _is_structured, issuance_notice_name
     from .adapter_regulator_listing import _is_pdf, _pdf_text, _robots_ok, _seed
     text = G._text_of(resp.text)
@@ -165,6 +165,12 @@ def read_page(pacer, client, url: str, title: str, resp, log: Log) -> dict:
             if len(inner) >= _MIN_ATTACHED:
                 text, doc = inner.replace("\n", ""), pdf      # a PDF breaks lines mid-sentence
                 _seed(pdf, got, log)
+    return text, printed, doc
+
+
+def read_page(pacer, client, url: str, title: str, resp, log: Log) -> dict:
+    """What one row's own text says: the screen's counts, and `doc` (see `read_text`)."""
+    text, printed, doc = read_text(pacer, client, url, title, resp, log)
     rec = {**G.screen(text), "p7_ind": G.screen_p7_indicators(text), "wide": G.screen_p7_wide(text),
            "printed": printed, "sector": sector_of(resp.text), "v": [_VERSION, G.SCREEN_VERSION]}
     if doc:
@@ -271,6 +277,12 @@ def search_cn_listing(client, src: dict, query: str, economy: Economy, indicator
         + (f", {left} of {total} page(s) left for the next run" if left else f", all {total} read"))
 
     title_filter = bool(src.get("title_filter", True))
+    from ..rdtii.query_terms_i18n import is_wide
+    if is_wide(indicators):                    # the rules below know pillars 6 and 7 only
+        from . import cn_term_screen
+        return cn_term_screen.listing(
+            client, pacer, rows, title_filter, src, economy, indicators, name,
+            clock(float(src.get("screen_budget_s", _SCREEN_BUDGET_S))), log)
     cands = [r for r in rows if _candidate(r[1], title_filter)]
     cands.sort(key=lambda r: r[2], reverse=True)                  # newest first …
     cands.sort(key=lambda r: title_rank(r[1]), reverse=True)      # … among equals

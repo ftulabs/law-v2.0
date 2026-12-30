@@ -441,6 +441,10 @@ def make_doc(economy: Economy, url: str, title: str, portal_name: str, *,
 # alphabetical browse order -- twenty-two Acts starting with "A", with the PDPA, the
 # Cybersecurity Act and the Companies Act all dropped. See `backend/rdtii/title_terms.py`.
 
+#: Scripts written without spaces between words (Thai, Lao, Chinese).
+_NO_SPACES = re.compile(r"[\u0e00-\u0eff\u3400-\u9fff]")
+
+
 def title_relevance(title: str, indicators, *, economy: str | None = None) -> float:
     """0.0-1.0: how much this TITLE looks like the name of a law relevant to `indicators`.
 
@@ -459,18 +463,26 @@ def title_relevance(title: str, indicators, *, economy: str | None = None) -> fl
     which the caller is free to combine with its own base weight.
     """
     from ..rdtii import title_terms as T
+    from ..rdtii.query_terms_i18n import is_wide
     blob = T.normalise(title)
     if not blob:
         return 0.0
     frags = [T.normalise(f) for f in T.name_fragments(indicators)]
-    frags += [T.normalise(f) for f in T.native_fragments(economy)]
+    frags += [T.normalise(f) for f in T.native_fragments(economy, indicators)]
     frags = [f for f in dict.fromkeys(frags) if f]
     if not frags:
         return 0.0
-    hits = sum(1 for f in frags if f in blob)
+    # The other pillars' topics can be one short word: it must start a word of the title ("paten",
+    # patent, is inside "kabupaten", regency).
+    word_start = is_wide(indicators)
+
+    def _in_title(f: str) -> bool:
+        return f" {f}" in f" {blob}" if word_start and not _NO_SPACES.match(f) else f in blob
+
+    hits = sum(1 for f in frags if _in_title(f))
     phrase = min(1.0, hits / 3.0)
     vocab = {w for f in frags for w in f.split() if len(w) > 3}
-    words = sum(1 for w in vocab if w in blob) / len(vocab) if vocab else 0.0
+    words = sum(1 for w in vocab if _in_title(w)) / len(vocab) if vocab else 0.0
     # CJK/Thai/Lao fragments do not split into words, so `vocab` is empty or unhelpful there;
     # the phrase term carries the whole signal in that case, which is correct for those scripts.
     return round(min(1.0, 0.80 * phrase + 0.20 * min(1.0, words * 4)), 4)

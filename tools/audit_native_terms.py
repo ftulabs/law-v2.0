@@ -45,12 +45,12 @@ def load_corpus(economy: str) -> list[str]:
     return [p.verbatim_snippet for p in harness.load_provisions(economy)]
 
 
-def audit(economy: str, texts: list[str]) -> list[tuple[str, str, int, str]]:
+def audit(economy: str, texts: list[str], pillars=(6, 7)) -> list[tuple[str, str, int, str]]:
     """(indicator, term, hits, verdict) for every native term configured for this economy."""
     lowered = [t.lower() for t in texts]
     n = len(lowered)
     rows = []
-    for ind in get_indicators(6) + get_indicators(7):
+    for ind in [i for p in pillars for i in get_indicators(p)]:
         for term in native_terms(ind.indicator_id, economy):
             t = term.lower()
             hits = sum(1 for text in lowered if t in text)
@@ -89,6 +89,8 @@ def main() -> int:
     ap.add_argument("--economy", required=True, help="economy code, e.g. CN or MN")
     ap.add_argument("--suggest", action="store_true",
                     help="also list the corpus's own frequent phrases as replacement candidates")
+    ap.add_argument("--pillars", nargs="*", type=int, default=[6, 7],
+                    help="pillars whose terms are checked (default: 6 7)")
     args = ap.parse_args()
     economy = args.economy.upper()
 
@@ -103,7 +105,7 @@ def main() -> int:
               f"    python -m backend.corpus.cli build --economy {economy}")
         return 1
 
-    rows = audit(economy, texts)
+    rows = audit(economy, texts, args.pillars)
     print(f"{economy}: {len(texts)} provisions, {len(rows)} native terms "
           f"(lang={ECONOMY_QUERY_LANG[economy]})\n")
     width = max(len(t) for _, t, _, _ in rows) if rows else 10

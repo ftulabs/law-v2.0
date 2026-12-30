@@ -195,12 +195,42 @@ NATIVE_QUERY_TERMS: dict[str, dict[str, list[str]]] = {
 }
 
 
-def native_terms(indicator_id: str, economy: str | None) -> list[str]:
-    """Extra query terms for this indicator in the economy's statutory language."""
-    lang = ECONOMY_QUERY_LANG.get((economy or "").upper())
+def lang_terms(indicator_id: str, lang: str | None) -> list[str]:
+    """This indicator's own terms in `lang`, whichever pillar it belongs to. The other ten
+    pillars are in a table of their own (`query_terms_wide_i18n`), never merged into
+    NATIVE_QUERY_TERMS: some lanes flatten that one for pillars 6 and 7."""
     if not lang:
         return []
-    return NATIVE_QUERY_TERMS.get(lang, {}).get(indicator_id, [])
+    own = NATIVE_QUERY_TERMS.get(lang, {}).get(indicator_id)
+    return own if own is not None else _wide(lang).get(indicator_id, [])
+
+
+def _wide(lang: str | None) -> dict[str, list[str]]:
+    from ..config import settings
+    from .query_terms_wide_i18n import WIDE_NATIVE_QUERY_TERMS
+    return WIDE_NATIVE_QUERY_TERMS.get(lang or "", {}) if settings.native_terms_other_pillars else {}
+
+
+def is_wide(indicators) -> bool:
+    """True for a run with none of pillars 6 and 7 in it, i.e. one that must not be searched or
+    ranked with their words. False when the run is empty or the switch is off."""
+    from ..config import settings
+    inds = list(indicators or [])
+    return bool(inds) and settings.native_terms_other_pillars and all(
+        getattr(i, "pillar", None) not in (6, 7, None) for i in inds)
+
+
+def topic_terms(indicators, lang: str | None) -> list[str]:
+    """The short topic words that lead each cell of the other pillars, one list, no repeats."""
+    from .query_terms_wide_i18n import TOPIC_TERMS
+    table = _wide(lang)
+    return list(dict.fromkeys(t for i in indicators or []
+                              for t in table.get(getattr(i, "indicator_id", ""), [])[:TOPIC_TERMS]))
+
+
+def native_terms(indicator_id: str, economy: str | None) -> list[str]:
+    """Extra query terms for this indicator in the economy's statutory language."""
+    return lang_terms(indicator_id, ECONOMY_QUERY_LANG.get((economy or "").upper()))
 
 
 def has_native_terms(economy: str | None) -> bool:

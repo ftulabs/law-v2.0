@@ -60,6 +60,24 @@ def active_for(src: dict) -> bool:
     return enabled() and bool((src or {}).get("queries_by_indicator"))
 
 
+#: Terms per indicator sent to a portal's search from the other pillars' native table: the two
+#: topic words and two phrases. The whole cell is used where a text is read, not searched.
+WIDE_SEARCH_TERMS = 4
+
+
+def with_native_terms(src: dict, economy: str, indicators: Sequence) -> dict:
+    """`src` with the native-language terms of a run over pillars 1-5 or 8-12 as its
+    `queries_by_indicator:`, for the indicators it configures nothing for. The SAME object for a
+    pillar 6-7 run, an economy that legislates in English, and with the switch off."""
+    from ..rdtii.query_terms_i18n import is_wide, native_terms
+    own = src.get("queries_by_indicator") or {}
+    if src.get("terms_from") or not is_wide(indicators):
+        return src
+    add = {i.indicator_id: got[:WIDE_SEARCH_TERMS] for i in indicators
+           if not own.get(i.indicator_id) and (got := native_terms(i.indicator_id, economy))}
+    return {**src, "queries_by_indicator": {**own, **add}} if add else src
+
+
 def _ind_id(ind) -> str:
     return ind if isinstance(ind, str) else getattr(ind, "indicator_id", "")
 
@@ -201,11 +219,10 @@ def pick_terms(src: dict, indicators: Sequence, fallback=None, *,
         else:
             still.extend(inds)
     if still and native_lang:
-        from ..rdtii.query_terms_i18n import NATIVE_QUERY_TERMS
-        native = NATIVE_QUERY_TERMS.get(native_lang, {})
+        from ..rdtii.query_terms_i18n import lang_terms
         rest = []
         for ind in still:
-            got = native.get(_ind_id(ind), [])
+            got = lang_terms(_ind_id(ind), native_lang)
             if got:
                 _add(got[0], [_ind_id(ind)])
             else:

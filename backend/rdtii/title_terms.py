@@ -154,12 +154,16 @@ def name_fragments(indicators) -> list[str]:
     no hand-written name pack: an operative phrase in a title-matching position is exactly the
     mistake this module exists to correct.
     """
-    from .keywords import INDICATOR_SEARCH_TERMS
+    from .keywords import INDICATOR_SEARCH_TERMS, PILLAR_NAME_FRAGMENTS
+    from .query_terms_i18n import is_wide
     out: list[str] = []
     for ind in indicators or []:
         pack = INDICATOR_SEARCH_TERMS.get(getattr(ind, "indicator_id", ""))
         if pack:
             out.extend(pack.get("name", []))
+    if is_wide(indicators):                    # the other pillars keep one pack per pillar
+        for p in dict.fromkeys(i.pillar for i in indicators):
+            out.extend(PILLAR_NAME_FRAGMENTS.get(p, []))
     return out
 
 
@@ -180,8 +184,10 @@ TITLE_LANG: dict[str, str | None] = {
 }
 
 
-def native_fragments(economy: str | None) -> list[str]:
-    """Native-language title fragments for an economy."""
+def native_fragments(economy: str | None, indicators=None) -> list[str]:
+    """Native-language title fragments for an economy. The table above is about pillars 6 and 7;
+    a run over other pillars gets the topic words of its own indicators instead (none for Lao,
+    which has no vocabulary for them yet)."""
     if not economy:
         return []
     code = economy.upper()
@@ -190,4 +196,7 @@ def native_fragments(economy: str | None) -> list[str]:
     else:
         from .query_terms_i18n import ECONOMY_QUERY_LANG
         lang = ECONOMY_QUERY_LANG.get(code)
+    from .query_terms_i18n import is_wide, topic_terms
+    if is_wide(indicators):
+        return topic_terms(indicators, lang)
     return NATIVE_NAME_FRAGMENTS.get(lang or "", [])

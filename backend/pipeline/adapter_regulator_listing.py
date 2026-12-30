@@ -424,7 +424,7 @@ def indicator_terms(src: dict, indicators: Sequence, *, economy: str | None = No
     keeps only the run's indicators.
     """
     from ..rdtii import get_indicators
-    from ..rdtii.query_terms_i18n import NATIVE_QUERY_TERMS
+    from ..rdtii.query_terms_i18n import lang_terms
     from . import per_indicator as PI
     inds = list(indicators)
     if all_pillars:
@@ -448,12 +448,11 @@ def indicator_terms(src: dict, indicators: Sequence, *, economy: str | None = No
             for i in term.indicators:
                 _add(i, term.text)
     lang = (src.get("language") or "").lower()
-    native = NATIVE_QUERY_TERMS.get(lang, {}) if lang and lang != "en" else {}
     for ind in inds:
         iid = getattr(ind, "indicator_id", str(ind))
         for t in getattr(ind, "query_terms", []) or []:
             _add(iid, t)
-        for t in native.get(iid, []):
+        for t in lang_terms(iid, lang):
             _add(iid, t)
     return out
 
@@ -1277,6 +1276,9 @@ def search_regulator_listing(client, src: dict, query: str, economy: Economy, in
     """Adapter entry point (`PortalEnumerator` signature). `query` is unused: the lane walks
     the regulator's listing and screens with its own per-indicator vocabulary."""
     from . import per_indicator as PI
+    from ..rdtii.query_terms_i18n import is_wide
+    if is_wide(indicators):                    # these subject words are those of pillars 6 and 7
+        src = {k: v for k, v in src.items() if k != "title_topics"}
     name = src.get("name") or src.get("base_url") or "regulator"
     if not enabled():
         log(f"{TAG}: {name}: OFF (discovery_regulator_lanes=false)")

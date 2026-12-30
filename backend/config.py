@@ -418,6 +418,10 @@ class Settings(BaseSettings):
     # OFF restores the pillar-keyed behaviour exactly (legacy `queries_p<N>` lists, each
     # adapter's legacy term caps, plain score cut) -- the ablation switch the paper reports.
     discovery_per_indicator: bool = True
+    # Native-language words for pillars 1-5 and 8-12 (`rdtii/query_terms_wide_i18n.py`), in portal
+    # search, title ranking and retrieval. Pillars 6 and 7 do not read them. False = those runs
+    # search in English and rank titles as before 2026-12-30.
+    native_terms_other_pillars: bool = True
     # Optional cap on terms PER INDICATOR (0 = none, the default). Exists only so a portal with
     # a hostile WAF can be throttled; a source can also set `max_terms_per_indicator:`.
     discovery_terms_per_indicator_cap: int = 0

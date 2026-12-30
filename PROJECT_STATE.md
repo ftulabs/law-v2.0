@@ -198,7 +198,17 @@ Priority order. `[ ]` not started · `[~]` in progress · `[x]` done (move to §
     nothing. It now asks about the indicators being run (`screen.plan`); the 6-7 prompt is unchanged.
   - 40 of the 52 other indicators now have a quote check (`rdtii/wide_elements.py`); before, the
     grader's word was enough. The eleven inverted ones and 5.3 have none, on purpose.
-  - Still missing there: native search terms (every language), any graded run, any figure.
+  - Native search terms for those 52 indicators in zh, mn, th, ru, id and pt
+    (`rdtii/query_terms_wide_i18n.py`, 2026-12-30; BUILT, NOT MEASURED). Written by a model, not read by
+    a lawyer or a native speaker. Distinct terms found in texts already fetched, which come from
+    pillar 6-7 runs: zh 206/378, mn 214/366, th 200/370, ru 245/398, id 287/389, pt 95/385.
+    They reach portal search, title ranking, the full-text screens and retrieval. Before, such a run
+    searched in English, and the Thai, Chinese gazette and Chinese listing lanes and the title
+    ranking used the words of pillars 6-7. A pillar 6-7 run is unchanged
+    (`tests/test_wide_native_terms.py`). Off: `NATIVE_TERMS_OTHER_PILLARS=false`.
+    Limits: no Lao terms; in China's gazette and policy library only a title that names the subject
+    is found; pillar 12 asks a portal about 50 terms.
+  - Still missing there: any graded run, any figure.
 - **RUNAWAY ANSWERS AND LOST FLAGS (2026-12-29).** Qwen at times writes on for ever, which looked like a lost
   connection; answers are now capped and what was said is kept, and a request is sent up to four
   times. Screening answers keyed by article number were ignored: 1,190 flags (about 6%) in five

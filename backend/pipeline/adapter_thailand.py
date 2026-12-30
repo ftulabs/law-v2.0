@@ -558,6 +558,23 @@ def _pillars(indicators) -> list[int]:
     return [p for p in got if p in _TITLE_TERMS] or sorted(_TITLE_TERMS)
 
 
+def _vocabulary(indicators) -> tuple[list[str], list[str]]:
+    """(title terms, body terms) of this run. Pillars 6 and 7 have the checked lists above; any
+    other pillar gives each indicator's two topic words to the title search and its next two
+    phrases to the text search."""
+    from ..rdtii.query_terms_i18n import is_wide, native_terms, topic_terms
+    from ..rdtii.query_terms_wide_i18n import TOPIC_TERMS
+    from .per_indicator import WIDE_SEARCH_TERMS
+    if is_wide(indicators):
+        titles = topic_terms(indicators, "th")
+        body = [t for i in indicators
+                for t in native_terms(i.indicator_id, "TH")[TOPIC_TERMS:WIDE_SEARCH_TERMS]]
+        return titles, [t for t in dict.fromkeys(body) if t not in titles]
+    pillars = _pillars(indicators)
+    return (list(dict.fromkeys(t for p in pillars for t in _TITLE_TERMS[p])),
+            list(dict.fromkeys(t for p in pillars for t in _BODY_TERMS.get(p, ()))))
+
+
 def rank_families(rows: list[dict], title_terms, body_hits: dict | None = None
                   ) -> list[tuple[float, list[dict]]]:
     """Group rows into law families and rank them, best first. Pure (tests drive it).
@@ -643,9 +660,7 @@ def search_th_law(client, src: dict, query: str, economy: Economy, indicators: l
         "Referer": "https://www.law.go.th/",
     }
     portal_name = src.get("name", "law.go.th")
-    pillars = _pillars(indicators)
-    title_terms = list(dict.fromkeys(t for p in pillars for t in _TITLE_TERMS[p]))
-    body_terms = list(dict.fromkeys(t for p in pillars for t in _BODY_TERMS.get(p, ())))
+    title_terms, body_terms = _vocabulary(indicators)
 
     def pause():
         if client is not None:
