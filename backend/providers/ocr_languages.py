@@ -258,7 +258,7 @@ PROFILES: dict[str, LangProfile] = {
         language="Portuguese",
     ),
     "LA": LangProfile(
-        script="Lao", rapidocr=None, paddle=None, tesseract="lao", azure=None,
+        script="Lao", rapidocr=None, paddle=None, tesseract="lao+eng", azure=None,
         preferred=(TESSERACT, GOOGLE, VLM), validated=False,
         note=("WEAKEST COVERAGE OF ANY TARGET ECONOMY. No Lao model in PaddleOCR, RapidOCR, "
               "EasyOCR or docTR. Azure Document Intelligence cannot read Lao. Tesseract's lao "

@@ -71,8 +71,8 @@ def ocr_availability(name: str) -> Availability:
     if name == "mock":
         return Availability(True, "always on")
     if name == "tesseract":
-        if not _have("pytesseract", "pdf2image"):
-            return Availability(False, "pip install pytesseract pdf2image + Tesseract/poppler")
+        if not _have("pytesseract", "pypdfium2"):
+            return Availability(False, "pip install pytesseract + the Tesseract program")
         return Availability(True, "ready")
     if name == "paddle":
         if not _have("paddleocr", "paddle", "pypdfium2"):

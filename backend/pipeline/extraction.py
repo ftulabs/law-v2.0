@@ -15,7 +15,7 @@ import re
 from ..rdtii import document_family
 from ..schemas import DiscoveredDoc, Economy, OCRMetrics, Provision
 from . import (annex_outline, clause_outline, flattened_numbers, page_frame, paragraph_outline,
-               thai_outline)
+               thai_outline, lao_outline)
 
 HEADING_MARK = "\x1e"   # font-detected heading sentinel emitted by ocr._pdf_text_layer
 PAGE_MARK = "\x0c"      # page sentinel emitted by ocr._join_pages, as "\x0c<page>\x0c"
@@ -1737,6 +1737,8 @@ def _boundaries(text: str, economy=None, family: str | None = None) -> list[tupl
                     alt = resol
             if len(alt) > len(out):
                 out = alt
+    elif economy == Economy.LA and len(articles := lao_outline.split(text)) >= 3:
+        out = articles
     elif economy in ARTICLE_PATTERNS:
         # Indonesia, Russia, Thailand, Timor-Leste — see ARTICLE_PATTERNS for the evidence
         # behind each pattern. Before this branch existed the four fell through to SECTION_RE,
