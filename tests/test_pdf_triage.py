@@ -103,7 +103,7 @@ def test_lao_has_only_tesseract_offline_and_is_flagged_unvalidated():
     as validated coverage."""
     assert L.ocr_code("rapidocr", "LA") is None
     assert L.ocr_code("azure", "LA") is None
-    assert L.ocr_code("tesseract", "LA") == "lao"
+    assert L.ocr_code("tesseract", "LA") == "lao+eng"
     assert L.best_engine("LA") == L.TESSERACT
     assert not L.is_validated("LA")
 

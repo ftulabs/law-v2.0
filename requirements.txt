@@ -81,7 +81,7 @@ rapidocr_onnxruntime>=1.3  # SCANNED-PDF OCR, pip-only (no system binary), Jetso
                            # bundled scanned sample). Use: --ocr rapidocr
 Pillow>=10.0              # image handling; also used by tools/make_scanned_pdf.py
 # pytesseract>=0.3.10     # alt OCR — requires system Tesseract binary
-# pdf2image>=1.17         # requires poppler
+# pdf2image>=1.17         # Azure OCR only — requires poppler
 # --- PaddleOCR PP-OCRv5 (high-accuracy alt scanned-PDF engine, --ocr paddle) ---
 # Heavy (~1 GB: paddlepaddle). Renders via pypdfium2 (already above), no poppler.
 # On some Windows/CPU builds set enable_mkldnn=False (provider already defaults to it).

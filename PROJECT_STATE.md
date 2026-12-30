@@ -926,6 +926,20 @@ Everything else is retrieval or grading, which is where the budget below bites.
 
 ## §5 Recently done
 
+- [x] **Laos: the gazette's scans are read and cut by article** (2026-12-31). Every law of the
+      LA run gave 0 provisions: no installed engine reads Lao. Of its 25 PDFs, 19 are scans, 3
+      have an unusable text layer (2 legacy font, 1 junk) and 3 are English translations (which
+      were lost too: they were sent back to OCR for not being in Lao). Free Tesseract (`lao+eng`)
+      is now picked for LA where installed: `--build-arg INSTALL_TESSERACT_LAO=1`, or the image
+      `veritrade:lao` built on Sager from `veritrade:arm64`. About 5-6 s a page a core. New
+      `lao_outline.py` cuts "ມາດຕາ N" and puts a misread number right from its neighbours (the
+      quoted text stays as read). All 25 documents now give units; of the 22 read by OCR, 19 have no hole
+      in their article sequence; the three with holes are 36ce (89-91), d287 (28) and the 1991
+      Constitution, which reads badly (57 of 80). One page checked by hand: CER about 4%; the
+      reader writes ໝ/ໜ as ຫມ/ຫນ and drops some tone marks, so Lao search terms must allow it.
+      Not yet done: a graded LA run with the new image.
+      Timor-Leste needs nothing: all 26 documents of its run gave provisions (3,818).
+
 - [x] **China: State Council Gazette lane + a budget defect** (2026-09-29). A web run of CN
       pillar 6 graded THREE documents. (1) `discover_live` cut each portal bucket at
       `max_docs * 3` BEFORE dropping commentary/drafts, and 63 of cac.gov.cn's top 66 were news

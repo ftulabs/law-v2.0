@@ -63,6 +63,16 @@ RUN if [ "$INSTALL_PADDLE" = "1" ]; then \
       || echo "PaddleOCR not available on this platform — RapidOCR is active"; \
     fi
 
+# Lao statutes are published as scans, and Tesseract is the only free reader of the script. Off by
+# default; `docker compose build --build-arg INSTALL_TESSERACT_LAO=1` adds it, and Lao documents
+# then use it without any setting.
+ARG INSTALL_TESSERACT_LAO=0
+RUN if [ "$INSTALL_TESSERACT_LAO" = "1" ]; then \
+      apt-get update && apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-lao \
+      && rm -rf /var/lib/apt/lists/* \
+      && pip install "pytesseract>=0.3.10"; \
+    fi
+
 COPY . .
 
 # .env (API keys, …) is supplied at runtime, never baked in.

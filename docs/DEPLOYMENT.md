@@ -110,6 +110,9 @@ exports out: `docker compose cp veritrade:/app/outputs ./outputs`.
 **Optional:** add PaddleOCR (~1 GB, a second OCR engine) with
 `docker compose build --build-arg INSTALL_PADDLE=1 && docker compose up -d`.
 
+**Optional:** read scanned Lao statutes (free Tesseract, about 6 s a page on two cores) with
+`docker compose build --build-arg INSTALL_TESSERACT_LAO=1 && docker compose up -d`.
+
 ---
 
 ## 3. Path B — Python virtual environment

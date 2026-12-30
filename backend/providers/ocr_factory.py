@@ -83,8 +83,7 @@ def _build(name: str, economy: str | None, azure_endpoint: str | None,
         return MockOCR()
     if name == "tesseract":
         from .ocr_tesseract import TesseractOCR
-        return TesseractOCR(settings.tesseract_cmd, settings.poppler_path,
-                            lang=ocr_code("tesseract", economy) or "eng")
+        return TesseractOCR(settings.tesseract_cmd, lang=ocr_code("tesseract", economy) or "eng")
     if name == "paddle":
         from .ocr_paddle import PaddleOCRProvider
         # Was PaddleOCRProvider() — the constructor's lang="en" default was never overridden,
@@ -116,7 +115,7 @@ def get_ocr_provider(name: str | None = None, azure_endpoint: str | None = None,
     destructive on Thai or Cyrillic.
 
     Azure endpoint/key can be overridden at runtime (dashboard) — other providers read
-    their settings (tesseract path, poppler) from `.env`.
+    their settings (tesseract path) from `.env`.
     """
     from .ocr_languages import VLM, ocr_code, profile_for
 

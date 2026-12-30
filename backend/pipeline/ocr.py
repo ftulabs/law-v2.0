@@ -594,7 +594,10 @@ def _extract_document_text(doc: DiscoveredDoc, ocr_provider: OCRProvider | None 
         # `text_layer_is_the_wrong_script`. Only worth re-reading if OCR has not already run.
         eco = doc.economy.value if hasattr(doc.economy, "value") else doc.economy
         layer_kept = not metrics.used or "hybrid" in (metrics.notes or "")
-        if layer_kept and text_layer_is_the_wrong_script(text, eco):
+        # The Lao gazette also publishes English translations. That layer is readable as it
+        # stands, and a Lao reader run over an English page only returns noise.
+        translation = eco == "LA" and looks_like_english(text)
+        if layer_kept and not translation and text_layer_is_the_wrong_script(text, eco):
             broken = font_map_is_broken(text, eco)
             cov = 0.0 if broken else script_coverage(text, eco)
             ocr_text, ocr_metrics = _run_provider(provider, path)
