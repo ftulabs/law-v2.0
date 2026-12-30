@@ -165,14 +165,15 @@ def _is_connection_error(e: Exception) -> bool:
 def install_guard():
     """Every LocalLLM built in this process goes through one guard. → (guard, settings)"""
     from backend.config import settings
-    from backend.pipeline import absence, mapping, screen
+    from backend.pipeline import absence, mapping, role_step, screen
     from backend.providers import llm_local
     from backend.providers.llm_base import LLMTerminalError
     if settings.llm_provider != "local" or settings.openrouter_api_key or settings.vlm_ocr_api_key:
         raise SystemExit("refusing to start: a paid provider is still configured")
     guard = HostGuard(LLMTerminalError, _is_connection_error, {
         mapping.grading_system(mapping.grader_prompt_version()): "grading",
-        mapping.VERIFY_SYSTEM: "check", absence.SYSTEM: "absence", screen.SYSTEM: "screen"})
+        mapping.VERIFY_SYSTEM: "check", absence.SYSTEM: "absence", screen.SYSTEM: "screen",
+        role_step.SYSTEM: "evidence role"})
     init = llm_local.LocalLLM.__init__
 
     def patched(self, *a, **k):

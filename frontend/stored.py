@@ -1,6 +1,6 @@
 """What is already stored, in the shape the screens ask for it. No drawing here.
 
-"Rows to check" means one thing everywhere in the app: results the pipeline marked
+"Rows to check" means one thing everywhere in the app: core results the pipeline marked
 `pending_review` that no reviewer has decided on. The overview, the researcher's arrival and
 the progress bar all count it with these functions, so they cannot disagree.
 """
@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass, field
 
-from backend import run_reach
+from backend import evidence_role, run_reach
 from backend.schemas import PLACEHOLDER_LAW_NAMES, SUBMITTABLE_STATUSES
 from backend.storage import db, verdicts
 
@@ -28,8 +28,9 @@ def _order(m):
 
 
 def queue(mappings) -> list:
-    """Every row that asks for a person's check, in reading order: by indicator, then law."""
-    return sorted((m for m in mappings if m.review_status.value == "pending_review"
+    """Every row that asks for a person's check, in reading order: by indicator, then law. Extended
+    reference asks for none: nothing rests on it."""
+    return sorted((m for m in evidence_role.split(mappings)[0] if m.review_status.value == "pending_review"
                    and m.law_name not in PLACEHOLDER_LAW_NAMES and not is_no_evidence(m)),
                   key=_order)
 
@@ -72,7 +73,9 @@ def status(economy: str, pillar: int) -> Status:
     run, rows = db.latest_result(economy, pillar)
     if not run or not rows:
         return Status()
-    waiting, done = queue(rows), decided(rows)
+    rows = evidence_role.with_reviewer_moves(rows)
+    waiting = queue(rows)
+    done = decided(waiting)
     left = sum(m.mapping_id not in done for m in waiting)
     covered = {m.indicator_id for m in rows if not is_no_evidence(m) and not is_absence(m)
                and m.review_status.value in SUBMITTABLE_STATUSES}

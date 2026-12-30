@@ -15,16 +15,18 @@ from pathlib import Path
 import pandas as pd
 import streamlit as st
 
-from backend import auth, run_reach
+from backend import auth, evidence_role, run_reach
 from backend.export import export_by_law_csv, export_csv, export_json, export_scored_csv
+from backend.export.csv_export import reference_csv_text, reference_name
 from backend.rdtii.indicators import get_indicator
 from backend.review import workflow
-from backend.schemas import RunResult, SUBMISSION_COLUMNS, SUBMITTABLE_STATUSES, Economy
+from backend.schemas import (EVIDENCE_CORE, EVIDENCE_REFERENCE, SUBMISSION_COLUMNS,
+                             SUBMITTABLE_STATUSES, Economy, RunResult)
 from backend.storage import db, verdicts
 
 from . import evidence, home, matrix, nav, researcher, shell, sourcecheck, stored, theme
 from .findings import ABSENCE_HEADING, split as split_findings
-from .researcher import econ_label, when_text
+from .researcher import REFERENCE_TAB, econ_label, when_text
 
 CSS = """
   .rs-legend{display:flex;flex-wrap:wrap;gap:.3rem 1.3rem;font-size:.86rem;color:var(--ink-soft);
@@ -111,13 +113,13 @@ def render(user) -> None:
         return
 
     reach = db.reach_of(run)
-    mappings = run_reach.withhold(mappings, reach)
+    mappings = evidence_role.with_reviewer_moves(run_reach.withhold(mappings, reach))
     waiting, done = stored.queue(mappings), stored.decided(mappings)
     check = st.session_state.get("check")
     if check and check[0] == run_id:
         row = next((m for m in mappings if m.mapping_id == check[1]), None)
         if row is not None:
-            _check(row, waiting, done, meta, user, run_id)
+            _check(row, waiting, done, meta, user, run_id, evidence_role.split(mappings)[0])
             return
         st.session_state.pop("check", None)
 
@@ -141,10 +143,13 @@ def render(user) -> None:
     kw = {"key": f"result_tabs_{run_id}"} if "key" in inspect.signature(st.tabs).parameters else {}
     tabs = dict(zip(names, st.tabs(list(names), **kw)))
     with tabs["Matrix"]:
-        _matrix(mappings, meta, done, run_id, admin)
+        _matrix(mappings, meta, done, user, run_id, admin)
+    with tabs[REFERENCE_TAB]:
+        _extended_reference([m for m in evidence_role.split(mappings)[1]
+                             if m.review_status.value in SUBMITTABLE_STATUSES], user, run_id)
     if "Needs review" in tabs:
         with tabs["Needs review"]:
-            _review(run_id)
+            _review(run_id, evidence_role.split(mappings)[1])
     if "Details" in tabs:
         with tabs["Details"]:
             _details(mappings)
@@ -191,22 +196,22 @@ def _progress(waiting: list, done, run_id: str) -> None:
         open_check(run_id, upcoming.mapping_id)
 
 
-def _check(m, waiting: list, done, meta, user, run_id: str) -> None:
+def _check(m, waiting: list, done, meta, user, run_id: str, core=()) -> None:
     """One row and the law it quotes, side by side."""
     if st.session_state.pop("_scroll_top", False):
         shell.to_top()
     ids = [x.mapping_id for x in waiting]
     at = ids.index(m.mapping_id) if m.mapping_id in ids else None
-    c = st.columns([1.3, 2.6, .8, .8], vertical_alignment="center")
+    c = st.columns([1.3, 1.6, 1.6, .8, .8], vertical_alignment="center")
     if c[0].button("Back to the matrix", icon=":material/arrow_back:", key="check_back",
                    width="stretch"):
         close_check(run_id, m)
     if at is not None:
         c[1].markdown(f'<p class="vt-small">Row {at + 1} of {len(ids)} to check. '
                       f'{sum(i in done for i in ids)} checked so far.</p>', unsafe_allow_html=True)
-        if c[2].button("Previous", key="check_prev", disabled=at == 0, width="stretch"):
+        if c[3].button("Previous", key="check_prev", disabled=at == 0, width="stretch"):
             open_check(run_id, ids[at - 1])
-        if c[3].button("Skip", key="check_skip", disabled=at == len(ids) - 1, width="stretch"):
+        if c[4].button("Skip", key="check_skip", disabled=at == len(ids) - 1, width="stretch"):
             open_check(run_id, ids[at + 1])
 
     def _after_save() -> None:
@@ -215,13 +220,23 @@ def _check(m, waiting: list, done, meta, user, run_id: str) -> None:
             open_check(run_id, following.mapping_id)
         close_check(run_id, m)
 
+    if any(x is m for x in core):
+        with c[2]:
+            _to_reference_button(m, core, user, run_id, "check_to_ref", then=_after_save)
+
     more = at is not None and next_row(waiting, done | {m.mapping_id}, after=m) is not None
     sourcecheck.section(m, meta, user, run_id, after_save=_after_save,
                         save_label="Save and go to the next row" if more else "Save decision")
 
 
 # ── the matrix ───────────────────────────────────────────────────────────────────────
-def _matrix(mappings, meta, done, run_id: str, admin: bool) -> None:
+def _matrix(mappings, meta, done, user, run_id: str, admin: bool) -> None:
+    core, reference = evidence_role.split(mappings)
+    n = sum(m.review_status.value in SUBMITTABLE_STATUSES for m in reference)
+    if n:
+        st.markdown(f'<p class="vt-small">The matrix shows the provisions that decide each score. '
+                    f'{n:,} related provision{"s are" if n != 1 else " is"} under the tab '
+                    f'<b>{REFERENCE_TAB}</b>.</p>', unsafe_allow_html=True)
     area = st.container()
     with st.expander("Filter rows"):
         f = st.columns(3)
@@ -236,15 +251,104 @@ def _matrix(mappings, meta, done, run_id: str, admin: bool) -> None:
                                   format_func=lambda k: evidence.STATUS_LABEL.get(k, k))
         only_flag = f[2].toggle("Only rules for one sector", key=f"f_sector_{run_id}",
                                 help="Rows whose law applies to a single sector, not in general.")
-    view = [m for m in mappings if m.pillar in topic_f and m.review_status.value in kind_f
-            and (not only_flag or m.scope_flag)]
+    def chosen(rows):
+        return [m for m in rows if m.pillar in topic_f and m.review_status.value in kind_f
+                and (not only_flag or m.scope_flag)]
     inds = matrix.indicator_columns(sorted({m.pillar for m in mappings}))
     with area:
-        _matrix_and_panel(view, inds, done, run_id)
+        _matrix_and_panel(chosen(core), core, inds, done, user, run_id)
     _about(mappings, meta, inds, admin)
 
 
-def _matrix_and_panel(view, inds, done, run_id: str) -> None:
+# ── core evidence and extended reference ─────────────────────────────────────────────
+def _move(m, role: str, user, run_id: str, then=None) -> None:
+    """Save a reviewer's move and show it in its new place, or do `then`."""
+    try:
+        verdicts.record(m, role, reviewer_id=getattr(user, "user_id", "") or "",
+                        reviewer_name=getattr(user, "display_name", "") or "")
+    except Exception as e:  # noqa: BLE001
+        st.error(f"The move could not be saved ({type(e).__name__}). Nothing was changed; "
+                 "please try again.")
+        return
+    if role == EVIDENCE_CORE:
+        st.toast(f"{m.article_section} is now core evidence for {matrix.num(m.indicator_id)}.")
+    else:
+        st.toast(f"{m.article_section} moved to the extended reference of "
+                 f"{matrix.num(m.indicator_id)}.")
+    (then or st.rerun)()
+
+
+def _to_reference_button(m, core, user, run_id: str, key: str, then=None) -> None:
+    """Core to reference. Not for an indicator's last core row: it would be left with none."""
+    if not evidence_role.is_accepted(m):
+        return
+    last = not any(evidence_role.is_accepted(x) and x is not m and x.indicator_id == m.indicator_id
+                   for x in core)
+    if st.button("Move to extended reference", key=key, width="stretch", disabled=last,
+                 icon=":material/low_priority:",
+                 help=(f"This is the only core row for {matrix.num(m.indicator_id)}, so it stays."
+                       if last else "For a provision that is related but not needed to decide this "
+                                    "indicator. It stays readable under the tab Extended reference.")):
+        _move(m, EVIDENCE_REFERENCE, user, run_id, then)
+
+
+def _extended_reference(rows, user, run_id: str) -> None:
+    """One closed section per indicator, with the rows that do not decide it."""
+    if not rows:
+        st.markdown('<p class="vt-small">Every accepted provision of this result is in the matrix.</p>',
+                    unsafe_allow_html=True)
+        return
+    st.markdown('<p class="vt-small">Related provisions that are not needed to decide the score. They '
+                'are not in the matrix, the rows to check or the submission file. Move one to core '
+                'evidence if the score rests on it.</p>',
+                unsafe_allow_html=True)
+    by: dict[str, list] = {}
+    for m in rows:
+        by.setdefault(m.indicator_id, []).append(m)
+    for ind in sorted(by, key=lambda i: [int(x) for x in matrix.num(i).split(".")]):
+        found = sorted(by[ind], key=lambda m: (m.law_name.casefold(), m.article_section))
+        with st.expander(f"{matrix.num(ind)} {get_indicator(ind).title}: extended reference "
+                         f"({len(found)})",
+                         expanded=st.session_state.get(f"ref_open_{run_id}") == ind):
+            _reference_rows(ind, found, user, run_id)
+
+
+@st.fragment
+def _reference_rows(ind: str, found: list, user, run_id: str) -> None:
+    laws = list(dict.fromkeys(m.law_name for m in found))
+    c = st.columns([1.35, 1], gap="medium")
+    # Both boxes are keyed by what they list: under an unchanged key Streamlit keeps showing the old
+    # label after a row has left. The law being read is remembered beside them.
+    kept = f"ref_law_{run_id}_{ind}"
+    law = c[0].selectbox("Law", laws, key=f"{kept}_{len(found)}",
+                         index=laws.index(st.session_state[kept])
+                         if st.session_state.get(kept) in laws else 0,
+                         format_func=lambda n: f"{n} ({sum(m.law_name == n for m in found)})")
+    st.session_state[kept] = law
+    here = [m for m in found if m.law_name == law]
+    m = here[c[1].selectbox("Provision", range(len(here)),
+                            key=f"ref_prov_{run_id}_{ind}_{here[0].mapping_id}_{len(here)}",
+                            format_func=lambda i: here[i].article_section)]
+    if m.evidence_role_reason:
+        st.markdown(f'<p class="vt-small"><b>Why it is here.</b> '
+                    f'{evidence.esc(m.evidence_role_reason)}</p>', unsafe_allow_html=True)
+    b = st.columns([1, 1, 1.2])
+    if b[0].button("Move to core evidence", key=f"ref_up_{run_id}_{ind}", width="stretch",
+                   icon=":material/arrow_upward:"):
+        st.session_state[f"ref_open_{run_id}"] = ind      # the count in its title changes: keep it open
+        _move(m, EVIDENCE_CORE, user, run_id)
+    if b[1].button("Check this quote in the law", key=f"ref_qc_{run_id}_{ind}", width="stretch",
+                   icon=":material/fact_check:"):
+        open_check(run_id, m.mapping_id)
+    st.markdown(f'<div class="evp"><div class="evcite">{evidence.esc(m.article_section)} \u00b7 '
+                f'{evidence.esc(m.law_number or m.economy.value)} \u00b7 {evidence.host(m.source_url)}'
+                f'</div><blockquote{evidence.lang_attr(m.economy.value)}>'
+                f'{evidence.esc(m.verbatim_snippet)}</blockquote>{evidence.translation_html(m)}'
+                f'<p class="why"><b>Why this mapping.</b> {evidence.esc(m.mapping_rationale)}</p></div>',
+                unsafe_allow_html=True)
+
+
+def _matrix_and_panel(view, core, inds, done, user, run_id: str) -> None:
     rows = matrix.build_rows(view, evidence.is_no_evidence, evidence.host, checked=done)
     states = [matrix.column_state(rows, i["id"]) for i in inds]
     covered = sum(1 for n, _ in states if n)
@@ -253,6 +357,7 @@ def _matrix_and_panel(view, inds, done, run_id: str) -> None:
     best = max(measures or absent, key=lambda m: m.confidence_score, default=None)
     default = f"{best.law_name}|{best.indicator_id}" if best else None
     key = f"cell_{run_id}"
+    cells = {f"{m.law_name}|{m.indicator_id}" for m in view}
 
     # The matrix needs 660px to show nine indicators; this split leaves it that much.
     mcol, ecol = st.columns([2, 1.18], gap="medium")
@@ -272,7 +377,9 @@ def _matrix_and_panel(view, inds, done, run_id: str) -> None:
             '<span><i class="x"></i>Dashed, “absent”: the law is cited to show the measure is '
             'not imposed</span><span>\u2713 Checked by a reviewer</span></div>',
             unsafe_allow_html=True)
-    st.session_state[key] = picked or default
+    if picked not in cells:                        # its last row was moved, or filtered out
+        picked = default
+    st.session_state[key] = picked
 
     with ecol:
         cands = matrix.cell_mappings(view, picked or default, evidence.is_no_evidence)
@@ -300,13 +407,15 @@ def _matrix_and_panel(view, inds, done, run_id: str) -> None:
             if st.button("Check this quote in the law", key=f"qc_btn_{run_id}", width="stretch",
                          icon=":material/fact_check:"):
                 open_check(run_id, shown.mapping_id)
+            _to_reference_button(shown, core, user, run_id, f"to_ref_{run_id}")
         if rest:
             st.markdown(rest, unsafe_allow_html=True)
 
 
 def _about(mappings, meta, inds, admin: bool) -> None:
     """Everything true about the run that nobody needs in order to read it."""
-    real, absent, _ = split_findings(mappings, evidence.is_no_evidence)
+    core, reference = evidence_role.split(mappings)
+    real, absent, _ = split_findings(core, evidence.is_no_evidence)
     def n(*kinds):
         return sum(m.review_status.value in kinds for m in real)
     with st.expander("About this result"):
@@ -314,6 +423,7 @@ def _about(mappings, meta, inds, admin: bool) -> None:
                 ("Provisions read", meta.provisions_extracted if meta else "unknown"),
                 ("Accepted with high confidence", n("auto_accepted", "approved", "corrected")),
                 ("Need a check", n("pending_review")),
+                *([("In extended reference", len(reference))] if reference else []),
                 ("Cited as not imposed", sum(m.review_status.value in SUBMITTABLE_STATUSES
                                              for m in absent)),
                 ("Set aside, too weak to use", n("quarantined")),
@@ -338,12 +448,13 @@ def _about(mappings, meta, inds, admin: bool) -> None:
 
 
 # ── administrator tabs ───────────────────────────────────────────────────────────────
-def _review(run_id: str) -> None:
+def _review(run_id: str, reference=()) -> None:
     """Change what the submission file contains: approve, reject or correct a row."""
     st.markdown('<p class="vt-small">Approving, rejecting or correcting here changes the '
                 'submission file. To compare a quote with the law first, use Start checking.</p>',
                 unsafe_allow_html=True)
-    queue = workflow.queue(run_id)
+    aside = {m.mapping_id for m in reference}
+    queue = [m for m in workflow.queue(run_id) if m.mapping_id not in aside]
     if queue:
         st.markdown(f'<div class="kicker" style="margin:.4rem 0 .6rem">{len(queue)} '
                     f'result{"s" if len(queue) != 1 else ""} waiting for a decision</div>',
@@ -387,8 +498,10 @@ def _review(run_id: str) -> None:
 
 
 def _details(mappings) -> None:
+    aside = {m.mapping_id for m in evidence_role.split(mappings)[1]}
     ids = [f"{m.indicator_id} · {m.law_name[:30]} {m.article_section}"
-           + (" · stated absent" if evidence.is_cited_absence(m) else "") for m in mappings]
+           + (" · stated absent" if evidence.is_cited_absence(m) else "")
+           + (" · extended reference" if m.mapping_id in aside else "") for m in mappings]
     idx = st.selectbox("Pick a result to inspect", range(len(mappings)), format_func=lambda i: ids[i])
     m = mappings[idx]
     if evidence.is_no_evidence(m):
@@ -528,8 +641,9 @@ def _download(mappings, meta, run_id: str, admin: bool) -> None:
     has_scores = any(m.raw_score is not None for m in mappings)
     scored_path = export_scored_csv(mappings, run_id, submission_only=sub_only, meta=meta) if has_scores else None
     n_rows = len(pd.read_csv(csv_path, dtype=str))   # records, not lines: quotes span lines
+    ref_text = reference_csv_text(mappings, submission_only=sub_only, meta=meta)
     _exported = split_findings(
-        [m for m in mappings if not sub_only or m.review_status.value in SUBMITTABLE_STATUSES],
+        [m for m in evidence_role.split(mappings)[0] if not sub_only or m.review_status.value in SUBMITTABLE_STATUSES],
         evidence.is_no_evidence)
     st.markdown(f'<div class="kicker">{n_rows} rows · {len(SUBMISSION_COLUMNS)} columns'
                 + (f' · {len(_exported[1])} of them cite a law to show a measure is not imposed'
@@ -541,6 +655,11 @@ def _download(mappings, meta, run_id: str, admin: bool) -> None:
                             file_name=Path(law_path).name, mime="text/csv", width="stretch")
     cols[2].download_button("Evidence JSON", Path(json_path).read_bytes(),
                             file_name=Path(json_path).name, mime="application/json", width="stretch")
+    if ref_text:
+        st.download_button("Extended reference CSV", ref_text.encode("utf-8-sig"),
+                           file_name=reference_name(Path(csv_path).stem) + ".csv", mime="text/csv",
+                           help="The rows left out of the submission file as background, with the "
+                                "reason for each.")
     if scored_path:
         cols[3].download_button("Scored CSV", Path(scored_path).read_bytes(),
                                 file_name=Path(scored_path).name, mime="text/csv", width="stretch")

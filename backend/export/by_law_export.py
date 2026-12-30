@@ -13,7 +13,7 @@ import io
 import re
 from pathlib import Path
 
-from .. import run_reach
+from .. import evidence_role, run_reach
 from ..config import settings
 from ..rdtii import codes
 from ..schemas import (PLACEHOLDER_LAW_NAMES, SUBMISSION_COLUMNS, SUBMITTABLE_STATUSES,
@@ -42,7 +42,7 @@ def group(mappings: list[EvidenceMapping]) -> list[list[EvidenceMapping]]:
 
 def by_law_text(mappings: list[EvidenceMapping], submission_only: bool = True,
                 meta: RunMeta | None = None) -> str:
-    rows = [m for m in run_reach.withhold(mappings, run_reach.of(meta))
+    rows = [m for m in evidence_role.split(run_reach.withhold(mappings, run_reach.of(meta)))[0]
             if not submission_only or m.review_status.value in SUBMITTABLE_STATUSES]
     buf = io.StringIO()
     w = csv.DictWriter(buf, fieldnames=BY_LAW_COLUMNS, quoting=csv.QUOTE_ALL, lineterminator="\r\n")

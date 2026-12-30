@@ -20,7 +20,7 @@ from backend import auth
 from backend.pipeline import orchestrator
 from backend.schemas import ECONOMY_UN_NAME, Economy
 
-from . import runview
+from . import runview, stored
 
 
 @dataclass
@@ -155,7 +155,7 @@ def _work(job: Job) -> None:
             _file(job, result)
             job.run_id = result.meta.run_id
             job.reach = result.meta.reach
-            waiting = sum(m.review_status.value == "pending_review" for m in result.mappings)
+            waiting = len(stored.queue(result.mappings))
             with job.lock:
                 job.view["sub"] = f"{len(result.mappings)} rows recorded, {waiting} need a check"
             job.served_from_cache = getattr(result.meta, "served_from_cache", None)

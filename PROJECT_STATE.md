@@ -185,6 +185,16 @@ Priority order. `[ ]` not started · `[~]` in progress · `[x]` done (move to §
   consolidation renamed the directions the gold cites; Thai gazette PDFs had a garbled text
   layer (title-only screening; repaired 2026-12-23, `thai_text.py`, screening not re-measured). **Nothing in the discovery work has been graded end to end —
   the 93/448 hit baseline is unchanged until a full run on `ml`.**
+- **CORE EVIDENCE AND EXTENDED REFERENCE (owner's decision 2026-12-30; BUILT, NOT MEASURED).** Rows
+  stay one per provision. A provision that only mentions the subject, or that the analyst may not need
+  to decide the indicator's score, goes to that indicator's extended reference, for all 12 pillars.
+  The grading model decides after the quote check (`pipeline/role_step.py`), doubt means reference;
+  a failed call leaves rows core, and an indicator never loses its last core row (that one goes to
+  review). Core rows make the submission CSV, matrix, counts and score; the rest go to
+  `ExtendedReference_*.csv` with a reason. The JSON holds all. Reviewers' moves are stored with their
+  verdicts and hold in later runs. Off: `EVIDENCE_ROLE_ENABLED=false`.
+  Stored results: `python tools/mark_evidence_role.py <run json>... --out DIR` (`--plan` only counts:
+  AU 67 calls, IN 421, RU 66, MN 28). To measure: how many panel answers leave the core rows.
 - **WHAT A ROW MEANS, AND THE OTHER TEN PILLARS (2026-12-30; built and unit-tested, NOT graded: Sager,
   which runs the graded runs, has been off the network since about 21:37 on 29 December).**
   - The template orders one row per PROVISION; ESCAP's Database has one row per LAW under an indicator,
