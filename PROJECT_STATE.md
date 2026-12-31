@@ -109,6 +109,17 @@ Priority order. `[ ]` not started · `[~]` in progress · `[x]` done (move to §
 > ablation. The DTRI benchmark is already built under `research/benchmark/`. Plan re-cut:
 > `docs/next-direction-2026-12.md` §7.
 
+- **All twelve pillars, one indicator at a time (team decision 2026-12-30).** One row per provision
+  stays; a provision that only mentions the subject goes to that indicator's extended reference.
+  Measured 2027-01-01. **Pillars 6-7**, measures of the dev split found in the nine graded economies:
+  215 of 362 (RU 19/28, AU 13/21, IN 37/60, MN 2/7, TH 42/66, MY 22/38, ID 35/74, SG 15/21, CN 30/47);
+  LA has not been graded. **Extended reference** (`EVIDENCE_ROLE_ENABLED`) on AU, RU, MN and IN: main rows
+  2,188 to 1,356, items found 71 to 70. **The ten other pillars, find and split only**
+  (`tools/score_collected.py`, same nine economies, no model): of 1,240 items 405 are ready, 798 lack
+  the law, 21 lack the article, 15 were not received, 1 was cut by length only. Pillar 10 is weakest
+  (6 of 129). Finding is the gap, not splitting: general laws (customs, criminal, civil, companies,
+  labour) are never searched for, minor resolutions fill Mongolia's places, China's principal
+  statutes come from old Gazette issues. Being worked on. No pillar outside 6-7 has been graded yet.
 - **Stage ledger, benchmark dev split, 448 items, runs of 2026-09-29/30** (`tools/stage_ledger.py`,
   `logs/stage_ledger_benchmark-dev_20261219-022916.md`, law identity in
   `backend/eval/law_identity.py`): **hit 93 · wrong indicator 72 · graded away 1 · law in the
