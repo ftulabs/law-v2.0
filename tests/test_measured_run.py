@@ -152,3 +152,28 @@ def test_the_parent_kills_a_run_over_the_memory_limit_and_reports_a_normal_exit(
         assert time.time() - t0 < 30
         ok = [sys.executable, "-c", "import os, sys; sys.exit(int(os.environ['OMP_NUM_THREADS']))"]
         assert mr.run_watched(ok, f, dict(mr.os.environ), 2, .1) == mr.THREADS
+
+
+def test_two_runs_share_the_hosts_places(tmp_path, monkeypatch):
+    import threading
+    import time as t
+    monkeypatch.setenv("LLM_SLOTS_DIR", str(tmp_path / "slots"))
+    lock, now, most = threading.Lock(), [0], [0]
+
+    def call(system, user):
+        with lock:
+            now[0] += 1
+            most[0] = max(most[0], now[0])
+        t.sleep(0.03)
+        with lock:
+            now[0] -= 1
+        return {"ok": 1}
+
+    guards = [mr.HostGuard(RuntimeError, lambda e: False, clock=lambda: True, limit=3).wrap(call)
+              for _ in range(2)]                       # as two processes would build them
+    ts = [threading.Thread(target=guards[i % 2], args=("s", "u")) for i in range(16)]
+    for x in ts:
+        x.start()
+    for x in ts:
+        x.join(20)
+    assert now[0] == 0 and 1 <= most[0] <= 3

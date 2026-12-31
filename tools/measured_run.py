@@ -45,8 +45,10 @@ run is starved, because a native OCR call keeps the interpreter lock while it al
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
+import random
 import re
 import subprocess
 import sys
@@ -97,6 +99,35 @@ def isolate(out: Path) -> None:
 
 
 # ─────────────────────────── the guard ───────────────────────────
+class SharedSlots:
+    """`limit` places counted over every process that names the same folder (`LLM_SLOTS_DIR`), so
+    that two runs side by side still send the host no more than one run may. A place is a lock on a
+    file: the system frees it when its process dies."""
+
+    def __init__(self, folder: str, limit: int, sleep=time.sleep):
+        from filelock import FileLock
+        Path(folder).mkdir(parents=True, exist_ok=True)
+        self.files = [str(Path(folder) / f"slot{i:02d}.lock") for i in range(limit)]
+        self.lock_type, self.sleep = FileLock, sleep
+        self.held = threading.local()
+
+    def __enter__(self):
+        from filelock import Timeout
+        while True:
+            for f in random.sample(self.files, len(self.files)):
+                lock = self.lock_type(f, timeout=0)
+                try:
+                    lock.acquire()
+                except Timeout:
+                    continue
+                self.held.lock = lock
+                return self
+            self.sleep(0.2)
+
+    def __exit__(self, *_):
+        self.held.lock.release()
+
+
 class HostGuard:
     """Wraps a provider's `complete_json` with the host's rules and counts what went through."""
 
@@ -105,6 +136,8 @@ class HostGuard:
         self.terminal, self.is_connection_error = terminal, is_connection_error
         self.kinds, self.clock, self.sleep = kinds or {}, clock, sleep
         self.slots, self.lock = threading.BoundedSemaphore(limit), threading.Lock()
+        folder = os.environ.get("LLM_SLOTS_DIR", "").strip()
+        self.shared = SharedSlots(folder, limit) if folder else contextlib.nullcontext()
         self.halted = ""                     # "" | "connection" | "window"
         self.detail = ""
         self.sent, self.failed, self.retried = Counter(), Counter(), Counter()
@@ -122,7 +155,7 @@ class HostGuard:
         def guarded(system: str, user: str):
             kind = self.kinds.get(system, "other")
             # The slot is kept while waiting, so a host in trouble is asked less, not more.
-            with self.slots:
+            with self.slots, self.shared:
                 for wait in (*RETRY_WAITS, None):
                     if not self.halted and not self.clock():
                         self._halt("window", f"the {OPEN_HOUR}:00-0{CLOSE_HOUR}:00 window closed")
