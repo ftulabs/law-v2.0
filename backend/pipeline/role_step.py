@@ -48,6 +48,9 @@ SYSTEM = (
 
 #: Only where the methodology, or the panel's legal expert, asks for something of its own.
 GUIDANCE = {
+    "P6-I2": (
+        "core also: a duty to keep a copy, or statements drawn from the records, in the country when "
+        "the originals may be kept abroad."),
     "P7-I1": (
         "The analyst lists ALL provisions that prove the framework is comprehensive, possibly across "
         "several laws. core: scope and application, key definitions, principles, lawful bases and "
@@ -60,8 +63,8 @@ GUIDANCE = {
         "reference: detailed technical controls and housekeeping, and a one-off mention in a law about "
         "something else."),
     "P7-I5": (
-        "core: a power of a public body to obtain personal data held by others; say in the reason "
-        "whether a court order is needed. reference: record keeping, routine reporting, internal "
+        "core: a power of a public body to obtain personal data held by others, or to authorise or "
+        "order that it be obtained or intercepted; say in the reason whether a court order is needed. reference: record keeping, routine reporting, internal "
         "sharing between public bodies."),
 }
 
