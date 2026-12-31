@@ -113,13 +113,22 @@ Priority order. `[ ]` not started · `[~]` in progress · `[x]` done (move to §
   stays; a provision that only mentions the subject goes to that indicator's extended reference.
   Measured 2027-01-01. **Pillars 6-7**, measures of the dev split found in the nine graded economies:
   215 of 362 (RU 19/28, AU 13/21, IN 37/60, MN 2/7, TH 42/66, MY 22/38, ID 35/74, SG 15/21, CN 30/47);
-  LA has not been graded. **Extended reference** (`EVIDENCE_ROLE_ENABLED`) on AU, RU, MN and IN: main rows
-  2,188 to 1,356, items found 71 to 70. **The ten other pillars, find and split only**
+  LA ran end to end for the first time (25 documents, 61 accepted: 32 main, 29 reference; no key to
+  compare; its data-protection law was not found, so its "no provision" rows are not findings).
+  **Extended reference** (`EVIDENCE_ROLE_ENABLED`), the nine economies: main rows 5,909 to 3,848,
+  items found 215 to 206. **The ten other pillars, find and split only**
   (`tools/score_collected.py`, same nine economies, no model): of 1,240 items 405 are ready, 798 lack
   the law, 21 lack the article, 15 were not received, 1 was cut by length only. Pillar 10 is weakest
   (6 of 129). Finding is the gap, not splitting: general laws (customs, criminal, civil, companies,
   labour) are never searched for, minor resolutions fill Mongolia's places, China's principal
-  statutes come from old Gazette issues. Being worked on. No pillar outside 6-7 has been graded yet.
+  statutes come from old Gazette issues. Being worked on. **Pillar 4 graded** (first outside 6-7;
+  measures found in the main rows): RU 9/17, ID 10/26, MN 4/13, CN 3/15; TH and AU not yet. MN's
+  misses are its Copyright Act (not found), CN's an old text with other article numbers, ID's mostly
+  neighbouring articles of a law we do cite. **One search per indicator** (`DISCOVERY_UNIT=indicator`)
+  against one per pillar, P3/P4/P9/P10 of MN, RU, AU, MY, 211 items: 69 ready against 71, so the
+  default stays `pillar`. **Two scoring defects fixed 2027-01-01** (`backend/eval/gold_items.py`; pillars
+  6-7 unaffected): 4.01 and 4.1 were read as one indicator, and a 0 under 4.2/4.6 (remedies exist)
+  was read as an absence. Any pillar-4 score computed before that date is void.
 - **Stage ledger, benchmark dev split, 448 items, runs of 2026-09-29/30** (`tools/stage_ledger.py`,
   `logs/stage_ledger_benchmark-dev_20261219-022916.md`, law identity in
   `backend/eval/law_identity.py`): **hit 93 · wrong indicator 72 · graded away 1 · law in the

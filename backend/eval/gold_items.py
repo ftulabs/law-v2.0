@@ -47,7 +47,7 @@ ISO3_TO_CODE = {
     "THA": "TH", "RUS": "RU", "IDN": "ID", "LAO": "LA", "TLS": "TL",
 }
 
-_IND_RE = re.compile(r"^\s*P?(\d{1,2})\s*[.\-]\s*I?(\d{1,2})\s*$", re.I)
+_IND_RE = re.compile(r"^\s*P?(\d{1,2})\s*[.\-]\s*I?(\d{1,2}(?:\.\d{1,2})?)\s*$", re.I)
 _BENCH_DATE_DIR = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 
@@ -56,15 +56,19 @@ class GoldSourceUnavailable(FileNotFoundError):
 
 
 def norm_indicator(raw: str) -> str | None:
-    """'6.1' / 'P6-I1' / 'p6.i1' → 'P6-I1'. None for anything that is not an indicator id."""
+    """'6.1' / 'P6-I1' / 'p6.i1' → 'P6-I1'. None for anything that is not an indicator id.
+
+    The part after the pillar is kept as WRITTEN: 4.01 (patent applications) and 4.1 (trade
+    secrets) are two indicators, and read as a number they were one, so a row filed under either
+    counted for the other. Same for 12.01, and 12.4.1 keeps its last part."""
     m = _IND_RE.match(raw or "")
-    return f"P{int(m.group(1))}-I{int(m.group(2))}" if m else None
+    return f"P{int(m.group(1))}-I{m.group(2)}" if m else None
 
 
 def _is_inverted(indicator_id: str) -> bool:
-    from ..rdtii import get_rubric
-    rb = get_rubric(indicator_id)
-    return bool(rb and rb.inverted)
+    from ..rdtii import is_inverted
+    code = re.sub(r"^P(\d+)-I", r"\1.", indicator_id)      # the other ten pillars go by code: 4.6
+    return is_inverted(indicator_id) or is_inverted(code)
 
 
 def finding_kind(score: float | None, indicator_id: str, inverted: bool | None = None,
@@ -230,7 +234,9 @@ def _benchmark_items(splits: set[str] | None, economies: set[str] | None,
             score = None
         finding = (r.get("finding") or "").strip()
         inv = (r.get("inverted") or "").strip().lower()
-        kind = finding_kind(score, ind, {"true": True, "false": False}.get(inv),
+        # The table derives its flag from titles that start with "Lack of". 4.6 does not, yet the
+        # Methodology scores it 0 when the procedures and remedies EXIST: the rubric adds those.
+        kind = finding_kind(score, ind, True if inv == "true" else _is_inverted(ind),
                             says_absent=finding == "no_restriction" and not _is_inverted(ind))
         out.append(GoldItem(
             item_id=r.get("item_id") or "", source="benchmark", split=r.get("split") or "",

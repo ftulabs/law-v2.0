@@ -36,6 +36,23 @@ def test_norm_indicator_forms():
     assert norm_indicator("Pillar 6") is None
 
 
+def test_indicator_codes_are_text_so_4_01_is_not_4_1():
+    assert norm_indicator("4.01") == "P4-I01" != norm_indicator("4.1") == "P4-I1"
+    assert norm_indicator("P4-I01") == "P4-I01"
+    assert norm_indicator("12.01") == "P12-I01"
+    assert norm_indicator("12.10") == "P12-I10"
+    assert norm_indicator("12.4.1") == "P12-I4.1"
+
+
+def test_a_framework_found_is_a_measure_on_every_inverted_indicator():
+    from backend.eval.gold_items import finding_kind
+    for ind in ("P4-I1", "P4-I2", "P4-I6", "P7-I1", "P8-I1", "P12-I9"):
+        assert finding_kind(0.0, ind) == "measure", ind
+        assert finding_kind(1.0, ind) == "absence", ind
+    for ind in ("P4-I01", "P4-I9", "P6-I1", "P12-I01"):
+        assert finding_kind(0.0, ind) == "absence", ind
+
+
 def test_name_key_folds_thai_digits_and_buddhist_era_year():
     a = sl.name_key("พระราชบัญญัติทดสอบ พ.ศ. ๒๕๕๐")
     b = sl.name_key("Test Act B.E.2550 (พระราชบัญญัติทดสอบ พ.ศ. 2550)")
