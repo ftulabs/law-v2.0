@@ -140,8 +140,9 @@ def _good(resp: httpx.Response) -> bool:
 def _copy(r: httpx.Response) -> httpx.Response:
     """A fresh object over the same bytes: an adapter may set the encoding of the one it got."""
     new = httpx.Response(r.status_code, content=r.content, request=r.request,
-                         headers=[(k, v) for k, v in r.headers.multi_items()
-                                  if k.lower() not in _DROP],
+                         # bytes: a file name in Cyrillic cannot be written back as text
+                         headers=[(k, v) for k, v in r.headers.raw
+                                  if k.lower().decode("ascii", "ignore") not in _DROP],
                          default_encoding=r.default_encoding)
     new.history = list(r.history)
     return new

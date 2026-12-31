@@ -471,3 +471,18 @@ def test_a_job_says_and_passes_on_what_it_is_limited_to(monkeypatch):
     job = runner.Job("u", "run", "SG", [6], [runner.Pass("A", "mock")], "mock")
     runner._work(job)
     assert "indicators" not in asked and job.label.endswith("topic 6")
+
+
+def test_a_page_with_a_native_file_name_in_its_headers_is_copied():
+    """legalinfo.mn names the export in Cyrillic; copying the answer raised, and every pass over
+    Mongolia came back with no law."""
+    import httpx
+
+    from backend.pipeline import run_requests
+    name = "attachment; filename=ХУУЛЬ.doc".encode()
+    page = httpx.Response(200, content=b"text", headers=[(b"Content-Disposition", name),
+                                                         (b"Content-Encoding", b"identity")],
+                          request=httpx.Request("GET", "https://legalinfo.mn/x"))
+    got = run_requests._copy(page)
+    assert got.content == b"text" and dict(got.headers.raw)[b"Content-Disposition"] == name
+    assert "content-encoding" not in got.headers
