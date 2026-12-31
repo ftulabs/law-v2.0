@@ -2123,6 +2123,14 @@ def discover_live(economy: Economy, pillar: int | None = None,
             f"floor {settings.discovery_indicator_floor} per indicator)")
         PI.summarize(kept, terms_fired, ind_order, log, label=economy.value,
                      unit_of=_budget_key if section_unit else None)
+    # The general law that carries the measure rarely has the indicator's words in its name; the
+    # principal law of each kind the indicators need is looked up by name and added to the rest.
+    from . import law_kinds                                          # noqa: PLC0415
+    if law_kinds.on(indicators) and not explicit_budget:
+        from . import run_requests                                   # noqa: PLC0415
+        with run_requests.client(timeout=settings.crawl_timeout_seconds, headers=_headers(),
+                                 follow_redirects=True, verify=tls.context()) as client:
+            kept = law_kinds.add(economy, sources, indicators, kept, client, log)
     # AFTER the cut, so that every law kept brings what amended or replaced it: before it, the
     # present health Act (UU 17/2023) stood at rank 1,099 of 1,381 while the Act it repealed was
     # kept (2026-12-27). Only instruments added, beyond the budget, `max_added` at most.

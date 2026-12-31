@@ -593,6 +593,10 @@ def _pillars(indicators) -> list[int]:
     return [p for p in got if p in _TITLE_TERMS] or sorted(_TITLE_TERMS)
 
 
+#: A text search answering with at most this many rows counts in full; with more, in proportion.
+BODY_ROWS_FULL = 40
+
+
 def _vocabulary(indicators) -> tuple[list[str], list[str]]:
     """(title terms, body terms) of this run. Pillars 6 and 7 have the checked lists above; any
     other pillar gives each indicator's two topic words to the title search and its next two
@@ -663,6 +667,81 @@ def with_term_floor(laws: list[tuple[str, str]], terms, limit: int) -> list[str]
     return [k for k, _ in laws if k in kept]
 
 
+def request_headers(api_key: str) -> dict:
+    return {
+        "User-Agent": settings.crawl_user_agent,
+        "Accept-Language": settings.crawl_accept_language,
+        "x-api-key": api_key,
+        "Content-Type": "application/json",
+        "Origin": "https://www.law.go.th",
+        "Referer": "https://www.law.go.th/",
+    }
+
+
+def law_doc(client, api_base: str, headers: dict, group: list, score: float, economy: Economy,
+            portal_name: str, log: Log, pause=lambda: None) -> DiscoveredDoc | None:
+    """One law out of `group` ([(score, its rows)], one entry per id the portal files it under):
+    its articles read and put into the fetch cache. None when the portal holds no text of it."""
+    feed = f"{api_base}/dga-user-service-phase2/law"
+    pick, text, n = None, "", 0
+    for _s, fam in group:
+        head = _principal(fam)
+        tid = head.get("table_of_law_id") or head.get("law_id")
+        text, n, used_network = _fetch_detail(client, api_base, headers, tid,
+                                              head.get("law_id"), log)
+        if used_network:
+            pause()
+        if n:
+            pick = (head, fam)
+            break
+    details = [f"{feed}/detail/{h.get('table_of_law_id') or h.get('law_id')}"
+               for h in (_principal(f) for _s, f in group)]
+
+    def read_another_way():                       # so a lost detail page cost no law
+        for u in details:
+            if portal.ledger().laws.get(u):
+                portal.law_asked(u, lost=False)
+    if pick is not None:
+        read_another_way()
+    if pick is None:
+        # No article items under any id: the longest content_all any of them carries,
+        # unchanged (the pre-2026-09-26 behaviour).
+        bodies = [((r.get("content_all") or "").strip(), fam)
+                  for _s, fam in group for r in fam]
+        text, fam = max(bodies, key=lambda b: len(b[0]), default=("", group[0][1]))
+        if not text:
+            # Nothing in the API at all. Many rows still point at their Royal Gazette
+            # publication (`announce_url`, ratchakitcha.soc.go.th). Measured 2026-09-26:
+            # all six National Cybersecurity Committee notifications — which the panel
+            # cites for 7.2 — have no text and no items here, and each has a Gazette PDF
+            # with a text layer. Emitted as that PDF, the ordinary fetch/extract chain
+            # reads it; nothing is seeded, because there is nothing to seed.
+            pdf = next((r.get("announce_url") for _s, f in group for r in f
+                        if str(r.get("announce_url") or "").lower().endswith(".pdf")), None)
+            head = _principal(group[0][1])
+            if not pdf:
+                log(f"[th_law_api] no text for {_title(head)[:60]} — skipped")
+                return None
+            read_another_way()
+            log(f"[th_law_api] {score:.3f} {_title(head)[:70]} — Royal Gazette PDF")
+            return portal.make_doc(economy, pdf, _title(head), portal_name,
+                                   score=score, amendment_date=_iso_date(head))
+        pick = (_principal(fam), fam)
+        read_another_way()
+    head = pick[0]
+    title = _title(head)
+    doc = portal.make_doc(economy, _detail_url(head), title, portal_name,
+                          fmt=DocFormat.TEXT, score=score, amendment_date=_iso_date(head))
+    try:
+        from .fetch import seed_cache
+        seed_cache(doc.source_url, text.encode("utf-8"), "text/plain", log=lambda _m: None)
+    except Exception as exc:                      # noqa: BLE001 — discovery still stands
+        log(f"[th_law_api] could not seed cache for {doc.doc_id}: {type(exc).__name__}")
+    shape = f"{n} articles" if n else "whole text, no article items"
+    log(f"[th_law_api] {score:.3f} {title[:70]} — {shape}")
+    return doc
+
+
 def search_th_law(client, src: dict, query: str, economy: Economy, indicators: list,
                   log: Log) -> list[DiscoveredDoc]:
     """Adapter entry point (`PortalEnumerator` signature). `query` is unused: this adapter
@@ -688,16 +767,11 @@ def search_th_law(client, src: dict, query: str, economy: Economy, indicators: l
         log(f"[th_law_api] robots refuses {feed} — {why}")
         portal.robots_refused(feed, why, whole_list=True)
         return []
-    headers = {
-        "User-Agent": settings.crawl_user_agent,
-        "Accept-Language": settings.crawl_accept_language,
-        "x-api-key": api_key,
-        "Content-Type": "application/json",
-        "Origin": "https://www.law.go.th",
-        "Referer": "https://www.law.go.th/",
-    }
+    headers = request_headers(api_key)
     portal_name = src.get("name", "law.go.th")
     title_terms, body_terms = _vocabulary(indicators)
+    from ..rdtii.query_terms_i18n import is_wide                    # noqa: PLC0415
+    wide = is_wide(indicators)
 
     def pause():
         if client is not None and not run_requests.replayed():
@@ -718,8 +792,12 @@ def search_th_law(client, src: dict, query: str, economy: Economy, indicators: l
         if got is not None:
             answered += 1
             rows.extend(got)
+            # A word found in hundreds of laws says little about any of them: "service provider"
+            # (250 rows, the most one answer holds) filled pillar 4 with tax and securities
+            # notices. The checked phrases of pillars 6 and 7 count as they always did.
+            weight = min(1.0, BODY_ROWS_FULL / len(got)) if wide and got else 1
             for tid in {r.get("table_of_law_id") for r in got}:
-                body_hits[tid] = body_hits.get(tid, 0) + 1
+                body_hits[tid] = body_hits.get(tid, 0) + weight
             log(f"[th_law_api] body {term!r}: {len(got)} rows")
         pause()
     if not answered:
@@ -739,66 +817,10 @@ def search_th_law(client, src: dict, query: str, economy: Economy, indicators: l
     out: list[DiscoveredDoc] = []
     for key in with_term_floor([(k, _title(_principal(g[0][1]))) for k, g in laws.items()],
                                title_terms, budget):
-        group = laws[key]
-        score = group[0][0]
-        pick, text, n = None, "", 0
-        for _s, fam in group:
-            head = _principal(fam)
-            tid = head.get("table_of_law_id") or head.get("law_id")
-            text, n, used_network = _fetch_detail(client, api_base, headers, tid,
-                                                  head.get("law_id"), log)
-            if used_network:
-                pause()
-            if n:
-                pick = (head, fam)
-                break
-        details = [f"{feed}/detail/{h.get('table_of_law_id') or h.get('law_id')}"
-                   for h in (_principal(f) for _s, f in group)]
-
-        def read_another_way():                       # so a lost detail page cost no law
-            for u in details:
-                if portal.ledger().laws.get(u):
-                    portal.law_asked(u, lost=False)
-        if pick is not None:
-            read_another_way()
-        if pick is None:
-            # No article items under any id: the longest content_all any of them carries,
-            # unchanged (the pre-2026-09-26 behaviour).
-            bodies = [((r.get("content_all") or "").strip(), fam)
-                      for _s, fam in group for r in fam]
-            text, fam = max(bodies, key=lambda b: len(b[0]), default=("", group[0][1]))
-            if not text:
-                # Nothing in the API at all. Many rows still point at their Royal Gazette
-                # publication (`announce_url`, ratchakitcha.soc.go.th). Measured 2026-09-26:
-                # all six National Cybersecurity Committee notifications — which the panel
-                # cites for 7.2 — have no text and no items here, and each has a Gazette PDF
-                # with a text layer. Emitted as that PDF, the ordinary fetch/extract chain
-                # reads it; nothing is seeded, because there is nothing to seed.
-                pdf = next((r.get("announce_url") for _s, f in group for r in f
-                            if str(r.get("announce_url") or "").lower().endswith(".pdf")), None)
-                head = _principal(group[0][1])
-                if not pdf:
-                    log(f"[th_law_api] no text for {_title(head)[:60]} — skipped")
-                    continue
-                out.append(portal.make_doc(economy, pdf, _title(head), portal_name,
-                                           score=score, amendment_date=_iso_date(head)))
-                read_another_way()
-                log(f"[th_law_api] {score:.3f} {_title(head)[:70]} — Royal Gazette PDF")
-                continue
-            pick = (_principal(fam), fam)
-            read_another_way()
-        head = pick[0]
-        title = _title(head)
-        doc = portal.make_doc(economy, _detail_url(head), title, portal_name,
-                              fmt=DocFormat.TEXT, score=score, amendment_date=_iso_date(head))
-        try:
-            from .fetch import seed_cache
-            seed_cache(doc.source_url, text.encode("utf-8"), "text/plain", log=lambda _m: None)
-        except Exception as exc:                      # noqa: BLE001 — discovery still stands
-            log(f"[th_law_api] could not seed cache for {doc.doc_id}: {type(exc).__name__}")
-        shape = f"{n} articles" if n else "whole text, no article items"
-        log(f"[th_law_api] {score:.3f} {title[:70]} — {shape}")
-        out.append(doc)
+        doc = law_doc(client, api_base, headers, laws[key], laws[key][0][0], economy,
+                      portal_name, log, pause)
+        if doc is not None:
+            out.append(doc)
     return out
 
 

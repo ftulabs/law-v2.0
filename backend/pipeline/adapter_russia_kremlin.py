@@ -152,6 +152,22 @@ def _score(row: dict, indicators: list) -> float:
     return round(max(0.05, score - (0 if row["in_title"] else 0.02 * (1 + row["rank"]))), 4)
 
 
+def newest_copy(ask, copies: list[dict]) -> tuple[tuple[str, str, str] | None, int]:
+    """((edition, url, html) of the copy amended last, how many copies are repealed)."""
+    best, repealed = None, 0
+    for copy in copies:
+        url = print_url(copy["nd"])
+        resp = ask(url, tries=2)
+        portal.law_asked(url, lost=resp is None)
+        if resp is None or is_repealed(resp.text):
+            repealed += resp is not None
+            continue
+        found = (edition_date(resp.text) or "", url, resp.text)
+        if best is None or found[0] > best[0]:
+            best = found
+    return best, repealed
+
+
 def search_ru_kremlin(client, src: dict, query: str, economy: Economy, indicators: list,
                       log: Log) -> list[DiscoveredDoc]:
     """Adapter entry point. Terms, ranking and the treatment of amending laws are those of
@@ -234,17 +250,8 @@ def search_ru_kremlin(client, src: dict, query: str, economy: Economy, indicator
         if row["designation"] in done:
             continue
         done.add(row["designation"])
-        best = None                            # (edition, url, html) of the copy amended last
-        for copy in twins[row["designation"]]:
-            url = print_url(copy["nd"])
-            resp = ask(url, tries=2)
-            portal.law_asked(url, lost=resp is None)
-            if resp is None or is_repealed(resp.text):
-                repealed += resp is not None
-                continue
-            found = (edition_date(resp.text) or "", url, resp.text)
-            if best is None or found[0] > best[0]:
-                best = found
+        best, gone = newest_copy(ask, twins[row["designation"]])
+        repealed += gone
         if best is None:
             continue
         edition, url, html = best

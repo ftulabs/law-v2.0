@@ -422,6 +422,11 @@ class Settings(BaseSettings):
     # about as many documents as the two pillar passes. A fixed figure cannot do that, because
     # a pillar gets 22 places in Mongolia and 224 in China.
     discovery_indicator_docs: int = 0
+    # The principal law of each KIND an indicator needs (companies, customs, criminal, labour …)
+    # is looked up by name in the portal's list and added to what the search kept
+    # (backend/rdtii/law_kinds.py, backend/pipeline/law_kinds.py).
+    # "other": runs with none of pillars 6 and 7; "all": every run; "off".
+    discovery_law_kinds: str = "other"
     # ── per-indicator discovery (backend/pipeline/per_indicator.py) ──
     # The search unit is the INDICATOR, not the pillar: a source with `queries_by_indicator:`
     # in data/sources.yaml has its terms interleaved round-robin across the run's indicators

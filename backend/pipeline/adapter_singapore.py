@@ -84,6 +84,7 @@ module top.
 from __future__ import annotations
 
 import html as _html
+import json
 import re
 import time
 from typing import Callable
@@ -269,6 +270,52 @@ def enumerate_sso(client, log: Log = safe_log, kinds=("Act",), page_size: int = 
         else:
             log(f"[sg_sso] {kind}: {len(seen)} enumerated (no total reported by the portal)")
     return rows
+
+
+#: SSO's list of subsidiary legislation, one page per letter (a second page where a letter has
+#: more than 500). `All` answers with the first 500 titles only, and that is A to C.
+_SL_FILE = "sg_subsidiary.json"
+_SL_DAYS = 30
+
+
+def subsidiary_rows(client, letters, log: Log = safe_log) -> list[tuple[str, str]]:
+    """(path, title) of the current subsidiary legislation whose title begins with `letters`.
+
+    Kept on disk for a month: a letter is 1 to 2 MB, and this portal stops answering for a while
+    when it is asked too much (it cost a run three Acts on 2026-12-31)."""
+    store = settings.cache_path / _SL_FILE
+    try:
+        kept = json.loads(store.read_text(encoding="utf-8"))
+    except Exception:                      # noqa: BLE001 — absent or unreadable: ask again
+        kept = {}
+    out: list[tuple[str, str]] = []
+    for letter in sorted({c.upper() for c in letters if c.isascii() and c.isalpha()}):
+        have = kept.get(letter) or {}
+        if time.time() - float(have.get("at") or 0) > _SL_DAYS * 86400:
+            rows, pages, page = [], 1, 0
+            while page < pages:
+                url = (f"{SG_BASE}/Browse/SL/Current/{letter}" + (f"/{page}" if page else "")
+                       + "?PageSize=500&SortBy=Title&SortOrder=ASC")
+                resp = portal.portal_get(client, url, log, tries=2)
+                got = _browse_rows(resp.text) if resp is not None else []
+                if not got:
+                    break
+                m = _COUNT_RE.search(re.sub(r"<[^>]+>", " ", resp.text))
+                pages = int(m.group(2)) if m else 1
+                rows += got
+                page += 1
+                if client is not None and not run_requests.replayed():
+                    time.sleep(_sso_gap())
+            if page < pages:
+                log(f"[sg_sso] subsidiary legislation, letter {letter}: not received in full")
+                rows = rows or [tuple(r) for r in have.get("rows") or []]
+            elif rows:
+                kept[letter] = {"at": time.time(), "rows": rows}
+                store.parent.mkdir(parents=True, exist_ok=True)
+                store.write_text(json.dumps(kept, ensure_ascii=False), encoding="utf-8")
+            have = {"rows": rows}
+        out += [(p, t) for p, t in have.get("rows") or []]
+    return out
 
 
 def search_sg_sso(client, src: dict, query: str, economy: Economy, indicators: list,

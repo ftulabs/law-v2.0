@@ -31,6 +31,7 @@ Log = Callable[[str], None]
 
 #: "Regulations" and "Rules" by the register's own classification of its instruments.
 _DEFAULT_KINDS = ("Regulations", "Rules")
+ACTS = "Act"
 _PAGE = 500                                    # the API refuses more
 _MIN_COVER = 0.6
 _WORD = re.compile(r"[a-z0-9]+")
@@ -65,14 +66,17 @@ def coverage(name: str, fragments: list[str]) -> float:
 
 
 def _list(client, api: str, kind: str, log: Log) -> list[dict]:
-    """Every principal instrument of this kind in force. Kept for the second pillar's pass."""
+    """Every instrument of this kind in force ("Act" = the Acts), principal and amending alike.
+    Kept for the second pillar's pass."""
+    what = ("collection eq 'Act' and isInForce eq true" if kind == ACTS else
+            f"subCollection eq '{kind}' and isInForce eq true "
+            f"and collection eq 'LegislativeInstrument'")
     kept = _LISTED.get(kind)
     if kept and time.monotonic() - kept[0] < settings.discovery_page_memo_seconds:
         return kept[1]
     got: list[dict] = []
     while True:
-        params = {"$filter": f"subCollection eq '{kind}' and isInForce eq true "
-                             f"and collection eq 'LegislativeInstrument'",
+        params = {"$filter": what,
                   "$select": "id,name,isPrincipal,makingDate", "$orderby": "id",
                   "$top": str(_PAGE), "$skip": str(len(got))}
         url = f"{api}?{urllib.parse.urlencode(params)}"

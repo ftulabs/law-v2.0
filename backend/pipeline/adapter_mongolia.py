@@ -472,6 +472,45 @@ def _doc(law_id: str, title: str, economy: Economy, portal: str,
         relevance_score=_relevance(title, size), discovery_tag=DiscoveryTag.NEW)
 
 
+def receive(client, law_id: str, title: str, size: int, economy: Economy, portal: str,
+            log) -> tuple[DiscoveredDoc | None, bool]:
+    """(the instrument with its text in the fetch cache, whether the portal calls it repealed)."""
+    from . import portal as P
+    asked = EXPORT.format(id=law_id)
+    try:
+        _, body, answered = _export(client, law_id)
+    except Exception as exc:                    # noqa: BLE001
+        log(f"[discovery] MN export failed for lawId={law_id}: {type(exc).__name__}")
+        P.law_asked(asked, lost=True)
+        return None, False
+    P.law_asked(asked, lost=not answered)
+    if not answered:
+        log(f"[discovery] MN export not received for lawId={law_id}")
+    if not body:
+        return None, False
+    if _is_repealed(client, law_id, title, body, log):
+        return None, True
+    try:
+        from ..export.source_file import link_original
+        from .fetch import seed_cache
+        # Seed the CLEANED text, not the raw export. Seeding the HTML sent it through the
+        # generic HTML reader, so `export_text`'s repair for doubly-escaped exports never
+        # ran at run time: lawId=16759949645981 reached extraction as 458,529 characters
+        # beginning `<meta http-equiv=…` (measured 2026-09-25) instead of 47,329 of
+        # Mongolian. Ordinary exports read identically either way (Cyber Security Law:
+        # 30,416 characters and 25 articles through both paths).
+        read = seed_cache(DETAIL.format(id=law_id), export_text(body).encode("utf-8"),
+                          "text/plain; charset=utf-8", log=lambda _m: None)
+        # The export as received is what a reviewer checks a quote against.
+        page = seed_cache(EXPORT.format(id=law_id), body, "text/html", log=lambda _m: None)
+        if read and page:
+            link_original(read.local_path, page.local_path, EXPORT.format(id=law_id),
+                          "word_export")
+    except Exception as exc:                    # noqa: BLE001 — discovery still stands
+        log(f"[discovery] could not seed MN lawId={law_id}: {type(exc).__name__}")
+    return _doc(law_id, title, economy, portal, size), False
+
+
 def _search_mn_legalinfo(client, src: dict, query: str, economy: Economy, indicators,
                          log) -> list[DiscoveredDoc]:
     """Adapter entry point, matching the signature `discovery` dispatches on.
@@ -560,40 +599,10 @@ def _search_mn_legalinfo(client, src: dict, query: str, economy: Economy, indica
         # already dropped.
         if _REPEALED_TITLE.search(title):
             continue
-        asked = EXPORT.format(id=law_id)
-        try:
-            _, body, answered = _export(client, law_id)
-        except Exception as exc:                    # noqa: BLE001
-            log(f"[discovery] MN export failed for lawId={law_id}: {type(exc).__name__}")
-            P.law_asked(asked, lost=True)
-            continue
-        P.law_asked(asked, lost=not answered)
-        if not answered:
-            log(f"[discovery] MN export not received for lawId={law_id}")
-        if not body:
-            continue
-        if _is_repealed(client, law_id, title, body, log):
-            repealed += 1
-            continue
-        try:
-            from ..export.source_file import link_original
-            from .fetch import seed_cache
-            # Seed the CLEANED text, not the raw export. Seeding the HTML sent it through the
-            # generic HTML reader, so `export_text`'s repair for doubly-escaped exports never
-            # ran at run time: lawId=16759949645981 reached extraction as 458,529 characters
-            # beginning `<meta http-equiv=…` (measured 2026-09-25) instead of 47,329 of
-            # Mongolian. Ordinary exports read identically either way (Cyber Security Law:
-            # 30,416 characters and 25 articles through both paths).
-            read = seed_cache(DETAIL.format(id=law_id), export_text(body).encode("utf-8"),
-                              "text/plain; charset=utf-8", log=lambda _m: None)
-            # The export as received is what a reviewer checks a quote against.
-            page = seed_cache(EXPORT.format(id=law_id), body, "text/html", log=lambda _m: None)
-            if read and page:
-                link_original(read.local_path, page.local_path, EXPORT.format(id=law_id),
-                              "word_export")
-        except Exception as exc:                    # noqa: BLE001 — discovery still stands
-            log(f"[discovery] could not seed MN lawId={law_id}: {type(exc).__name__}")
-        out.append(_doc(law_id, title, economy, portal, size))
+        doc, gone = receive(client, law_id, title, size, economy, portal, log)
+        repealed += gone
+        if doc is not None:
+            out.append(doc)
 
     if repealed:
         log(f"[discovery] legalinfo.mn: dropped {repealed} instrument(s) the portal itself "

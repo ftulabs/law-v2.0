@@ -153,6 +153,7 @@ Input: (economy, pillar)
 | Module | File(s) | Responsibility |
 |---|---|---|
 | **Discovery** | `backend/pipeline/discovery.py`, `zone1.py` | Sample corpus indexing + live web-search/crawler skeleton |
+| **Kinds of law** | `backend/rdtii/law_kinds.py`, `backend/pipeline/law_kinds.py` | Each indicator names the KINDS of law that carry its measure (companies, customs, labour, criminal …), with the names those laws bear in every statute language. The principal law of each kind is looked up in the portal's own list and ADDED to what the search kept; for China every kept law is switched to its present wording. `DISCOVERY_LAW_KINDS=other` (default: only runs without pillars 6 and 7), `all`, `off` |
 | **OCR** | `backend/pipeline/ocr.py`, `backend/providers/ocr_*.py` | Detects text layer, routes to MarkItDown/RapidOCR/Paddle/Azure/Tesseract; CER measurement |
 | **Extraction** | `backend/pipeline/extraction.py` | Splits into article/§ chunks; verbatim preservation |
 | **Retrieval** | `backend/pipeline/retrieval.py`, `retrieval_lightrag.py` | BM25 + MiniLM embeddings + cross-encoder; LightRAG fallback for scale |

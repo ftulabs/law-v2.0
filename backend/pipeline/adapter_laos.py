@@ -299,14 +299,15 @@ def search_la_gazette(client, src: dict, query: str, economy: Economy, indicator
     out: list[DiscoveredDoc] = []
     seen_detail: set[str] = set()
     seen_doc_ids: set[str] = set()
-    for page in range(1, _MAX_PAGES + 1):
+    last = int(src.get("max_pages") or _MAX_PAGES)     # the look-up by kind of law reads them all
+    for page in range(1, last + 1):
         url = _LIST_URL.format(page=page)
         # Same pages for every pillar -> memoised for the second pillar of a two-pillar run.
         from_memo = portal.memoized(url)
         resp = portal.portal_get(client, url, log, memo=True)
         if resp is None:
             log(f"[la_gazette] pagination stopped at page {page}: no response")
-            for later in range(page + 1, _MAX_PAGES + 1):     # not asked, and not read either
+            for later in range(page + 1, last + 1):     # not asked, and not read either
                 portal.count(_LIST_URL.format(page=later), True)
             break
         try:
@@ -331,7 +332,7 @@ def search_la_gazette(client, src: dict, query: str, economy: Economy, indicator
         if added == 0:
             log(f"[la_gazette] pagination stopped at page {page}: no new rows")
             break
-        if (client is not None and page < _MAX_PAGES and not from_memo
+        if (client is not None and page < last and not from_memo
                 and not portal.memoized(_LIST_URL.format(page=page + 1))):
             time.sleep(settings.crawl_delay_seconds)
     return out

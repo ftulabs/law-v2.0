@@ -88,6 +88,13 @@ def _paused(host: str) -> bool:
     return n >= _THROTTLED_IN_A_ROW and time.monotonic() - last < _PAUSE_SECONDS
 
 
+def pause_left(url: str) -> float:
+    """Seconds until a host that refused several documents in a row is asked again; 0 if it is."""
+    n, last = _throttled.get(urlparse(url).netloc.lower(), (0, 0.0))
+    left = _PAUSE_SECONDS - (time.monotonic() - last)
+    return max(0.0, left) if n >= _THROTTLED_IN_A_ROW else 0.0
+
+
 def refusal(data: bytes, status: int = 200, engine: str = "") -> str | None:
     """Why this answer is not the document, or None when it may be stored.
 

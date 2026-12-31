@@ -960,6 +960,31 @@ Everything else is retrieval or grading, which is where the budget below bites.
 
 ## §5 Recently done
 
+- [x] **Discovery outside pillars 6 and 7: the principal law of each KIND of law** (2027-01-01).
+      Of the laws the answers cite for nine pillars, about two thirds were never collected. Search
+      words name an indicator's SUBJECT, and AU, MY and MN match law NAMES only, so a Corporations,
+      Customs or Competition Act could not be found. `rdtii/law_kinds.py` now says for every
+      indicator which kinds of law carry its measure and what each kind is called in every statute
+      language (no numbers, years or addresses); `pipeline/law_kinds.py` looks those names up in
+      the portal's own list and ADDS the best match, never displacing a law. Amending, repealed
+      and draft texts are refused; of several texts of one law the newest wins. New lists read:
+      SG subsidiary legislation by letter, all AU Acts, all ~90 pages of the Lao gazette, and for
+      CN the Ministry of Justice's database of regulations in force (xzfg.moj.gov.cn, 603) beside
+      the NPC's texts: a CN law kept from an old Gazette print is now read in its present wording.
+      `DISCOVERY_LAW_KINDS=other` (default) leaves pillars 6 and 7 as they were.
+      **Measured by collecting only (no grading) on 57 pillar-economy pairs, 801 cited items:
+      ready 244 -> 428, law not found 531 -> 367, no item lost.** Laws per pair rise by about 10
+      (AU from 9 to 17 on average). The names were adjusted while looking at these same items, so
+      this is a development figure, not a held-out one. SG pillar 4 gains 17, of which 15 are
+      three Acts the portal had refused in the earlier run (time-outs and HTTP 202); a law not
+      received is now asked for once more at the end of `collect_laws.py`.
+      Not solved: guidelines, licences, FDI policy and catalogues are not laws of a kind; the
+      Civil Code and Criminal Law of CN are on no page we may read; MY's subsidiary legislation
+      list answers with nothing; Eurasian Economic Union acts are in no RU lane. India gains
+      nothing on pillar 4 and pays for it: its unit is the section, so 2,080 became 3,336.
+      Scoring trap: `score_collected.py` needs all four splits (`heldout_pillar` too), or MN
+      pillar 4 reads 6 ready instead of 14 on the same files.
+
 - [x] **Laos: the gazette's scans are read and cut by article** (2026-12-31). Every law of the
       LA run gave 0 provisions: no installed engine reads Lao. Of its 25 PDFs, 19 are scans, 3
       have an unusable text layer (2 legacy font, 1 junk) and 3 are English translations (which

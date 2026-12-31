@@ -274,9 +274,9 @@ Built in and on by default — nothing to configure.
 
 | Setting | Value | Where it is set |
 | :--- | :--- | :--- |
-| Max requests per second per host | 1 (a 1-second gap per host; 2 s for `sso.agc.gov.sg`, which answers pressure with empty pages; a larger `Crawl-delay` from the host wins) | [`backend/config.py:301`](backend/config.py#L301) `crawl_delay_seconds`, applied in [`backend/pipeline/fetch.py:183`](backend/pipeline/fetch.py#L183) `_polite_wait` |
+| Max requests per second per host | 1 (a 1-second gap per host; 2 s for `sso.agc.gov.sg`, which answers pressure with empty pages; a larger `Crawl-delay` from the host wins) | [`backend/config.py:301`](backend/config.py#L301) `crawl_delay_seconds`, applied in [`backend/pipeline/fetch.py:190`](backend/pipeline/fetch.py#L190) `_polite_wait` |
 | Parallel requests per host | 1 (documents are fetched one after another) | [`backend/pipeline/orchestrator.py:699`](backend/pipeline/orchestrator.py#L700) — sequential fetch loop |
-| robots.txt respected | yes | [`backend/config.py:314`](backend/config.py#L314) `crawl_respect_robots`; enforced at [`backend/pipeline/fetch.py:264`](backend/pipeline/fetch.py#L264) (downloads) and [`backend/pipeline/portal.py:97`](backend/pipeline/portal.py#L97) (portal listing pages) |
+| robots.txt respected | yes | [`backend/config.py:314`](backend/config.py#L314) `crawl_respect_robots`; enforced at [`backend/pipeline/fetch.py:271`](backend/pipeline/fetch.py#L271) (downloads) and [`backend/pipeline/portal.py:97`](backend/pipeline/portal.py#L97) (portal listing pages) |
 
 - A skipped URL is logged with its reason, never dropped silently.
 - A robots.txt that answers with a server error is treated as *disallowed*, except for hosts

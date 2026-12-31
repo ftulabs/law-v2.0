@@ -27,6 +27,7 @@ import argparse
 import csv
 import json
 import sys
+import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -34,12 +35,16 @@ for _s in (sys.stdout, sys.stderr):
     if hasattr(_s, "reconfigure"):
         _s.reconfigure(encoding="utf-8", errors="replace")
 
+from backend.pipeline.fetch import pause_left  # noqa: E402
 from backend.rdtii.selection import choose  # noqa: E402
 from backend.schemas import DiscoveredDoc, Economy  # noqa: E402
 
 LAW_COLUMNS = ["doc_id", "title", "law_number", "document_family", "source_url", "portal",
                "pillars", "found_by_terms", "amendment_date", "split_state", "units",
                "characters", "scanned", "local_file", "validity_note"]
+
+
+RETRY_WAIT_S = 60.0
 
 
 def discover(economy: Economy, pillars: list[int], log,
@@ -110,13 +115,27 @@ def main(argv: list[str] | None = None) -> int:
             open(out / f"{a.economy}_provisions.jsonl", "w", encoding="utf-8") as pf:
         rows = csv.DictWriter(lf, LAW_COLUMNS)
         rows.writeheader()
-        for n, d in enumerate(docs, 1):
+        # A law the portal did not hand over is asked for once more, after all the others: a
+        # portal that is busy for twenty minutes cost Singapore three Acts (2026-12-31).
+        queue, again, waited = [(n, d) for n, d in enumerate(docs, 1)], set(), False
+        while queue:
+            n, d = queue.pop(0)
+            if d.doc_id in again and not waited:
+                waited = True
+                time.sleep(max([RETRY_WAIT_S] + [pause_left(x.source_url)
+                                                 for x in [d, *(q for _, q in queue)]]))
             text, scanned, provisions = "", False, []
             if not a.discover_only:
                 try:
                     text, scanned, provisions = read(d, ocr)
                 except Exception as exc:  # noqa: BLE001 - one bad file must not end the collection
                     d.split_state = f"failed: {type(exc).__name__}"
+                if d.split_state == "not received" and d.doc_id not in again:
+                    again.add(d.doc_id)
+                    queue.append((n, d))
+                    print(f"[{n}/{len(docs)}] not received, to be asked again: "
+                          f"{(d.law_name or d.title)[:80]}", flush=True)
+                    continue
                 print(f"[{n}/{len(docs)}] {d.split_state or '-'} {len(provisions)} units  "
                       f"{(d.law_name or d.title)[:80]}", flush=True)
             for p in provisions:
