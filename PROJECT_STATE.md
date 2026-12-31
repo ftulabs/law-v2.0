@@ -122,9 +122,13 @@ Priority order. `[ ]` not started · `[~]` in progress · `[x]` done (move to §
   (6 of 129). Finding is the gap, not splitting: general laws (customs, criminal, civil, companies,
   labour) are never searched for, minor resolutions fill Mongolia's places, China's principal
   statutes come from old Gazette issues. Being worked on. **Pillar 4 graded** (first outside 6-7;
-  measures found in the main rows): RU 9/17, ID 10/26, MN 4/13, CN 3/15; TH and AU not yet. MN's
+  measures found in the main rows): RU 9/17, ID 10/26, MN 4/13, CN 3/15, TH 4/12, AU 1/5: 31 of 88. MN's
   misses are its Copyright Act (not found), CN's an old text with other article numbers, ID's mostly
-  neighbouring articles of a law we do cite. **One search per indicator** (`DISCOVERY_UNIT=indicator`)
+  neighbouring articles of a law we do cite; AU's three trade-secret answers sit in general Acts never
+  searched for. **Thai regulations were not split** (fixed 2027-01-01, `adapter_thailand._row_articles`):
+  law.go.th files their clauses as numbered ข้อ items, and only มาตรา items were read. Of 51 documents
+  checked every Act is unchanged and the notices and regulations now split by number; the graded runs
+  above predate the fix. **One search per indicator** (`DISCOVERY_UNIT=indicator`)
   against one per pillar, P3/P4/P9/P10 of MN, RU, AU, MY, 211 items: 69 ready against 71, so the
   default stays `pillar`. **Two scoring defects fixed 2027-01-01** (`backend/eval/gold_items.py`; pillars
   6-7 unaffected): 4.01 and 4.1 were read as one indicator, and a 0 under 4.2/4.6 (remedies exist)
