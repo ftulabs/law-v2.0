@@ -451,7 +451,7 @@ _ARTICLE_RE_TL = re.compile(r"(?m)^[ \t]*(Artigo\s+\d{1,3}\.?[º°]?(?:-[A-Z])?)
 # digit is REQUIRED — "ข้อมูล" (data) also opens with ข้อ and starts many a line.
 _CLAUSE_RE_TH = re.compile(
     r"(?m)^[ \t]*(ข้อ[ \t]*([๐-๙\d]{1,3})(?:/[๐-๙\d]{1,3})?"
-    r"(?:[ \t]*(?:ทวิ|ตรี|จัตวา)(?![ก-๛]))?)(?=[ \t]|$)")
+    r"(?:[ \t]*(?:ทวิ|ตรี|จัตวา)(?![ก-๛]))?)(?=\.?[ \t]|$)")
 # A page read by OCR loses the space after the number ("ข้อ๗ให้สำนักงาน…"): the same clause, with a
 # letter that can begin a Thai word directly behind it. "ด" before a digit is a misread "๑"
 # ("ข้อ ด๓"). See `_clauses_th` for when it is used.

@@ -136,6 +136,43 @@ def test_a_detail_without_article_items_yields_nothing():
     assert A._articles_text({}) == ("", 0)
 
 
+def _row_of(*items):
+    return {"law_id": len(items), "content_list_process": [
+        {"seq": i, "content_type": k, "content_number": n, "content_desc": d}
+        for i, (k, n, d) in enumerate(items, 1)]}
+
+
+def _sections(payload):
+    return [p.article_section for p in _provisions(A._articles_text(payload)[0], "ประกาศทดสอบ")]
+
+
+def test_a_regulation_is_read_clause_by_clause_with_the_portals_numbers():
+    """2027-01-01: 25 numbered clauses of a Ministerial Regulation were one "(document)" block."""
+    reg = _row_of(("ข้อ", "1", "<p>กฎกระทรวงนี้ให้ใช้บังคับ</p>"), ("หมวด", "1", "<p>การยื่นคำขอ</p>"),
+                  ("ข้อ", "2", "<p>ผู้ขอต้องยื่นคำขอตามข้อ 1</p>"), ("ข้อ", "3", "<p>ให้มีรายการ</p>"))
+    assert _sections({"rows": [reg]}) == ["ข้อ 1", "ข้อ 2", "ข้อ 3"]
+
+
+def test_one_stray_article_item_in_a_later_version_does_not_hide_the_clauses():
+    notice = _row_of(*(("ข้อ", str(i), f"<p>เนื้อหา {i}</p>") for i in range(1, 7)))
+    stray = _row_of(("มาตรา", "1", "<p>แก้ไขเพิ่มเติม</p>"))
+    assert len(_sections({"rows": [stray, notice]})) == 6
+
+
+def test_an_act_with_annexed_clauses_keeps_its_articles():
+    act = _row_of(*(("มาตรา", str(i), f"<p>บทบัญญัติ {i}</p>") for i in range(1, 6)),
+                  *(("ข้อ", str(i), f"<p>ท้าย {i}</p>") for i in range(1, 9)))
+    text, n = A._articles_text({"rows": [act]})
+    assert n == 5 and "ข้อ" not in text
+
+
+def test_clauses_inside_unnumbered_items_each_begin_a_line():
+    rule = _row_of(("อื่นๆ", "-", "<p>1. เหตุผลในการออกระเบียบ</p><p>เนื่องด้วยธนาคาร</p>"),
+                   ("อื่นๆ", "-", "<p>2. เนื้อหา</p><p>&nbsp;ข้อ&nbsp;1. ให้ยกเลิก</p>"
+                                   "<p>ข้อ 2 ให้ใช้บังคับ</p><p>ข้อ 3 ให้รักษาการ</p>"))
+    assert _sections({"rows": [rule]})[-3:] == ["ข้อ 1", "ข้อ 2", "ข้อ 3"]
+
+
 # ── 2. the existing splitter now cuts one provision per article ─────────────────────────────
 
 def test_pdpa_sections_28_and_41_are_their_own_provisions_with_verbatim_text():

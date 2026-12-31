@@ -79,8 +79,8 @@ WHAT IS NOT CARRIED OVER from `content_list_process`, and why:
     second "มาตรา ๒" under the principal's name — a citation to the wrong instrument. Reading
     stops at a second ชื่อกฎหมาย item.
 
-A document whose detail carries NO มาตรา item (a Notification numbers its clauses "ข้อ", or the
-detail is empty) falls back to the row's own `content_all`, unchanged — the pre-2026-09-26
+A regulation, rule or notification numbers its clauses "ข้อ"; they are read the same way (since
+2027-01-01, see `_row_articles`). A document whose detail carries no numbered item at all falls back to the row's own `content_all`, unchanged — the pre-2026-09-26
 behaviour; one with no text anywhere is emitted as its Royal Gazette PDF (`announce_url`) when
 it has one, and dropped otherwise rather than emitted empty.
 
@@ -238,7 +238,7 @@ _TIER_FETCH_SIZE_CAP = 3000
 #: (measured 2026-09-26), and ranking — not the request — decides what is kept.
 _SEARCH_SIZE = 300
 #: Bump when `_articles_text` changes what it writes, so a cached rebuild is not reused.
-_ARTICLES_FORMAT = "a3"
+_ARTICLES_FORMAT = "a4"
 
 
 def _detail_url(row: dict) -> str:
@@ -330,7 +330,9 @@ def _family_score(rows: list[dict], title_terms, body_hits: int) -> float:
 # ── the detail endpoint -> one article per line ─────────────────────────────────────────────
 
 _TAG = re.compile(r"<[^>]+>")
-_HEADING = re.compile(r"^มาตรา[ \t]*[๐-๙\d]")
+_HEADINGS = {kind: re.compile(rf"^{kind}[ \t]*[๐-๙\d]") for kind in ("มาตรา", "ข้อ")}
+_DECIMAL = re.compile(r"^[๐-๙\d]{1,2}\.[๐-๙\d]{1,2}[ \t.]")
+_PARAGRAPH = re.compile(r"</p>|<br\s*/?>|</li>|</div>", re.I)
 _SKIP_MID = ("หมวด", "ส่วน", "บทเฉพาะกาล", "ลักษณะ", "บรรพ")
 
 
@@ -353,7 +355,16 @@ def _articles_text(payload: dict, prefer_law_id=None) -> tuple[str, int]:
     Code.
     """
     rows = [r for r in (payload or {}).get("rows") or [] if isinstance(r, dict)]
-    built = [(r, *_row_articles(r)) for r in rows]
+    # An Act's items are มาตรา; a regulation, rule or notification numbers its own ข้อ. The unit is
+    # chosen over ALL the versions: a Capital Market notice of 46 ข้อ has one later version whose
+    # only item is filed as มาตรา, and that version alone was read. An Act keeps its articles even
+    # where an annexed rule adds clauses, hence the wide margin.
+    acts = [(r, *_row_articles(r)) for r in rows]
+    rules = [(r, *_row_articles(r, "ข้อ")) for r in rows]
+    most = lambda read: max((b[2] for b in read), default=0)            # noqa: E731
+    built = rules if most(rules) > 3 * most(acts) else acts
+    if not most(built):
+        built = [(r, *_row_clause_paragraphs(r)) for r in rows]
     built = [b for b in built if b[2]]
     if not built:
         return "", 0
@@ -373,8 +384,35 @@ _INSTRUMENT_END = ("ชื่อกฎหมาย", "ผู้รับสน�
 _PREAMBLE = ("ชื่อกฎหมาย", "พระปรมาภิไธย", "คำปรารภ")
 
 
-def _row_articles(row: dict) -> tuple[str, int]:
-    """One detail row -> (text with one มาตรา per line, number of articles).
+def _items(row: dict) -> list[dict]:
+    items = row.get("content_list_process") or row.get("content_list") or []
+    return sorted((it for it in items if isinstance(it, dict)),
+                  key=lambda it: it.get("seq") or 0)
+
+
+def _row_clause_paragraphs(row: dict) -> tuple[str, int]:
+    """One detail row whose items carry no number -> (one paragraph per line, clauses found).
+
+    A Bank of Thailand rule is stored as "1. reasons / 2. powers / 3. scope / 4. content", all of
+    kind อื่นๆ, with "ข้อ 1" … inside the content. `content_all` glues the paragraphs together, so
+    no clause began a line and the rule reached the grader as one block. Others number the content
+    "4.1", "4.2" …, which `thai_outline` reads once each stands on its own line."""
+    lines: list[str] = []
+    for it in _items(row):
+        for part in _PARAGRAPH.split(it.get("content_desc") or ""):
+            line = _plain(part)
+            if line:
+                lines.append(line)
+    n = sum(1 for line in lines if _HEADINGS["ข้อ"].match(line) or _DECIMAL.match(line))
+    return ("\n".join(lines), n) if n else ("", 0)
+
+
+def _row_articles(row: dict, unit: str = "มาตรา") -> tuple[str, int]:
+    """One detail row -> (text with one `unit` per line, number of them).
+
+    `unit` is มาตรา for an Act and ข้อ for a regulation, rule or notification. Until 2027-01-01
+    only มาตรา was read: a regulation fell back to `content_all`, where the portal keeps the
+    clauses WITHOUT their numbers, and 25 numbered clauses became one "(document)" block.
 
     ONE ROW CAN HOLD TWO INSTRUMENTS, each numbering from มาตรา ๑. Measured 2026-09-26: the
     Criminal Procedure Code's row opens with the five-article Act that PROMULGATES the Code
@@ -385,10 +423,7 @@ def _row_articles(row: dict) -> tuple[str, int]:
     `_INSTRUMENT_END` item and the one with the most articles is kept: the Code, not the Act
     that brings it into force; the principal Act, not its amendment.
     """
-    items = row.get("content_list_process") or row.get("content_list") or []
-    items = sorted((it for it in items if isinstance(it, dict)),
-                   key=lambda it: it.get("seq") or 0)
-
+    items = _items(row)
     parts: list[tuple[list[str], int]] = []
     lines: list[str] = []
     n = 0
@@ -398,14 +433,14 @@ def _row_articles(row: dict) -> tuple[str, int]:
         if kind in _INSTRUMENT_END and n:
             parts.append((lines, n))     # this instrument is complete
             lines, n = [], 0
-        if kind == "มาตรา":
+        if kind == unit:
             number = (it.get("content_number") or "").strip()
             if not body and not number:
                 continue
-            if _HEADING.match(body):
+            if _HEADINGS[unit].match(body):
                 line = body              # the source's own heading, verbatim
             elif number and number != "-":
-                line = f"มาตรา {number} {body}".rstrip()
+                line = f"{unit} {number} {body}".rstrip()
             else:
                 continue                 # no number in the source -> none is invented
             lines.append(line)
