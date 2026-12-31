@@ -88,7 +88,7 @@ def test_an_english_translation_is_not_read_again_in_lao(tmp_path, monkeypatch):
 
     english = ("Article 1. The provisions of this law shall apply to any person and to the data "
                "of the state. ") * 20
-    monkeypatch.setattr(ocr_mod, "_extract_pdf", lambda path, p, m: (english, OCRMetrics()))
+    monkeypatch.setattr(ocr_mod, "_extract_pdf", lambda path, p, m, eco=None: (english, OCRMetrics()))
 
     class Reader(OCRProvider):
         name = "tesseract"

@@ -162,7 +162,7 @@ def provision_counts(mappings) -> tuple[int, int]:
 
 def _codes_sort(codes) -> list:
     def k(c):
-        return [int(p) if p.isdigit() else p for p in re.split(r"[.]", c)]
+        return [int(p) if p.isdecimal() else p for p in re.split(r"[.]", c)]
     return sorted(codes, key=k)
 
 

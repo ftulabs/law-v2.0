@@ -97,7 +97,7 @@ def test_a_broken_text_layer_is_read_again_by_ocr(monkeypatch, tmp_path):
 
     class _P:
         name = "stub"
-    monkeypatch.setattr(ocr, "_extract_pdf", lambda p, prov, m: (BROKEN, m))
+    monkeypatch.setattr(ocr, "_extract_pdf", lambda p, prov, m, eco=None: (BROKEN, m))
     monkeypatch.setattr(ocr, "_run_provider", lambda *a, **k: (THAI, OCRMetrics(used=True)))
     monkeypatch.setattr(ocr.settings, "cache_dir", str(tmp_path), raising=False)
     text, metrics = ocr._extract_document_text(doc, _P())

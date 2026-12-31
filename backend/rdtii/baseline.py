@@ -84,7 +84,7 @@ _NAME_TOKEN = re.compile(f"[{_NOSPACE}]+|[^\\W\\d_]{{2,}}", re.UNICODE)
 def _han_to_int(s: str) -> int | None:
     """第四十条 -> 40. Chinese statutes number articles in Han digits far more often than Arabic,
     and the panel's database records them as 'Article 40' — so one side must be converted."""
-    if s.isdigit():
+    if s.isdecimal():
         return int(s)
     total, section, digit = 0, 0, 0
     for ch in s:

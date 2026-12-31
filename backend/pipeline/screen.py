@@ -112,10 +112,11 @@ def _item(number: str, batch) -> int | None:
         return None
     if len(batch) == 1:
         return 0
-    if number.isdigit() and 1 <= int(number) <= len(batch):
+    if number.isdecimal() and 1 <= int(number) <= len(batch):
         return int(number) - 1
     named = [n for n, (p, _t) in enumerate(batch)
-             if number in re.findall(r"\d+(?:\.\d+)*", p.article_section or "")]
+             if number in re.findall(r"\d+(?:\.\d+)*", p.article_section or "")
+             or number == (p.article_section or "").split(" ")[-1]]       # "Article 19¹"
     return named[0] if len(named) == 1 else None
 
 

@@ -24,7 +24,7 @@ from ..config import settings
 from ..providers import get_ocr_provider, word_spaces
 from ..providers.ocr_base import OCRProvider
 from ..schemas import DiscoveredDoc, DocFormat, OCRMetrics
-from . import thai_text
+from . import pdf_fonts, thai_text
 
 
 #: Class and id fragments that mark site chrome. The semantic tags below cover a page written
@@ -288,6 +288,7 @@ def _pdf_page_texts(path: str, pages: list[int] | None = None) -> dict[int, str]
     try:
         import pdfplumber
         with pdfplumber.open(path) as pdf:
+            pdf_fonts.repair(pdf)
             for idx, pg in enumerate(pdf.pages, start=1):
                 if want is not None and idx not in want:
                     continue
@@ -375,7 +376,8 @@ EXTRACT_FORMAT_VERSION = "v6"
 # their own letter, the Royal Gazette's page heading).
 # India v7: `_drop_watermark`; other economies' files carry no slanted text in the texts checked.
 # Australia v7: `_HEADING_NUM_RE` marks "1041E" and "477.1".
-_FORMAT_BY_ECONOMY = {"TH": "v7", "IN": "v7", "AU": "v7"}
+# Malaysia v7: `pdf_fonts`, digits and capitals a wrong font table had lost.
+_FORMAT_BY_ECONOMY = {"TH": "v7", "IN": "v7", "AU": "v7", "MY": "v7"}
 
 
 def _extract_cache_path(key: str, provider_name: str, economy: str = "") -> Path:
@@ -407,15 +409,21 @@ def get_document_text(doc: DiscoveredDoc, ocr_provider: OCRProvider | None = Non
             # and a scan read before `word_spaces` existed may have its words run together
             jammed = (cached.provider == "rapidocr" and not data.get("spaces_checked")
                       and word_spaces.is_jammed(data["text"], cached.pages))
-            if not jammed and (cached.used or not font_map_is_broken(
-                    data["text"], getattr(doc.economy, "value", doc.economy))):
+            eco = getattr(doc.economy, "value", doc.economy)
+            damaged = (not data.get("pages_checked") and "hybrid" not in (cached.notes or "")
+                       and not cached.used and damaged_pages(_marked_pages(data["text"]), eco))
+            hidden = (not data.get("pages_checked") and not cached.used
+                      and any(c in _CONTROL for c in data["text"]))
+            if not jammed and not damaged and not hidden and (cached.used or not font_map_is_broken(
+                    data["text"], eco)):
                 return data["text"], cached
         except Exception:
             pass  # unreadable/stale cache -> fall through and re-extract
     text, metrics = _extract_document_text(doc, ocr_provider)
     try:
         cache_f.write_text(json.dumps({"text": text, "metrics": metrics.model_dump(),
-                                       "spaces_checked": True}), encoding="utf-8")
+                                       "spaces_checked": True, "pages_checked": True}),
+                           encoding="utf-8")
     except Exception:
         pass  # caching is best-effort; never fail the run over a write error
     return text, metrics
@@ -507,6 +515,22 @@ def text_layer_is_the_wrong_script(text: str, economy: str | None) -> bool:
 #: Characters no statute is written in, which a PDF font with a wrong character map produces.
 _SYMBOLS = frozenset("@#>?%&!<=^~`")
 _SYMBOL_CEILING = 0.05
+#: Control codes a wrong character map also produces. HEADING_MARK and PAGE_MARK are ours.
+_CONTROL = frozenset(chr(n) for n in range(1, 32)) - frozenset("\t\n\r" + HEADING_MARK + PAGE_MARK)
+
+
+def damaged_pages(pages: dict[int, str], economy: str | None) -> set[int]:
+    """Pages whose own letters came out as symbols, in a file that is otherwise readable.
+
+    The cybersecurity committee's notices are one to six pages in such a font, bound with an annex
+    of up to 200 good pages: over the whole file the symbols are under the ceiling, and the notice
+    itself, the part that binds, was quoted as noise (six files, measured 2027-01-01)."""
+    return {p for p, t in pages.items() if font_map_is_broken(t, economy)}
+
+
+def _marked_pages(text: str) -> dict[int, str]:
+    parts = PAGE_MARK_RE.split(text or "")
+    return {0: parts[0], **{int(n): t for n, t in zip(parts[1::2], parts[2::2])}}
 
 
 def font_map_is_broken(text: str, economy: str | None) -> bool:
@@ -520,7 +544,7 @@ def font_map_is_broken(text: str, economy: str | None) -> bool:
         return False
     chars = [c for c in text or "" if not c.isspace()]
     return len(chars) >= 200 and \
-        sum(c in _SYMBOLS for c in chars) / len(chars) > _SYMBOL_CEILING
+        sum(c in _SYMBOLS or c in _CONTROL for c in chars) / len(chars) > _SYMBOL_CEILING
 
 
 #: Function words a genuine English legal text cannot avoid. Used to tell an ENGLISH TRANSLATION
@@ -589,10 +613,10 @@ def _extract_document_text(doc: DiscoveredDoc, ocr_provider: OCRProvider | None 
 
     if fmt in (DocFormat.PDF_TEXT, DocFormat.PDF_SCANNED) and path:
         provider = ocr_provider or get_ocr_provider(settings.ocr_provider)
-        text, metrics = _extract_pdf(path, provider, metrics)
+        eco = doc.economy.value if hasattr(doc.economy, "value") else doc.economy
+        text, metrics = _extract_pdf(path, provider, metrics, eco)
         # A text layer can be present, plentiful, and not the document's text — see
         # `text_layer_is_the_wrong_script`. Only worth re-reading if OCR has not already run.
-        eco = doc.economy.value if hasattr(doc.economy, "value") else doc.economy
         layer_kept = not metrics.used or "hybrid" in (metrics.notes or "")
         # The Lao gazette also publishes English translations. That layer is readable as it
         # stands, and a Lao reader run over an English page only returns noise.
@@ -624,7 +648,8 @@ def _extract_document_text(doc: DiscoveredDoc, ocr_provider: OCRProvider | None 
     return doc.raw_text or "", metrics
 
 
-def _extract_pdf(path: str, provider, metrics: OCRMetrics) -> tuple[str, OCRMetrics]:
+def _extract_pdf(path: str, provider, metrics: OCRMetrics,
+                 economy: str | None = None) -> tuple[str, OCRMetrics]:
     """Route each page to the cheapest reader that can actually read it.
 
     Three outcomes, decided by `pdf_inspect.profile_pdf`:
@@ -653,7 +678,13 @@ def _extract_pdf(path: str, provider, metrics: OCRMetrics) -> tuple[str, OCRMetr
     metrics.notes = (f"{metrics.notes + '; ' if metrics.notes else ''}"
                      f"triage={prof.engine}:{prof.doc_type}")
 
-    if not prof.needs_any_ocr:
+    damaged: set[int] = set()
+    if economy in _EXPECTED_SCRIPT and not prof.is_fully_scanned and prof.text_pages():
+        layer = _pages()
+        damaged = damaged_pages({p: layer.get(p, "") for p in prof.text_pages()}, economy)
+        if len(damaged) == len(prof.text_pages()):
+            damaged = set()            # the whole layer: the caller re-reads it and compares
+    if not prof.needs_any_ocr and not damaged:
         return _pdf_text_layer_from(_pages()), metrics
 
     if prof.is_fully_scanned or not prof.text_pages():
@@ -662,10 +693,11 @@ def _extract_pdf(path: str, provider, metrics: OCRMetrics) -> tuple[str, OCRMetr
         return text, m
 
     # ── hybrid: text layer for the readable pages, OCR only for the scanned ones ──────────
-    ocr_pages = sorted(prof.pages_needing_ocr)
+    ocr_pages = sorted(set(prof.pages_needing_ocr) | damaged)
     # Reuse the shared parse when it exists; otherwise ask for just the readable pages.
-    page_text = ({p: t for p, t in _cached_pages.items() if p in set(prof.text_pages())}
-                 if _cached_pages is not None else _pdf_page_texts(path, prof.text_pages()))
+    kept = [p for p in prof.text_pages() if p not in damaged]
+    page_text = ({p: t for p, t in _cached_pages.items() if p in set(kept)}
+                 if _cached_pages is not None else _pdf_page_texts(path, kept))
     by_page: dict[int, str] = {}
     ocr_text, ocr_metrics = _run_provider(provider, path, pages=ocr_pages, by_page=by_page)
     if set(ocr_pages) <= set(by_page):
@@ -684,6 +716,8 @@ def _extract_pdf(path: str, provider, metrics: OCRMetrics) -> tuple[str, OCRMetr
     metrics.low_conf_pages = ocr_metrics.low_conf_pages
     metrics.chars = len(merged)
     metrics.notes += f"; hybrid ocr_pages={len(ocr_pages)}/{prof.page_count}"
+    if damaged:
+        metrics.notes += f"; {len(damaged)} page(s) re-read: their font turns letters into symbols"
     return merged, metrics
 
 

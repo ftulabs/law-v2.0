@@ -81,4 +81,4 @@ def pillar_of(code: str) -> int | None:
     """The pillar a numeric or internal code belongs to. `12.10` → 12, never 12.1 → 1."""
     numeric = to_rdtii_code(code)
     head = numeric.split(".")[0]
-    return int(head) if head.isdigit() else None
+    return int(head) if head.isdecimal() else None

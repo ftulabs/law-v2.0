@@ -147,3 +147,11 @@ def test_screening_brings_a_law_a_few_provisions_of_7_1_and_no_more():
         return len(mapping._diverse_shortlist(ind, provs, 1, 0, lambda *_: None, also=every))
     assert size("P7-I1") == screen.PER_LAW["P7-I1"] == 3
     assert size("P7-I2") == 12
+
+
+def test_an_article_with_a_raised_number_does_not_stop_the_run():
+    """Mongolia inserts articles as "19¹". Python calls "¹" a digit and cannot read it as a number:
+    the first pillar-4 run on 2027-01-01 ended there."""
+    from types import SimpleNamespace as N
+    batch = [(N(article_section=a, provision_id=a), "") for a in ("Article 19", "Article 19¹", "Article 20")]
+    assert screen._item("19¹", batch) == 1 and screen._item("4¹", batch) is None

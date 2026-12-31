@@ -960,6 +960,22 @@ Everything else is retrieval or grading, which is where the budget below bites.
 
 ## §5 Recently done
 
+- [x] **PDF text that is not what the page prints** (2027-01-01). (1) A PDF carries two tables for a
+      font; in 24 of the 71 collected Malaysian PDFs the one used for copying text is wrong: capitals
+      come out small, and in the Communications and Multimedia Act and its Commission Act BOTH "1"
+      and "2" come out as one hidden character. "16. (1) The Commission" was read as "16. (?) the
+      Commission", so the splitter missed the section. `pipeline/pdf_fonts.py` corrects the table
+      from the font's own encoding, and only where the two agree on most letters. Commission Act:
+      36 -> 65 units, every section 1 to 55 present; Langkawi Yachting Companies Act: 46 -> 149.
+      Capitals also bring back "FIRST SCHEDULE": paragraphs of a schedule had been cited as
+      sections. None of the 1,604 PDFs of SG, IN, ID, AU and TH is affected.
+      (2) Thai cybersecurity notices: one to six pages in a broken font, bound with a readable
+      annex, passed the whole-file check and were quoted as noise. The check is now per page and
+      only those pages go to OCR. (3) A section headed "Schedule" ("Schedule / 7. (1) …") was lost.
+      (4) The first pillar-4 run of Mongolia stopped on an article numbered "19¹": Python calls
+      "¹" a digit and cannot read it as a number.
+      Malaysian and Thai runs graded before this date used the damaged text.
+
 - [x] **Discovery outside pillars 6 and 7: the principal law of each KIND of law** (2027-01-01).
       Of the laws the answers cite for nine pillars, about two thirds were never collected. Search
       words name an indicator's SUBJECT, and AU, MY and MN match law NAMES only, so a Corporations,

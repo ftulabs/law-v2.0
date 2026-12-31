@@ -50,7 +50,7 @@ _SENTENCE = re.compile(r"[a-z)][.;:](?:\s|$)")
 
 def _scope_key(word: str, n: str) -> tuple[bool, str]:
     """(is a Part, its number) — "PART II" and "BAHAGIAN 2" are one Part in two languages."""
-    if n.isdigit():
+    if n.isdecimal():
         v = n
     elif all(c in _ROMAN for c in n):
         vals = [_ROMAN[c] for c in n]
@@ -216,7 +216,7 @@ def _own_parts(heads: list[tuple], cands: list[tuple], total: int) -> list[tuple
     for i, (pos, word, n) in enumerate(heads):
         if word in _PARTS:
             key = _scope_key(word, n)[1]
-            num = int(key) if key.isdigit() else ord(key) - 64
+            num = int(key) if key.isdecimal() else ord(key) - 64
             end = heads[i + 1][0] if i + 1 < len(heads) else total
             if annexed and num != last + 1 and sum(pos <= c[1] < end for c in cands) < 3:
                 continue

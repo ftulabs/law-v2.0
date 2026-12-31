@@ -29,7 +29,7 @@ def resolve(text: str) -> Indicator:
         if "." not in m[2]:
             codes.append(f"{int(m[1])}.{int(m[2])}")
     for code in codes:
-        for i in (get_indicators(int(code.split(".")[0])) if code.split(".")[0].isdigit() else ()):
+        for i in (get_indicators(int(code.split(".")[0])) if code.split(".")[0].isdecimal() else ()):
             if to_rdtii_code(i.indicator_id) == code:
                 return i
     raise ValueError(f"{raw!r} is not an RDTII indicator this tool covers (use 6.4 or P6-I4)")

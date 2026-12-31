@@ -39,7 +39,7 @@ SECTION_RE = re.compile(
     r"|(?:clause|cl\.?)\s*\d+[A-Za-z]{0,2}"
     r"|(?:rule)\s*\d+[A-Za-z]{0,2}"
     r"|(?:by[- ]?law)\s*\d+[A-Za-z]{0,2}"
-    r"|(?:schedule|sch\.?)\s+\d+[A-Za-z]{0,2}"                   #   Schedule 3 (needs a number)
+    r"|(?:schedule|sch\.?)\s+(?!(?<=\n)\d+[A-Za-z]{0,2}\.[ \t]*\S)\d+[A-Za-z]{0,2}"   # Schedule 3; not the heading "Schedule" over "7. (1) …"
     r"|(?:part|division)\s+\d+[A-Za-z]{0,2}(?=\s|$)"             #   Part 5 / Division 2 (needs a number)
     r"|(?:principle)\s+\d+[A-Za-z]?"                             #   Principle 8
     r"|§\s*\d+[A-Za-z]{0,2}"
@@ -862,7 +862,7 @@ def _strip_au_table_continuation(text: str) -> str:
 _NUMBERED_RE = re.compile(
     r"(?im)^[ \t]*("
     r"(?:australian\s+privacy\s+principle|app)\s*\d+[A-Za-z]?"
-    r"|(?:schedule|sch\.?)\s+\d+[A-Za-z]{0,2}"
+    r"|(?:schedule|sch\.?)\s+(?!(?<=\n)\d+[A-Za-z]{0,2}\.[ \t]*\S)\d+[A-Za-z]{0,2}"
     r"|(?:part|division)\s+\d+[A-Za-z]{0,2}(?=\s|$)"
     r"|(?:principle)\s+\d+[A-Za-z]?"
     r"|\d{1,4}[A-Za-z]{0,2}\.\s*[‐-―]?\s*\(\d+[A-Za-z]?\)"       # "11.—(1)" / "20. (1)"
