@@ -76,7 +76,7 @@ def main(argv=None) -> int:
     ap.add_argument("--dir", required=True)
     ap.add_argument("--economies", nargs="+", required=True)
     ap.add_argument("--pillars", nargs="+", type=int, default=[p for p in range(1, 13) if p not in (6, 7)])
-    ap.add_argument("--splits", nargs="+", default=["dev", "pool", "heldout"])
+    ap.add_argument("--splits", nargs="+", default=["dev", "pool", "heldout_pillar"])
     ap.add_argument("--out", required=True)
     a = ap.parse_args(argv)
     items = load_gold_items("benchmark", splits=a.splits, economies=a.economies, pillars=a.pillars)
