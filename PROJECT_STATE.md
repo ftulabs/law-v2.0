@@ -112,18 +112,21 @@ Priority order. `[ ]` not started · `[~]` in progress · `[x]` done (move to §
 - **All twelve pillars, one indicator at a time (team decision 2026-12-30).** One row per provision
   stays; a provision that only mentions the subject goes to that indicator's extended reference.
   Measured 2027-01-01. **Pillars 6-7**, measures of the dev split found in the nine graded economies:
-  215 of 362 (RU 19/28, AU 13/21, IN 37/60, MN 2/7, TH 42/66, MY 22/38, ID 35/74, SG 15/21, CN 30/47);
+  216 of 362 (RU 19/28, AU 13/21, IN 37/60, MN 3/7, TH 42/66, MY 22/38, ID 35/74, SG 15/21, CN 30/47);
   LA ran end to end for the first time (25 documents, 61 accepted: 32 main, 29 reference; no key to
   compare; its data-protection law was not found, so its "no provision" rows are not findings).
   **Extended reference** (`EVIDENCE_ROLE_ENABLED`), the nine economies: main rows 5,909 to 3,848,
-  items found 215 to 206. **The ten other pillars, find and split only**
+  items found 215 to 206 (before the scoring correction above). **The ten other pillars, find and split only**
   (`tools/score_collected.py`, same nine economies, no model): of 1,240 items 405 are ready, 798 lack
   the law, 21 lack the article, 15 were not received, 1 was cut by length only. Pillar 10 is weakest
   (6 of 129). Finding is the gap, not splitting: general laws (customs, criminal, civil, companies,
   labour) are never searched for, minor resolutions fill Mongolia's places, China's principal
   statutes come from old Gazette issues. Being worked on. **Pillar 4 graded** (first outside 6-7;
-  measures found in the main rows): RU 9/17, ID 10/26, MN 4/13, CN 3/15, TH 4/12, AU 1/5: 31 of 88. MN's
-  misses are its Copyright Act (not found), CN's an old text with other article numbers, ID's mostly
+  measures found in the main rows): RU 9/17, ID 10/26, MN 6/13, CN 3/15, TH 4/12, AU 1/5: 33 of 88. MN's
+  Copyright Act WAS found: the answers cite its English edition and the scorer did not know the two as
+  one law (fixed 2027-01-01; the same for its Cybersecurity Law and Civil Code and three Russian laws).
+  Graded again with the wider discovery, MN stays at 6/13 while its rows go from 18 to 32: what it
+  misses now is a choice of article, mostly articles on authors' rights cited under 4.6. CN's an old text with other article numbers, ID's mostly
   neighbouring articles of a law we do cite; AU's three trade-secret answers sit in general Acts never
   searched for. **Thai regulations were not split** (fixed 2027-01-01, `adapter_thailand._row_articles`):
   law.go.th files their clauses as numbered ข้อ items, and only มาตรา items were read. Of 51 documents
