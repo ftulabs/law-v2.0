@@ -1003,7 +1003,13 @@ Everything else is retrieval or grading, which is where the budget below bites.
       searches and the adapter dropped them with one log line. An unanswered search is now asked
       once more after 60 s and what stays unanswered is counted (`adapter_indonesia.search_twice`,
       `_ASK_AGAIN_AFTER`). In the run that gave 30 the site refused nothing, so the second asking
-      is proven by tests only. Earlier ID runs may carry such gaps. What is still missing
+      is proven by tests only. Earlier ID runs may carry such gaps.
+      **Scoring, 2027-01-01:** two Chinese laws were renumbered by revisions of 2025 (Anti-Unfair
+      Competition Law 9 -> 10, 21 -> 26; Cybersecurity Law 21 -> 23, 28 -> 30, 37 -> 39, 40 -> 42).
+      We read the present text, so right answers were scored as misses. `stage_ledger.gold_key` now
+      takes the present number from a checked table and no longer accepts the old one. CN pillars
+      6-7 30 -> 31 of 47 (all nine economies 217 of 362); CN pillar 4 graded again with the wider
+      search: 9 of 15 (3 before, on the superseded text and its numbers). What is still missing
       is mostly ministry-level rules, licences and guidelines (ID 10 and 11, TH 11, MY 8, 9 and 12). Laws per pair rise by about 10
       (AU from 9 to 17 on average). The names were adjusted while looking at these same items, so
       this is a development figure, not a held-out one. SG pillar 4 gains 17, of which 15 are

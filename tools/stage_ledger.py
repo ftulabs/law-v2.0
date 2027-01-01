@@ -189,7 +189,7 @@ def gold_key(it: GoldItem) -> dict:
     # name for it (only names: its numbers are not read).
     slugs = [s for s in (li.url_slug_name(u) for u in it.urls) if s]
     carried = _carried_by(it)
-    section = label_section_key(it.article) if it.level == "article" else None
+    section = label_section_key(_present_number(it)) if it.level == "article" else None
     return {"carried_by": carried,
             "indicator": it.indicator_id, "level": it.level, "kind": it.kind,
             "names": li.name_keys(names + slugs),
@@ -246,6 +246,28 @@ def _carried_by(it: GoldItem) -> dict | None:
 
 
 CONSOLIDATED = ROOT_DIR / "research" / "benchmark" / "consolidated_in.csv"
+RENUMBERED = ROOT_DIR / "research" / "benchmark" / "renumbered.csv"
+
+
+def _present_number(it: GoldItem) -> str:
+    """The cited article's number in the law's PRESENT text, which is the one the pipeline reads.
+
+    A revision that inserts articles moves the later ones: the panel's "Article 37" is Article 39
+    today, and today's 37 is about something else. So the new number REPLACES the old one and is
+    never accepted beside it. Each line of `RENUMBERED` was checked on both texts."""
+    for r in _renumbered():
+        if (r["economy"] == it.economy and r["old_article"] == (it.article or "").strip()
+                and any(r["law"] in n for n in it.law_names)):
+            return r["new_article"]
+    return it.article
+
+
+@lru_cache(maxsize=1)
+def _renumbered() -> tuple[dict, ...]:
+    if not RENUMBERED.is_file():
+        return ()
+    with RENUMBERED.open(encoding="utf-8-sig", newline="") as f:
+        return tuple(csv.DictReader(f))
 
 
 @lru_cache(maxsize=1)

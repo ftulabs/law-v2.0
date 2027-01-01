@@ -520,3 +520,14 @@ def test_an_amending_law_is_found_in_the_consolidated_text(monkeypatch):
     assert sl.same_law(k, sl._ident(["Testing Act 2010"])) == "consolidated"
     assert k["section"] == "12b"
     assert not sl.same_law(k, sl._ident(["Other Act 2010"]))
+
+
+def test_a_renumbered_article_is_scored_at_its_present_number_only(monkeypatch):
+    monkeypatch.setattr(sl, "_renumbered", lambda: ({
+        "economy": "CN", "law": "测试法", "old_article": "37", "new_article": "39"},))
+    it = _item(names=["Testing Law《测试法》"], article="37")
+    assert sl.gold_key(it)["section"] == "37"            # another economy: untouched
+    it.economy = "CN"
+    assert sl.gold_key(it)["section"] == "39"
+    it.article = "38"
+    assert sl.gold_key(it)["section"] == "38"
