@@ -112,7 +112,7 @@ Priority order. `[ ]` not started · `[~]` in progress · `[x]` done (move to §
 - **All twelve pillars, one indicator at a time (team decision 2026-12-30).** One row per provision
   stays; a provision that only mentions the subject goes to that indicator's extended reference.
   Measured 2027-01-01. **Pillars 6-7**, measures of the dev split found in the nine graded economies:
-  216 of 362 (RU 19/28, AU 13/21, IN 37/60, MN 3/7, TH 42/66, MY 22/38, ID 35/74, SG 15/21, CN 30/47);
+  217 of 362 (RU 19/28, AU 13/21, IN 37/60, MN 3/7, TH 42/66, MY 22/38, ID 35/74, SG 15/21, CN 31/47);
   LA ran end to end for the first time (25 documents, 61 accepted: 32 main, 29 reference; no key to
   compare; its data-protection law was not found, so its "no provision" rows are not findings).
   **Extended reference** (`EVIDENCE_ROLE_ENABLED`), the nine economies: main rows 5,909 to 3,848,
@@ -122,7 +122,8 @@ Priority order. `[ ]` not started · `[~]` in progress · `[x]` done (move to §
   (6 of 129). Finding is the gap, not splitting: general laws (customs, criminal, civil, companies,
   labour) are never searched for, minor resolutions fill Mongolia's places, China's principal
   statutes come from old Gazette issues. Being worked on. **Pillar 4 graded** (first outside 6-7;
-  measures found in the main rows): RU 9/17, ID 10/26, MN 6/13, CN 3/15, TH 4/12, AU 1/5: 33 of 88. MN's
+  measures found in the main rows): RU 9/17, ID 10/26, MN 6/13, CN 9/15, TH 4/12, AU 1/5: 39 of 88
+  (MN, CN and TH graded again with the wider discovery; TH did not move, CN was 3). MN's
   Copyright Act WAS found: the answers cite its English edition and the scorer did not know the two as
   one law (fixed 2027-01-01; the same for its Cybersecurity Law and Civil Code and three Russian laws).
   Graded again with the wider discovery, MN stays at 6/13 while its rows go from 18 to 32: what it
