@@ -177,3 +177,18 @@ def test_two_runs_share_the_hosts_places(tmp_path, monkeypatch):
     for x in ts:
         x.join(20)
     assert now[0] == 0 and 1 <= most[0] <= 3
+
+
+def test_a_date_opened_by_the_owner_is_open_all_day_and_only_that_date(monkeypatch):
+    import time
+    from tools import measured_run as M
+    holiday = time.strptime("2027-01-01 10:00", "%Y-%m-%d %H:%M")      # a Friday
+    monday = time.strptime("2027-01-04 10:00", "%Y-%m-%d %H:%M")
+    monkeypatch.delenv("HOST_OPEN_DATES", raising=False)
+    assert not M.may_start("05:00", holiday)
+    monkeypatch.setenv("HOST_OPEN_DATES", "2027-01-01")
+    assert M.may_start("05:00", holiday) and not M.may_start("05:00", monday)
+    monkeypatch.setattr(M.time, "localtime", lambda *a: holiday)
+    assert M.window_open()
+    monkeypatch.setattr(M.time, "localtime", lambda *a: monday)
+    assert not M.window_open()

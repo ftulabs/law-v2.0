@@ -78,10 +78,16 @@ def weekend(day: int) -> bool:
     return day >= 5
 
 
+def open_today(now=None) -> bool:
+    """Dates the host's owner opened for the whole day, e.g. a holiday: HOST_OPEN_DATES=2027-01-01."""
+    return time.strftime("%Y-%m-%d", now or time.localtime()) in \
+        os.environ.get("HOST_OPEN_DATES", "").replace(",", " ").split()
+
+
 def window_open(hour: int | None = None, day: int | None = None) -> bool:
     now = time.localtime()
     h = now.tm_hour if hour is None else hour
-    if weekend(now.tm_wday if day is None else day):
+    if weekend(now.tm_wday if day is None else day) or (hour is None and open_today(now)):
         return True
     return h >= OPEN_HOUR or h < CLOSE_HOUR
 
@@ -401,6 +407,8 @@ def may_start(last_start: str, now=None) -> bool:
     now = now or time.localtime()
     h, m = map(int, last_start.split(":"))
     t = now.tm_hour * 60 + now.tm_min
+    if open_today(now):
+        return True
     if now.tm_wday == 5 or (now.tm_wday == 6 and t < OPEN_HOUR * 60):
         return True                                     # the window stays open past midnight
     return t >= OPEN_HOUR * 60 or t < h * 60 + m

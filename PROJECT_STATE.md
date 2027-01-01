@@ -992,7 +992,11 @@ Everything else is retrieval or grading, which is where the budget below bites.
       the NPC's texts: a CN law kept from an old Gazette print is now read in its present wording.
       `DISCOVERY_LAW_KINDS=other` (default) leaves pillars 6 and 7 as they were.
       **Measured by collecting only (no grading) on 57 pillar-economy pairs, 801 cited items:
-      ready 244 -> 428, law not found 531 -> 367, no item lost.** Laws per pair rise by about 10
+      ready 244 -> 428, law not found 531 -> 367, no item lost.** Completed the same evening for the
+      nine economies on every pillar outside 6-7 (India: pillar 4 only), against the earlier run on
+      the same 71 pairs, 1,145 items: **ready 392 -> 642, law not found 718 -> 486**, two items lost
+      (ID, pillar 12). With the two pairs not measured before: 664 of 1,224. What is still missing
+      is mostly ministry-level rules, licences and guidelines (ID 10 and 11, TH 11, MY 8, 9 and 12). Laws per pair rise by about 10
       (AU from 9 to 17 on average). The names were adjusted while looking at these same items, so
       this is a development figure, not a held-out one. SG pillar 4 gains 17, of which 15 are
       three Acts the portal had refused in the earlier run (time-outs and HTTP 202); a law not
