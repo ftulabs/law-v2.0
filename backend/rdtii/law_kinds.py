@@ -54,7 +54,8 @@ KINDS: dict[str, dict[str, str]] = {
         "th": "การส่งออกไปนอกและการนำเข้ามาในราชอาณาจักรซึ่งสินค้า",
         "ru": "Об основах государственного регулирования внешнеторговой деятельности",
         "id": "perdagangan | reg:kebijakan dan pengaturan impor / ketentuan umum di bidang impor | "
-              "reg:kebijakan dan pengaturan ekspor / ketentuan umum di bidang ekspor",
+              "reg:kebijakan dan pengaturan ekspor / ketentuan umum di bidang ekspor | "
+              "reg:angka pengenal importir",
         "lo": "ການນໍາເຂົ້າ ແລະ ສົ່ງອອກສິນຄ້າ", "pt": "comércio externo / importação e exportação",
     },
     "export_control": {
@@ -104,7 +105,8 @@ KINDS: dict[str, dict[str, str]] = {
         "en": "industrial development / industrial coordination / industries development / jobs",
         "zh": "科学技术进步法", "mn": "үйлдвэрлэлийг дэмжих", "th": "โรงงาน",
         "ru": "О промышленной политике",
-        "id": "perindustrian | reg:tingkat komponen dalam negeri",
+        "id": "perindustrian | reg:tingkat komponen dalam negeri | "
+              "reg:pemberdayaan industri | reg:penggunaan produk dalam negeri",
         "lo": "ອຸດສາຫະກຳປຸງແຕ່ງ", "pt": "indústria",
     },
     # ── doing business ─────────────────────────────────────────────────────────────────────
@@ -326,6 +328,7 @@ KINDS: dict[str, dict[str, str]] = {
         "ru": "Об информации, информационных технологиях и о защите информации | "
               "О деятельности иностранных лиц в информационно-телекоммуникационной сети",
         "id": "informasi dan transaksi elektronik | "
+              "reg:penyelenggaraan sistem dan transaksi elektronik | "
               "reg:penyelenggara sistem elektronik lingkup privat",
         "lo": "ອາຊະຍາກຳທາງລະບົບຄອມພິວເຕີ", "pt": "tecnologias de informação",
     },
@@ -464,7 +467,8 @@ INDICATOR_KINDS: dict[str, tuple[str, ...]] = {
     # An investment law is where equal treatment in public buying is promised or refused.
     # A supplier is shut out for security in a security law.
     "2.1": ("procurement", "public_finance", "foreign_investment", "national_security"),
-    "2.2": ("procurement", "official_secrets", "trade_secrets"),
+    # Source code and technical data are asked of a supplier in the rules on electronic systems.
+    "2.2": ("procurement", "official_secrets", "trade_secrets", "information_technology"),
     "2.3": ("procurement", "small_business", "industrial_policy", "public_finance"),
     "3.1": ("foreign_investment", "companies", "broadcasting", "mass_media", "telecom",
             "state_enterprises"),

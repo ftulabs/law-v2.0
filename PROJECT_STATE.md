@@ -995,7 +995,15 @@ Everything else is retrieval or grading, which is where the budget below bites.
       ready 244 -> 428, law not found 531 -> 367, no item lost.** Completed the same evening for the
       nine economies on every pillar outside 6-7 (India: pillar 4 only), against the earlier run on
       the same 71 pairs, 1,145 items: **ready 392 -> 642, law not found 718 -> 486**, two items lost
-      (ID, pillar 12). With the two pairs not measured before: 664 of 1,224. What is still missing
+      (ID, pillar 12). With the two pairs not measured before: 664 of 1,224.
+      **ID, 2027-01-01:** names added for the electronic-systems, industrial-empowerment, domestic-
+      product and importer-number rules; four pillars collected again: pillar 2 18 -> 30 of 51,
+      pillar 9 24 -> 34 of 49, pillars 3 and 10 unchanged (14 and 2), no item lost; all pairs 686 of
+      1,224. The first repeat of pillar 2 had LOST 31 laws: BPK sent its check page for some
+      searches and the adapter dropped them with one log line. An unanswered search is now asked
+      once more after 60 s and what stays unanswered is counted (`adapter_indonesia.search_twice`,
+      `_ASK_AGAIN_AFTER`). In the run that gave 30 the site refused nothing, so the second asking
+      is proven by tests only. Earlier ID runs may carry such gaps. What is still missing
       is mostly ministry-level rules, licences and guidelines (ID 10 and 11, TH 11, MY 8, 9 and 12). Laws per pair rise by about 10
       (AU from 9 to 17 on average). The names were adjusted while looking at these same items, so
       this is a development figure, not a held-out one. SG pillar 4 gains 17, of which 15 are

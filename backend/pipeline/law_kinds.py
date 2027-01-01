@@ -351,9 +351,15 @@ def _id(ctx: Ctx):
     if not scrapling_fetch.available():
         return lambda name, under: []
 
+    silent = [0]
+
     def rows(name: str, under: bool):
-        found = A._search_rows(src.get("base_url") or A._BASE, name, 0, 1, ctx.log,
-                               jenis=() if under else _ID_STATUTES) or []
+        found, ok = A.search_twice(src.get("base_url") or A._BASE, name, ctx.log,
+                                   jenis=() if under else _ID_STATUTES,
+                                   again=silent[0] < A._STILL_REFUSING)
+        silent[0] = 0 if ok else silent[0] + 1
+        if not ok:
+            ctx.log(f"{TAG} ID: the search for {name!r} was not answered in full")
         out = []
         for url, title in found:
             head, _, about = title.partition(" — ")

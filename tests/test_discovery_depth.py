@@ -324,3 +324,49 @@ def test_an_amendment_ranks_behind_the_regulation_it_amends():
                  "Lain Nomor 5 Tahun 2020", 0.4)
     adapter_indonesia._rerank([base, amend, other], {"amendment_follows": True}, {})
     assert (amend.relevance_score, other.relevance_score) == (0.65, 0.4)
+
+
+# ─────────────────────────── a search the site left unanswered ───────────────────────────
+@pytest.fixture
+def refusing(on, bpk, monkeypatch):
+    """BPK answers, except that `block[url]` more requests for that URL get no answer."""
+    block: dict[str, int] = {}
+    serve = adapter_indonesia.scrapling_fetch.fetch
+    asked, waits = [], []
+
+    def fetch(url, *a, **k):
+        asked.append(url)
+        if block.get(url, 0) > 0:
+            block[url] -= 1
+            return None
+        return serve(url)
+
+    monkeypatch.setattr(adapter_indonesia.scrapling_fetch, "fetch", fetch)
+    monkeypatch.setattr(adapter_indonesia.time, "sleep", waits.append)
+    counted = []
+    monkeypatch.setattr(adapter_indonesia.portal, "count", lambda u, m: counted.append((u, m)))
+    return block, asked, waits, counted
+
+
+def test_an_unanswered_search_is_asked_once_more_and_loses_nothing(refusing):
+    block, asked, waits, counted = refusing
+    src = _src(search_depth=DEPTH, type_passes=TYPES)
+    whole = {d.source_url for d in _run(src)}
+    normal = len(asked)
+    page2 = next(u for u in asked if "&p=2" in u)
+    typed = next(u for u in asked if "jenis=" in u)
+    asked.clear(), counted.clear()
+    block.update({page2: 1, typed: 1})
+    assert {d.source_url for d in _run(src)} == whole
+    assert asked.count(page2) == 2 and asked.count(typed) == 2
+    assert len(asked) <= normal + 3                    # pages already read are not read again
+    assert len(waits) == 2 and not any(m for _, m in counted)
+
+
+def test_a_site_that_keeps_refusing_is_left_alone_and_the_gap_is_counted(refusing):
+    block, asked, waits, counted = refusing
+    block.update({u: 99 for u in [adapter_indonesia._search_url(BASE, q) for t in
+                  ("topik satu", "topik dua", "frasa kewajiban panjang") for q in (f'"{t}"', t)]})
+    _run(_src())
+    assert len(waits) == adapter_indonesia._STILL_REFUSING
+    assert {u for u, m in counted if m} == set(block)

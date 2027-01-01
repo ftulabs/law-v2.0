@@ -157,6 +157,7 @@ WHAT THIS ADAPTER DOES NOT COVER, recorded rather than hidden:
 from __future__ import annotations
 
 import re
+import time
 import urllib.parse
 from typing import Callable
 
@@ -488,12 +489,26 @@ def _search_terms(query: str, src: dict, indicators: list) -> list[per_indicator
 _PHRASE_MIN_ROWS = 3
 
 
-def _fetch_rows(url: str, label: str, log: Log) -> list[tuple[str, str]] | None:
+#: Seconds before a search the site did not answer is put to it ONCE more. Measured 2027-01-01:
+#: BPK answered most searches of a pass and sent its check page for about one in five; the
+#: searches it left out were the ones on domestic content, and nine answers went with them. The
+#: check page is not worked around: the same question is asked again later, more slowly.
+_ASK_AGAIN_AFTER = 60.0
+#: After this many unanswered questions in a row the second round stops: the site is refusing.
+_STILL_REFUSING = 2
+
+
+def _fetch_rows(url: str, label: str, log: Log,
+                unanswered: list | None = None) -> list[tuple[str, str]] | None:
+    """`unanswered`: the caller will ask again, so a miss is noted there and not yet counted."""
     res = scrapling_fetch.fetch(url, timeout=settings.crawl_timeout_seconds, log=log)
     if res is not None and portal.looks_like_a_challenge(res.body.decode("utf-8", "ignore")):
         log(f"[id_bpk] {label} -> BOT CHALLENGE instead of the result page")
         res = None
-    portal.count(url, res is None)
+    if res is None and unanswered is not None:
+        unanswered.append(url)
+    else:
+        portal.count(url, res is None)
     if res is None:
         log(f"[id_bpk] {label} -> no response from the browser lane")
         return None
@@ -505,12 +520,24 @@ def _fetch_rows(url: str, label: str, log: Log) -> list[tuple[str, str]] | None:
 
 
 def _search_rows(base: str, term: str, i: int, n: int, log: Log,
-                 jenis: tuple = (), pages: int = 1) -> list[tuple[str, str]] | None:
+                 jenis: tuple = (), pages: int = 1, unanswered: list | None = None,
+                 answered: dict | None = None) -> list[tuple[str, str]] | None:
     """Result rows for one term: the quoted phrase first, the bare words if that finds little.
 
     `pages > 1` walks pages 2..`pages` of whichever form (quoted or bare) gave page 1, and
     stops at the first page that is not full or brings nothing new — no request is made past
-    the end of a result list. `jenis` restricts every page to those instrument types."""
+    the end of a result list. `jenis` restricts every page to those instrument types.
+
+    `unanswered` collects the URLs that got no answer; `answered` keeps the pages that did, so
+    that asking again costs only the missing requests."""
+    def read(url: str, what: str) -> list[tuple[str, str]] | None:
+        if answered is not None and url in answered:
+            return answered[url]
+        got = _fetch_rows(url, what, log, unanswered)
+        if got is not None and answered is not None:
+            answered[url] = got
+        return got
+
     label = f"term {i + 1}/{n}" + (f" [jenis {','.join(map(str, jenis))}]" if jenis else "")
     tries = [f'"{term}"', term] if " " in term.strip() else [term]
     rows: list[tuple[str, str]] | None = None
@@ -522,7 +549,7 @@ def _search_rows(base: str, term: str, i: int, n: int, log: Log,
             log(f"[id_bpk] robots refused {label} ({url[:80]}) -- {why}")
             portal.robots_refused(url, why)
             return None
-        got = _fetch_rows(url, label, log)
+        got = read(url, label)
         if got is None:
             continue
         if rows is None or len(got) > len(rows):
@@ -539,13 +566,28 @@ def _search_rows(base: str, term: str, i: int, n: int, log: Log,
             log(f"[id_bpk] robots refused {label} page {page} -- {why}")
             portal.robots_refused(url, why)
             break
-        got = _fetch_rows(url, f"{label} page {page}", log) or []
+        got = read(url, f"{label} page {page}") or []
         new = [(u, t) for u, t in got if u not in seen]
         seen.update(u for u, _ in new)
         rows = rows + new
         if len(got) < _FULL_PAGE or not new:
             break
     return rows
+
+
+def search_twice(base: str, term: str, log: Log, jenis: tuple = (),
+                 again: bool = True) -> tuple[list[tuple[str, str]], bool]:
+    """One search on its own, asked again after a wait when any part of it got no answer.
+    Returns the rows and whether everything was answered."""
+    unanswered: list = []
+    answered: dict = {}
+    rows = _search_rows(base, term, 0, 1, log, jenis=jenis,
+                        unanswered=unanswered if again else None, answered=answered)
+    if again and unanswered:
+        time.sleep(_ASK_AGAIN_AFTER)
+        rows = _search_rows(base, term, 0, 1, log, jenis=jenis, answered=answered)
+        return rows or [], all(u in answered for u in unanswered)
+    return rows or [], rows is not None
 
 
 def search_id_bpk(client, src: dict, query: str, economy: Economy, indicators: list,
@@ -619,9 +661,20 @@ def search_id_bpk(client, src: dict, query: str, economy: Economy, indicators: l
             added += 1
         return added
 
+    later: list[tuple] = []                     # searches with a part the site did not answer
+
+    def _ask(term, i: int, n: int, **how):
+        unanswered: list = []
+        answered: dict = {}
+        rows = _search_rows(base, term.text, i, n, log, unanswered=unanswered,
+                            answered=answered, **how)
+        if unanswered:
+            later.append((term, i, n, how, unanswered, answered))
+        return rows
+
     for i, term in enumerate(terms):
         deep = pages if _rank(term) < deep_rank else 1
-        rows = _search_rows(base, term.text, i, len(terms), log, pages=deep)
+        rows = _ask(term, i, len(terms), pages=deep)
         if rows is None:
             per_indicator.log_term_yield(log, "id_bpk", i + 1, len(terms), term, 0, 0)
             continue
@@ -642,7 +695,7 @@ def search_id_bpk(client, src: dict, query: str, economy: Economy, indicators: l
             jenis = tuple(g.get("jenis") or ())
             label = g.get("label") or ",".join(map(str, jenis))
             for term in topic:
-                rows = _search_rows(base, term.text, k, n, log, jenis=jenis, pages=type_pages)
+                rows = _ask(term, k, n, jenis=jenis, pages=type_pages)
                 k += 1
                 if rows is None:
                     continue
@@ -651,6 +704,24 @@ def search_id_bpk(client, src: dict, query: str, economy: Economy, indicators: l
                     f"({len(rows)} parsed)")
                 per_indicator.log_term_yield(log, f"id_bpk/{label}", k, n, term, len(rows),
                                              added)
+
+    silent = gaps = 0
+    for term, i, n, how, unanswered, answered in later:
+        if silent >= _STILL_REFUSING:
+            for url in unanswered:
+                portal.count(url, True)
+            gaps += 1
+            continue
+        time.sleep(_ASK_AGAIN_AFTER)
+        rows = _search_rows(base, term.text, i, n, log, answered=answered, **how)
+        ok = all(u in answered for u in unanswered)
+        silent = 0 if ok else silent + 1
+        gaps += not ok
+        added = _admit(rows or [], term)
+        log(f"[id_bpk] asked again: {term.text[:40]!r} -> {added} new"
+            + ("" if ok else " (still not answered in full)"))
+    if later:
+        log(f"[id_bpk] {len(later)} search(es) were asked again; {gaps} still not answered in full")
 
     if weights is not None and src.get("ranking"):
         _rerank(out, src.get("ranking") or {}, best_pos)
