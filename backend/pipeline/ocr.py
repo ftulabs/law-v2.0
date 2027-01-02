@@ -283,7 +283,7 @@ _DROPPED_LETTER = re.compile(rf"(?m)^({HEADING_MARK}?\d{{1,4}}) \.(?=[ \S])(.*)\
 
 def restore_section_letters(text: str) -> str:
     """"43 . (1) A service\nE\ncopyright" -> "43E. (1) A service\ncopyright": the number as printed.
-    Without it 43E is read as more of section 43A (2027-01-02: 555 sections in 58 Acts)."""
+    Without it 43E is read as more of section 43A (2027-01-02: 55 Acts)."""
     return _DROPPED_LETTER.sub(r"\1\3.\2", text)
 
 
@@ -312,9 +312,9 @@ def _pdf_page_texts(path: str, pages: list[int] | None = None) -> dict[int, str]
                 except Exception:
                     lines = None
                 if lines:
-                    out[idx] = restore_section_letters("\n".join(
+                    out[idx] = "\n".join(
                         (HEADING_MARK + ln["text"]) if _is_bold_heading(ln["text"], ln.get("chars"))
-                        else ln["text"] for ln in lines))
+                        else ln["text"] for ln in lines)
                 else:
                     out[idx] = pg.extract_text(x_tolerance=2, y_tolerance=3) or ""
         return out
@@ -626,6 +626,8 @@ def _extract_document_text(doc: DiscoveredDoc, ocr_provider: OCRProvider | None 
         provider = ocr_provider or get_ocr_provider(settings.ocr_provider)
         eco = doc.economy.value if hasattr(doc.economy, "value") else doc.economy
         text, metrics = _extract_pdf(path, provider, metrics, eco)
+        if eco == "MY":        # elsewhere the shape is a bad scan, e.g. Indonesian "9 . ... K"
+            text = restore_section_letters(text)
         # A text layer can be present, plentiful, and not the document's text — see
         # `text_layer_is_the_wrong_script`. Only worth re-reading if OCR has not already run.
         layer_kept = not metrics.used or "hybrid" in (metrics.notes or "")
