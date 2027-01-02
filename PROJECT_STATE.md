@@ -122,8 +122,10 @@ Priority order. `[ ]` not started · `[~]` in progress · `[x]` done (move to §
   (6 of 129). Finding is the gap, not splitting: general laws (customs, criminal, civil, companies,
   labour) are never searched for, minor resolutions fill Mongolia's places, China's principal
   statutes come from old Gazette issues. Being worked on. **Pillar 4 graded** (first outside 6-7;
-  measures found in the main rows): RU 9/17, ID 10/26, MN 6/13, CN 9/15, TH 4/12, AU 1/5: 39 of 88
-  (MN, CN and TH graded again with the wider discovery; TH did not move, CN was 3). MN's
+  measures found in the main rows): RU 9/17, ID 11/26, MN 6/13, CN 9/15, TH 4/12, AU 1/5, SG 4/17,
+  MY 4/12: 48 of 117 (2027-01-02, all eight with the wider discovery; the six graded before: 39 -> 40
+  of 88). **First figures for pillars 10 and 11:** P10 RU 0/4, TH 2/12, ID 0/44; P11 ID 1/18. ID's are a
+  discovery gap (ministry-level rules). MN's
   Copyright Act WAS found: the answers cite its English edition and the scorer did not know the two as
   one law (fixed 2027-01-01; the same for its Cybersecurity Law and Civil Code and three Russian laws).
   Graded again with the wider discovery, MN stays at 6/13 while its rows go from 18 to 32: what it
@@ -296,6 +298,10 @@ Priority order. `[ ]` not started · `[~]` in progress · `[x]` done (move to §
   so it goes to review. A row whose quotes were verified is no longer discarded for lacking the
   pillar's usual words. Under 7.1 the screening brings a law up to three provisions
   (`screen.PER_LAW`): without it Malaysia gained 902 rows of 7.1 for one item.
+- **MALAYSIAN SECTIONS HIDDEN IN THE ONE BEFORE (2027-01-02).** Reprints of 55 Malaysian Acts print the
+  letter of an inserted section in another font, a little lower, so "43H." was read as "43 ." with "H" on
+  the next line and the section stayed inside 43F. `ocr.restore_section_letters` (MY only, text format
+  v8); the Copyright Act now has 43A to 43I. All MY figures up to this date were made without it.
 - **A QUOTE CUT SHORT OF ITS PLACE (2026-12-28).** The quote check refused transfer rules when the
   model's quote stopped before the words "outside the country". The quote is now completed from its
   own sentence, never from another one (China's personal information law, article 42, was lost this
