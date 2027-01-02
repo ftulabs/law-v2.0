@@ -276,6 +276,17 @@ def _drop_watermark(chars: list[dict]) -> None:
     chars[:] = [c for c in chars if not slanted(c)]
 
 
+#: "43 . (1) A service provider ..." over a line holding only "E": the reprints of Malaysian Acts set
+#: the letter of an inserted section in a font of its own, a little lower, so it is read as a line.
+_DROPPED_LETTER = re.compile(rf"(?m)^({HEADING_MARK}?\d{{1,4}}) \.(?=[ \S])(.*)\n{HEADING_MARK}?([A-Z]{{1,3}})$")
+
+
+def restore_section_letters(text: str) -> str:
+    """"43 . (1) A service\nE\ncopyright" -> "43E. (1) A service\ncopyright": the number as printed.
+    Without it 43E is read as more of section 43A (2027-01-02: 555 sections in 58 Acts)."""
+    return _DROPPED_LETTER.sub(r"\1\3.\2", text)
+
+
 def _pdf_page_texts(path: str, pages: list[int] | None = None) -> dict[int, str]:
     """{1-indexed page: text-layer text} for the requested pages (all pages when None).
 
@@ -301,9 +312,9 @@ def _pdf_page_texts(path: str, pages: list[int] | None = None) -> dict[int, str]
                 except Exception:
                     lines = None
                 if lines:
-                    out[idx] = "\n".join(
+                    out[idx] = restore_section_letters("\n".join(
                         (HEADING_MARK + ln["text"]) if _is_bold_heading(ln["text"], ln.get("chars"))
-                        else ln["text"] for ln in lines)
+                        else ln["text"] for ln in lines))
                 else:
                     out[idx] = pg.extract_text(x_tolerance=2, y_tolerance=3) or ""
         return out
@@ -376,8 +387,8 @@ EXTRACT_FORMAT_VERSION = "v6"
 # their own letter, the Royal Gazette's page heading).
 # India v7: `_drop_watermark`; other economies' files carry no slanted text in the texts checked.
 # Australia v7: `_HEADING_NUM_RE` marks "1041E" and "477.1".
-# Malaysia v7: `pdf_fonts`, digits and capitals a wrong font table had lost.
-_FORMAT_BY_ECONOMY = {"TH": "v7", "IN": "v7", "AU": "v7", "MY": "v7"}
+# Malaysia v7: `pdf_fonts`, digits and capitals a wrong font table had lost. v8: `restore_section_letters`.
+_FORMAT_BY_ECONOMY = {"TH": "v7", "IN": "v7", "AU": "v7", "MY": "v8"}
 
 
 def _extract_cache_path(key: str, provider_name: str, economy: str = "") -> Path:

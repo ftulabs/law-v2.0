@@ -420,3 +420,13 @@ def test_a_malay_text_is_dropped_only_for_an_act_that_has_an_english_one():
     page = act(None, base + "MY/Akta lama.pdf", "Halaman utama")
     assert _prefer_english_my([en, ms, only_ms, page]) == [en, only_ms]
     assert _prefer_english_my([ms, only_ms]) == [ms, only_ms]
+
+
+def test_a_section_letter_printed_lower_goes_back_to_its_number():
+    from backend.pipeline.ocr import restore_section_letters as fix
+    assert fix("connections\n43 . (1) A service provider shall not be\nC\nliable if") \
+        == "connections\n43C. (1) A service provider shall not be\nliable if"
+    assert fix("43 . For the purpose of this Part\nAA\n\u201cnetwork\u201d") \
+        == "43AA. For the purpose of this Part\n\u201cnetwork\u201d"
+    for same in ("43. (1) A person\nA\nB", "PART\nA\n12 apples", "43 . (1) A person\nwho", "see 43 . (1)\nA\n"):
+        assert fix(same) == same
